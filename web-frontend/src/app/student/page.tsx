@@ -6,6 +6,7 @@ import { motion, AnimatePresence } from 'framer-motion';
 import { BookOpen, Clock, AlertCircle, ShieldCheck, MessageSquare, ChevronRight, RefreshCw, Settings, ArrowLeft, CheckCircle2 } from 'lucide-react';
 import Link from 'next/link';
 import { API_BASE_URL, getStudentPortalUrl } from '@/lib/api';
+import { useLiveSyncRefresh } from '@/lib/liveSync';
 
 export default function StudentPortal() {
   const [showGrievanceForm, setShowGrievanceForm] = useState(false);
@@ -102,6 +103,10 @@ export default function StudentPortal() {
     fetchLiveMetrics();
   }, []);
 
+  useLiveSyncRefresh(() => {
+    fetchLiveMetrics();
+  }, ['attendance', 'sessions', 'grievances', 'timetable']);
+
   const handleGrievanceSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setIsSubmittingGrievance(true);
@@ -173,8 +178,14 @@ export default function StudentPortal() {
               {studentData.name ? studentData.name.split(' ').map((n: string) => n[0]).join('').slice(0, 2) : 'ST'}
             </div>
             <div>
-              <h1 className="text-2xl font-extrabold text-stone-900">{studentData.name || 'Enrolled Student'}</h1>
-              <p className="text-xs text-stone-500 mt-0.5">Roll: <span className="font-mono font-bold text-stone-800">{studentData.roll || 'Unassigned'}</span> • Semester {studentData.semester}</p>
+              <h1 className="text-2xl font-extrabold text-stone-900">{studentData.name || 'Student Portal Preview'}</h1>
+              <p className="text-xs text-stone-500 mt-0.5">
+                {studentData.roll ? (
+                  <>Roll: <span className="font-mono font-bold text-stone-800">{studentData.roll}</span> • Semester {studentData.semester}</>
+                ) : (
+                  <>Sign in via the Student Portal to load your personal attendance record.</>
+                )}
+              </p>
             </div>
           </div>
           <div className="flex items-center space-x-2.5 self-end sm:self-auto">
@@ -185,9 +196,20 @@ export default function StudentPortal() {
             >
               <RefreshCw size={16} className={loading ? 'animate-spin text-stone-600' : ''} />
             </button>
-            <div className="inline-flex items-center px-3.5 py-1.5 rounded-full text-xs font-semibold bg-emerald-50 text-emerald-800 border border-emerald-200 shadow-sm">
-              <ShieldCheck size={14} className="mr-1 text-emerald-600" /> Verified Biometrics
-            </div>
+            {studentData.roll ? (
+              <div className="inline-flex items-center px-3.5 py-1.5 rounded-full text-xs font-semibold bg-emerald-50 text-emerald-800 border border-emerald-200 shadow-sm">
+                <ShieldCheck size={14} className="mr-1 text-emerald-600" /> Face Registered
+              </div>
+            ) : (
+              <a
+                href={standaloneUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center px-3.5 py-1.5 rounded-full text-xs font-semibold bg-stone-900 text-white hover:bg-stone-800 transition shadow-sm"
+              >
+                Sign In to View Records &rarr;
+              </a>
+            )}
           </div>
         </header>
 
@@ -274,7 +296,7 @@ export default function StudentPortal() {
             {showGrievanceForm && (
               <div className="fixed inset-0 z-[9999] flex items-center justify-center p-4 bg-stone-900/40 backdrop-blur-md">
                 <div className="fixed inset-0" onClick={() => setShowGrievanceForm(false)} />
-                <motion.div 
+                <motion.div
                   initial={{ scale: 0.95, opacity: 0 }}
                   animate={{ scale: 1, opacity: 1 }}
                   exit={{ scale: 0.95, opacity: 0 }}
@@ -284,7 +306,7 @@ export default function StudentPortal() {
                     <AlertCircle className="mr-2 text-stone-700 h-5 w-5" /> Submit Grievance
                   </h2>
                   <p className="text-xs text-stone-500 leading-relaxed">If you believe you were falsely marked absent, please state your reason. It will be sent to the department faculty.</p>
-                  
+
                   <form className="space-y-4" onSubmit={handleGrievanceSubmit}>
                     {grievanceFeedback && (
                       <div className="p-3 bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-semibold rounded-2xl">
@@ -293,14 +315,14 @@ export default function StudentPortal() {
                     )}
                     <div>
                       <label className="block text-xs font-bold uppercase tracking-wider text-stone-500 mb-1">Session Date & Subject</label>
-                      <select 
-                        required 
+                      <select
+                        required
                         value={selectedSessionId}
                         onChange={(e) => setSelectedSessionId(e.target.value)}
                         className="w-full bg-stone-50 border border-stone-200 rounded-2xl px-4 py-2.5 text-xs text-stone-900 focus:outline-none focus:border-stone-400 focus:bg-white"
                       >
                         {studentData.recentLogs.length === 0 ? (
-                          <option value="">No past sessions found to dispute</option>
+                          <option value="">No past sessions available to review</option>
                         ) : (
                           studentData.recentLogs.map((l: any) => (
                             <option key={l.session_id || l.id} value={l.session_id || l.id}>
@@ -312,12 +334,12 @@ export default function StudentPortal() {
                     </div>
                     <div>
                       <label className="block text-xs font-bold uppercase tracking-wider text-stone-500 mb-1">Reason / Explanation</label>
-                      <textarea 
-                        required 
-                        rows={3} 
+                      <textarea
+                        required
+                        rows={3}
                         value={grievanceReason}
                         onChange={(e) => setGrievanceReason(e.target.value)}
-                        className="w-full bg-stone-50 border border-stone-200 rounded-2xl px-4 py-2.5 text-xs text-stone-900 focus:outline-none focus:border-stone-400 focus:bg-white" 
+                        className="w-full bg-stone-50 border border-stone-200 rounded-2xl px-4 py-2.5 text-xs text-stone-900 focus:outline-none focus:border-stone-400 focus:bg-white"
                         placeholder="State your reason (e.g. Present in class, device/network sync issue, duty leave)..."
                       />
                     </div>

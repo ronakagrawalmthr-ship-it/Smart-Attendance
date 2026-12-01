@@ -621,7 +621,7 @@ def get_class_students(
                 "semester": s.semester,
                 "section": s.section or "A",
                 "sub_batch": s.sub_batch or "A1",
-                "mentor_name": s.mentor_name or "Faculty Mentor",
+                "mentor_name": s.mentor_name,
                 "phone": (s.phone if is_authenticated else (f"******{s.phone[-4:]}" if s.phone and len(s.phone) >= 4 else "None")) or "None",
                 "emergency_contact": s.emergency_contact or "None",
                 "parent_email": s.parent_email or "None",

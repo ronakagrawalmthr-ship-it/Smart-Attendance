@@ -1,9 +1,24 @@
-import type { Metadata } from "next";
+import type { Metadata, Viewport } from "next";
+import LiveSyncBootstrap from "@/components/LiveSyncBootstrap";
 import "./globals.css";
 
+export const viewport: Viewport = {
+  themeColor: "#FAF7F2",
+};
+
 export const metadata: Metadata = {
-  title: "College Administrator Portal — Institutional Governance",
+  title: "College Administrator Portal — Smart Attendance",
   description: "Whole college attendance intelligence across all engineering & science departments, HOD directories, and institutional policy enforcement.",
+  manifest: "/manifest.webmanifest",
+  icons: {
+    icon: "/icons/icon-192.png",
+    apple: "/icons/apple-touch-icon.png",
+  },
+  appleWebApp: {
+    capable: true,
+    statusBarStyle: "default",
+    title: "Smart Admin",
+  },
 };
 
 export default function RootLayout({
@@ -14,6 +29,7 @@ export default function RootLayout({
   return (
     <html lang="en" className="h-full bg-[#FAF7F2] text-stone-900 antialiased">
       <body className="min-h-full flex flex-col font-sans bg-[#FAF7F2]">
+        <LiveSyncBootstrap />
         <main className="flex-1">{children}</main>
       </body>
     </html>

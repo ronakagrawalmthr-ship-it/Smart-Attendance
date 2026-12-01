@@ -1,15 +1,15 @@
 # Smart Attendance & Academic Analytics System
 
-> **A comprehensive, enterprise-grade AI-powered attendance, timetable governance, and academic analytics platform.**  
+> **A complete attendance, timetable, and academic analytics platform for colleges and universities.**  
 > *Designed & Developed by **Ronak Agrawal***
 
 ---
 
 ## 🌟 Executive Overview
 
-**Smart Attendance System** is an end-to-end, multi-tier academic management platform built for universities and higher-education institutions. It eliminates manual paper roll-calls, buddy-punching, and proxy attendance by integrating **dynamic rotating QR codes**, **AI facial recognition with anti-spoofing liveness verification**, and **real-time administrative telemetry**.
+**Smart Attendance System** is an end-to-end, multi-tier academic management platform built for universities and higher-education institutions. It eliminates manual paper roll-calls, buddy-punching, and proxy attendance by integrating **dynamic rotating QR codes**, **AI facial recognition with anti-spoofing liveness verification**, and **live administrative updates**.
 
-The platform is designed with a **micro-frontend architecture**, hosting four dedicated, role-isolated portals alongside a centralized high-performance Python FastAPI engine and a cross-platform React Native mobile kiosk application.
+The platform is built with **four separate role-based portals**, alongside a centralized Python FastAPI engine and a cross-platform React Native mobile kiosk application.
 
 ---
 
@@ -55,7 +55,7 @@ The platform is designed with a **micro-frontend architecture**, hosting four de
 | **Teacher Web & Showcase** | `3000` | [web-frontend-five-gray.vercel.app](https://web-frontend-five-gray.vercel.app) | Faculty, Classroom QR Broadcaster, Roster |
 | **Institutional Admin Portal** | `3001` | [admin-portal-eta-lilac.vercel.app](https://admin-portal-eta-lilac.vercel.app) | University Registrar, Deans, Governance |
 | **Student Academic Portal** | `3002` | [student-portal-one-ruby.vercel.app](https://student-portal-one-ruby.vercel.app) | Students, Timetable, Grievance, Scans |
-| **HOD Department Command Hub** | `3003` | [hod-portal.vercel.app](https://hod-portal.vercel.app) | Heads of Department, Faculty Substitutions |
+| **HOD Department Portal** | `3003` | [hod-portal.vercel.app](https://hod-portal.vercel.app) | Heads of Department, Faculty Substitutions |
 | **Mobile Kiosk Application** | `8081` | Expo Metro Bundler | Classroom Tablets & Kiosk Stations |
 
 ---
@@ -68,25 +68,48 @@ The platform is designed with a **micro-frontend architecture**, hosting four de
 - **Dual-Scan Deep-Linking:** QR codes encode direct portal URLs (`/scan?token=...`). Students can scan using their native phone camera (iOS Camera / Google Lens) or the built-in in-app scanner.
 
 ### 2. 👤 AI Facial Recognition & Anti-Spoofing
-- **OpenCV Liveness Verification:** Analyzes webcam frames in real-time to prevent photo and screen-playback spoofing.
-- **Privacy-Preserving Embeddings:** Mathematical facial vectors are stored in SQLite/PostgreSQL; zero raw selfie photos are permanently retained.
+- **OpenCV Liveness Verification:** Analyzes webcam frames in real-time (eye-landmark + Laplacian sharpness + face-structure ratio) to prevent photo and screen-playback spoofing. Fails closed on any error.
+- **Privacy-Preserving Embeddings (DPDP Act 2023):** 128-d facial vectors are encrypted at rest with AES-128-CBC + HMAC (Fernet) before persistence; zero raw selfie photos are permanently retained (only an 80×80 base64 thumbnail for avatar display).
+- **Strict 1-to-1 Bipartite Matching:** Vectorized NumPy distance matrix enforces one student ↔ one face per scan (no duplicate/proxy assignment).
 
 ### 3. 🕒 Indian Standard Time (IST / Asia/Kolkata) Native
 - All class schedules, timestamps, attendance logs, and date selectors run natively on `Asia/Kolkata` (UTC+05:30), preventing late-night UTC date roll-back glitches.
 
 ### 4. 📊 Academic Governance & Analytics
-- **Live Classroom Roster:** Real-time check-in stream updates on the faculty console within 2 seconds of scanning.
+- **Live Classroom Roster:** Real-time check-in stream updates on the faculty console within 2 seconds of scanning (WebSocket `/ws/session/{id}`).
 - **Same-Day Grace Corrections Desk:** Teachers can adjust late arrivals or resolve genuine issues on the same academic day before sessions lock.
 - **HOD Oversight & Condonation:** Departmental drill-downs, faculty substitution management, duty leaves, and condonations for medical absences.
+- **AI Academic Copilot:** Google Gemini–powered advisor + chat (`/timetable/ai-advisor`, `/timetable/ai-chat`) with deterministic local fallback for attendance/bunk math.
+- **Push Notifications:** Expo push for attendance confirmations, new grievances, and parent alerts; device-token registry per user.
+- **Automated Parent Alerts:** Nightly idempotent cron audit (<75% or 3 consecutive absences) with calendar-freeze on holidays/exam breaks.
 
 ---
 
 ## 🛠️ Tech Stack
 
-- **Backend:** Python 3.10+, FastAPI, SQLAlchemy, Pydantic, Uvicorn, Jose JWT, OpenCV, Passlib (Argon2 / BCrypt).
-- **Frontend Portals:** Next.js 15 (App Router), React 19, TypeScript, Tailwind CSS, Framer Motion, Lucide Icons, Html5-Qrcode.
-- **Database:** SQLite (with WAL mode, NORMAL sync, busy timeout) for local development and edge deployments; PostgreSQL with connection pooling for institutional scale.
+- **Backend:** Python 3.11+, FastAPI, SQLAlchemy 2.0, Pydantic v2, Uvicorn, Jose JWT (access + refresh), OpenCV (Haar cascades + optional ONNX), Passlib (BCrypt), SlowAPI rate limiting, Alembic migrations.
+- **Frontend Portals:** Next.js 16.3.4 (App Router), React 19, TypeScript, Tailwind CSS, Framer Motion, Lucide Icons, Html5-Qrcode.
+- **Mobile Kiosk:** React Native 0.86 + Expo 57 (expo-camera, expo-haptics, AsyncStorage, NetInfo).
+- **Database:** SQLite (WAL mode, NORMAL sync, busy timeout) for local/edge; PostgreSQL (Supabase pooled, bounded pool) for institutional scale; self-healing column migration + hot-path indexes on startup.
+- **Realtime & Messaging:** WebSockets (session roster), Expo Push API, Resend + SMTP email (OTP, parent alerts).
 - **Cloud Tunneling:** Ngrok dedicated custom domain for secure remote mobile-to-localhost bridging.
+
+---
+
+## ✅ Quality, Testing & CI/CD
+
+- **Test Suite:** `backend/tests/` — 34 pytest cases covering auth, security, biometrics, archive, live features, timetable config, and full A→Z user flows (all passing).
+- **CI Pipeline:** `.github/workflows/ci.yml` runs Python bytecode compilation + pytest, and `tsc --noEmit` for all four portals on every push/PR.
+- **Lint/Format Config:** `.flake8` + `pyproject.toml` (ruff, line-length 120).
+- **Migrations:** Alembic baseline under `backend/alembic/` (`alembic upgrade head`).
+- **Error Boundaries:** `error.tsx` present in all four portals.
+
+Run tests locally:
+```bash
+cd backend
+$env:ENVIRONMENT="test"; $env:SECRET_KEY="super_secure_testing_secret_key_32_bytes_long_enterprise_2026!"
+venv\Scripts\python -m pytest tests -q
+```
 
 ---
 

@@ -3,16 +3,16 @@
 import React, { useState, useEffect, useRef } from 'react';
 import Link from 'next/link';
 import { motion, AnimatePresence } from 'framer-motion';
-import { 
-  Bot, 
-  Send, 
-  Sparkles, 
-  ArrowLeft, 
-  RefreshCw, 
-  Clock, 
-  CheckCircle2, 
-  AlertTriangle, 
-  Calendar, 
+import {
+  Bot,
+  Send,
+  Sparkles,
+  ArrowLeft,
+  RefreshCw,
+  Clock,
+  CheckCircle2,
+  AlertTriangle,
+  Calendar,
   ShieldCheck,
   User,
   Trash2,
@@ -38,7 +38,7 @@ export default function CampusCopilotPage() {
     {
       id: 'init-1',
       role: 'model',
-      content: 'Hello! Main aapka **Campus AI Copilot** hoon powered by Google Gemini.\n\nMain aapki live attendance, safe bunk allowances, aur weekly timetable ko real-time analyze karke personalized guidance deta hoon. Aap mujhse classes, bunks ya timetable ke baare me kuch bhi pooch sakte hain!',
+      content: 'Hello! I am your **Campus Academic Copilot**.\n\nI can analyze your live attendance standing, calculate safe absence margins for 75% AICTE cutoff, review your daily lecture schedule, and provide guidance on attendance recovery. How can I assist you today?',
       source: 'Google Gemini AI',
       timestamp: 'Just now'
     }
@@ -60,8 +60,8 @@ export default function CampusCopilotPage() {
     const loadTelemetry = async () => {
       try {
         const storedRoll = typeof window !== 'undefined' ? localStorage.getItem('student_roll') : '';
-        const advisorUrl = storedRoll 
-          ? `${API_BASE_URL}/timetable/ai-advisor?student_roll=${encodeURIComponent(storedRoll)}` 
+        const advisorUrl = storedRoll
+          ? `${API_BASE_URL}/timetable/ai-advisor?student_roll=${encodeURIComponent(storedRoll)}`
           : `${API_BASE_URL}/timetable/ai-advisor`;
 
         const [resMetrics, resAdvisor] = await Promise.all([
@@ -106,7 +106,7 @@ export default function CampusCopilotPage() {
       id: `u-${Date.now()}`,
       role: 'user',
       content: query,
-      timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+      timestamp: new Date().toLocaleTimeString('en-IN', { timeZone: 'Asia/Kolkata', hour: '2-digit', minute: '2-digit' })
     };
 
     setMessages(prev => [...prev, userMsg]);
@@ -139,7 +139,7 @@ export default function CampusCopilotPage() {
           role: 'model',
           content: data.reply || 'Analysis complete.',
           source: data.source || 'Google Gemini AI',
-          timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+          timestamp: new Date().toLocaleTimeString('en-IN', { timeZone: 'Asia/Kolkata', hour: '2-digit', minute: '2-digit' })
         };
         setMessages(prev => [...prev, botMsg]);
       } else {
@@ -150,9 +150,9 @@ export default function CampusCopilotPage() {
       const fallbackMsg: ChatMessage = {
         id: `fb-${Date.now()}`,
         role: 'model',
-        content: `Network timeout ya connection interruption hui. Main Google Gemini se connect nahi kar paaya.\n\nAapki current verified attendance **${studentInfo.attendance}%** hai (Safe Bunks: **${studentInfo.safeBunks}**). Aap is question ko retry kar sakte hain!`,
+        content: `Network timeout occurred while querying Copilot intelligence.\n\nYour verified attendance is currently **${studentInfo.attendance}%** (Safe Absence Margin: **${studentInfo.safeBunks}** lectures). Please retry your question.`,
         source: 'Campus Copilot Fallback Engine',
-        timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+        timestamp: new Date().toLocaleTimeString('en-IN', { timeZone: 'Asia/Kolkata', hour: '2-digit', minute: '2-digit' }),
         isError: true,
         failedQuery: query
       };
@@ -163,7 +163,7 @@ export default function CampusCopilotPage() {
   };
 
   const suggestedQuestions = [
-    "Kya mai aaj ki last class bunk kar sakta hoon?",
+    "Can I miss a lecture today and stay above 75%?",
     "Show my today's timetable schedule",
     "Upcoming college holidays and dates?",
     "How to reach 85% attendance?",
@@ -173,11 +173,11 @@ export default function CampusCopilotPage() {
   return (
     <AppleDeluxeShell>
       <div className="flex-1 flex flex-col h-full max-w-5xl mx-auto w-full p-3 sm:p-6 lg:p-8 pb-20 md:pb-6 space-y-3 sm:space-y-4">
-        
+
         {/* Header Navigation & Live Telemetry Bar */}
         <div className="flex flex-wrap items-center justify-between gap-3 pb-4 border-b border-stone-200/80">
           <div className="flex items-center space-x-3">
-            <Link 
+            <Link
               href="/dashboard"
               className="p-2 rounded-2xl bg-stone-100 hover:bg-stone-200 text-stone-600 transition"
               title="Return to Dashboard"
@@ -234,11 +234,10 @@ export default function CampusCopilotPage() {
                 transition={{ duration: 0.2 }}
                 className={`flex ${isUser ? 'justify-end' : 'justify-start'}`}
               >
-                <div className={`max-w-[85%] sm:max-w-[75%] rounded-[24px] p-4.5 sm:p-5 shadow-2xs ${
-                  isUser 
-                    ? 'bg-stone-900 text-white rounded-br-sm' 
-                    : 'bg-[#F9F7F4] text-stone-800 border border-stone-200/80 rounded-bl-sm space-y-2'
-                }`}>
+                <div className={`max-w-[85%] sm:max-w-[75%] rounded-[24px] p-4.5 sm:p-5 shadow-2xs ${isUser
+                  ? 'bg-stone-900 text-white rounded-br-sm'
+                  : 'bg-[#F9F7F4] text-stone-800 border border-stone-200/80 rounded-bl-sm space-y-2'
+                  }`}>
                   {!isUser && (
                     <div className="flex items-center justify-between gap-2 border-b border-stone-200/60 pb-2 mb-2">
                       <span className="text-[11px] font-bold text-purple-700 flex items-center gap-1.5">
@@ -310,11 +309,11 @@ export default function CampusCopilotPage() {
         </div>
 
         {/* Input Bar Form */}
-        <form 
+        <form
           onSubmit={(e) => {
             e.preventDefault();
             handleSend();
-          }} 
+          }}
           className="flex items-center gap-2 bg-white rounded-2xl p-2 border border-stone-200/90 shadow-sm focus-within:border-stone-400 transition"
         >
           <input

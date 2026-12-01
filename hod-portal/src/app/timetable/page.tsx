@@ -23,6 +23,7 @@ import {
   ArrowLeft,
 } from 'lucide-react';
 import { API_BASE_URL, authFetchWithRetry } from '@/lib/api';
+import { useLiveSyncRefresh } from '@/lib/liveSync';
 import AppleDeluxeShell from '@/components/AppleDeluxeShell';
 
 const DAYS_ORDER = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
@@ -221,7 +222,7 @@ export default function HODTimetablePage() {
         setSchedule(tt.schedule || {});
       }
     } catch {
-      showNotice('error', 'Failed to sync timetable from backend.');
+      showNotice('error', 'Failed to load timetable. Please try again.');
     } finally {
       setLoadingTt(false);
     }
@@ -230,6 +231,10 @@ export default function HODTimetablePage() {
   useEffect(() => {
     fetchConfigAndTimetable();
   }, [selectedBranch, selectedSemester, selectedSection]);
+
+  useLiveSyncRefresh(() => {
+    fetchConfigAndTimetable();
+  }, ['timetable', 'operations', 'calendar']);
 
   const handleSaveConfig = async (applyToExisting: boolean) => {
     if (!selectedBranch) return;

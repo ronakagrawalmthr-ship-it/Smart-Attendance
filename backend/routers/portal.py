@@ -305,7 +305,7 @@ def get_student_metrics(
             "photo_thumbnail": student.photo_thumbnail,
             "branch": student.branch or "Academic Department",
             "sub_batch": student.sub_batch or "A1",
-            "mentor_name": student.mentor_name or "Faculty Mentor",
+            "mentor_name": student.mentor_name,
             "parent_contact": student.emergency_contact or student.phone or student.parent_email or "None",
             "parent_email": student.parent_email if student.parent_email and student.parent_email.strip() else "None",
             "parent_phone": student.emergency_contact or student.phone or "None"
@@ -579,7 +579,7 @@ def get_student_profile(
         "parent_email": student.parent_email if student.parent_email and student.parent_email.strip() else "None",
         "parent_contact": student.emergency_contact or student.phone or student.parent_email or "None",
         "sub_batch": student.sub_batch or "A1",
-        "mentor_name": student.mentor_name or "Faculty Mentor",
+        "mentor_name": student.mentor_name,
         "has_face_enrolled": bool(student.face_encoding),
         "photo_thumbnail": student.photo_thumbnail,
         "is_active": current_user.is_active,

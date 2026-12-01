@@ -37,11 +37,11 @@ const getFallbackGateways = (): SpotlightResult[] => [
   { type: 'page', title: 'Teacher Attendance Terminal', subtitle: 'Live webcam face detection & session marking', url: '/teacher', category: 'University Gateways' },
   { type: 'page', title: 'Student Academic Portal', subtitle: 'Attendance %, subject thresholds & grievances', url: getPortalUrl(3002), category: 'University Gateways' },
   { type: 'page', title: 'HOD Department Console', subtitle: 'Departmental rosters, class attendance & analytics', url: getPortalUrl(3003), category: 'University Gateways' },
-  { type: 'page', title: 'College Administrator Portal', subtitle: 'Institutional governance, campus directory & audit reports', url: getPortalUrl(3001), category: 'University Gateways' },
-  { type: 'page', title: 'Biometric Face Enrollment', subtitle: 'Face biometric enrollment & photo capture', url: '/register', category: 'University Gateways' },
-  { type: 'page', title: 'System Settings & Diagnostics', subtitle: 'Camera configuration, network health & security', url: '/settings', category: 'University Gateways' },
-  { type: 'page', title: 'Defaulters Roster (<75%)', subtitle: 'Attendance shortage notices & critical defaulters', url: getPortalUrl(3001, '/defaulters'), category: 'Executive Control' },
-  { type: 'page', title: 'Academic Directory Management', subtitle: 'Manage students, faculty, departments and curriculum', url: getPortalUrl(3001, '/directory'), category: 'Executive Control' },
+  { type: 'page', title: 'College Administrator Portal', subtitle: 'Manage campus directory, alerts & reports', url: getPortalUrl(3001), category: 'University Gateways' },
+  { type: 'page', title: 'Face Registration', subtitle: 'Register face photo for classroom attendance', url: '/register', category: 'University Gateways' },
+  { type: 'page', title: 'Settings & Account', subtitle: 'Profile details, password security & preferences', url: '/settings', category: 'University Gateways' },
+  { type: 'page', title: 'Low Attendance List (<75%)', subtitle: 'Attendance shortage notices & student alerts', url: getPortalUrl(3001, '/defaulters'), category: 'Administration' },
+  { type: 'page', title: 'Academic Directory', subtitle: 'Manage students, faculty, departments and curriculum', url: getPortalUrl(3001, '/directory'), category: 'Administration' },
 ];
 
 export default function SpotlightSearch({ isOpen: propIsOpen, onClose: propOnClose }: SpotlightSearchProps = {}) {
@@ -107,18 +107,6 @@ export default function SpotlightSearch({ isOpen: propIsOpen, onClose: propOnClo
   const [loading, setLoading] = useState(false);
   const [selectedIndex, setSelectedIndex] = useState(0);
 
-  // Focus input on open
-  useEffect(() => {
-    if (isOpen) {
-      setTimeout(() => {
-        inputRef.current?.focus();
-      }, 50);
-      setQuery('');
-      setSelectedIndex(0);
-      fetchResults('');
-    }
-  }, [isOpen]);
-
   // Live search debounced
   const fetchResults = async (q: string) => {
     setLoading(true);
@@ -150,13 +138,25 @@ export default function SpotlightSearch({ isOpen: propIsOpen, onClose: propOnClo
     setLoading(false);
   };
 
+  // Focus input on open
+  useEffect(() => {
+    if (isOpen) {
+      setTimeout(() => {
+        inputRef.current?.focus();
+      }, 50);
+      setQuery('');
+      setSelectedIndex(0);
+      fetchResults('');
+    }
+  }, [isOpen]);
+
   useEffect(() => {
     if (!isOpen) return;
     const timeout = setTimeout(() => {
       fetchResults(query);
     }, 150);
     return () => clearTimeout(timeout);
-  }, [query]);
+  }, [query, isOpen]);
 
   // Filter by category tab
   const displayedResults = results.filter(item => {
@@ -164,13 +164,25 @@ export default function SpotlightSearch({ isOpen: propIsOpen, onClose: propOnClo
     return item.type === activeCategory;
   });
 
-  // Navigate to item
+  // Navigate to item (map multi-portal routes cleanly so no 404s occur)
+  const resolveUrlForWeb = (rawUrl: string): string => {
+    if (!rawUrl || rawUrl.startsWith('http')) return rawUrl;
+    if (rawUrl === '/teacher/register') return '/register';
+    if (rawUrl === '/teacher/settings') return '/settings';
+    if (rawUrl === '/admin') return getPortalUrl(3001);
+    if (rawUrl === '/defaulters' || rawUrl === '/admin/defaulters') return getPortalUrl(3001, '/defaulters');
+    if (rawUrl.startsWith('/directory')) return getPortalUrl(3001, rawUrl);
+    if (rawUrl.startsWith('/admin/directory')) return getPortalUrl(3001, rawUrl.replace('/admin', ''));
+    return rawUrl;
+  };
+
   const handleSelect = (item: SpotlightResult) => {
     onClose();
-    if (item.url.startsWith('http')) {
-      window.open(item.url, '_blank');
+    const targetUrl = resolveUrlForWeb(item.url);
+    if (targetUrl.startsWith('http')) {
+      window.open(targetUrl, '_blank');
     } else {
-      router.push(item.url);
+      router.push(targetUrl);
     }
   };
 

@@ -22,6 +22,10 @@ export default function RegisterStudent() {
   const [capturedImage, setCapturedImage] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [status, setStatus] = useState<'idle' | 'success' | 'error'>('idle');
+  const [otp, setOtp] = useState('');
+  const [otpSent, setOtpSent] = useState(false);
+  const [isSendingOtp, setIsSendingOtp] = useState(false);
+  const [otpMessage, setOtpMessage] = useState<string | null>(null);
 
   const [availableBranches, setAvailableBranches] = useState<string[]>([]);
   const [availableSemesters, setAvailableSemesters] = useState<number[]>([1, 2, 3, 4, 5, 6, 7, 8]);
@@ -122,17 +126,66 @@ export default function RegisterStudent() {
 
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
+  const handleSendOtp = async () => {
+    if (!formData.email || !formData.email.includes('@')) {
+      setStatus('error');
+      setErrorMessage('Please enter a valid email address first.');
+      return;
+    }
+    try {
+      setIsSendingOtp(true);
+      setOtpMessage(null);
+      setErrorMessage(null);
+      const res = await fetch(`${API_BASE_URL}/auth/send-otp`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: formData.email.trim(), purpose: 'registration' })
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data.detail || 'Could not send verification code.');
+      }
+      setOtpSent(true);
+      if (data.otp) setOtp(data.otp);
+      setOtpMessage(data.message || `Verification code sent to ${formData.email}. Valid for 10 minutes.`);
+    } catch (err: any) {
+      setStatus('error');
+      setErrorMessage(err.message || 'Could not send verification code.');
+    } finally {
+      setIsSendingOtp(false);
+    }
+  };
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!formData.branch || !formData.semester) {
+      setStatus('error');
+      setErrorMessage("Please select your branch and semester before submitting.");
+      return;
+    }
     if (!capturedImage || !canvasRef.current) {
       setStatus('error');
-      setErrorMessage("Please capture a live selfie for biometric registration before submitting.");
+      setErrorMessage("Please take a clear live photo before submitting.");
       return;
     }
 
     setIsSubmitting(true);
     setStatus('idle');
     setErrorMessage(null);
+
+    if (formData.email?.trim() && !otp.trim()) {
+      setStatus('error');
+      setErrorMessage("Please verify your email with the 6-digit code sent to your inbox, or leave email blank.");
+      setIsSubmitting(false);
+      return;
+    }
+
+    if (formData.password && formData.password.length < 8) {
+      setStatus('error');
+      setErrorMessage("Password must be at least 8 characters long.");
+      setIsSubmitting(false);
+      return;
+    }
 
     if (formData.password && formData.password !== formData.confirmPassword) {
       setStatus('error');
@@ -155,8 +208,12 @@ export default function RegisterStudent() {
       formDataPayload.append('branch', formData.branch);
       formDataPayload.append('semester', formData.semester);
       formDataPayload.append('section', formData.section);
-      if (formData.email?.trim()) formDataPayload.append('email', formData.email.trim().toLowerCase());
+      if (formData.email?.trim()) {
+        formDataPayload.append('email', formData.email.trim().toLowerCase());
+        formDataPayload.append('otp', otp.trim());
+      }
       if (formData.password?.trim()) formDataPayload.append('password', formData.password.trim());
+      formDataPayload.append('biometric_consent', 'true');
       formDataPayload.append('selfie', blob, 'selfie.jpg');
 
       const response = await fetch(`${API_BASE_URL}/students/register`, {
@@ -211,10 +268,10 @@ export default function RegisterStudent() {
           className="text-center mb-10"
         >
           <h1 className="text-3xl sm:text-4xl font-extrabold tracking-tight text-stone-900">
-            Student Identity Onboarding
+            Student Face Registration
           </h1>
           <p className="mt-2 text-sm text-stone-600 max-w-lg mx-auto leading-relaxed">
-            Secure Biometric Registration with autonomous face descriptor extraction.
+            Register once with your webcam so classroom attendance takes just seconds.
           </p>
         </motion.div>
 
@@ -270,14 +327,39 @@ export default function RegisterStudent() {
               </div>
 
               <div>
-                <label className="block text-xs font-bold uppercase tracking-wider text-stone-500 mb-1">Institutional Email (Optional)</label>
-                <input type="email" name="email" value={formData.email} onChange={handleInputChange} className="w-full px-4 py-2.5 rounded-2xl bg-stone-50 border border-stone-200 text-stone-900 text-sm focus:outline-none focus:border-stone-400 focus:bg-white transition" placeholder="student@university.edu" />
+                <label className="block text-xs font-bold uppercase tracking-wider text-stone-500 mb-1">Student Email (Optional)</label>
+                <div className="flex gap-2">
+                  <input type="email" name="email" value={formData.email} onChange={handleInputChange} className="flex-1 px-4 py-2.5 rounded-2xl bg-stone-50 border border-stone-200 text-stone-900 text-sm focus:outline-none focus:border-stone-400 focus:bg-white transition" placeholder="student@university.edu" />
+                  {formData.email.trim().includes('@') && (
+                    <button
+                      type="button"
+                      onClick={handleSendOtp}
+                      disabled={isSendingOtp}
+                      className="px-3.5 py-2 rounded-2xl bg-stone-900 hover:bg-stone-800 disabled:opacity-50 text-white text-xs font-semibold transition whitespace-nowrap"
+                    >
+                      {isSendingOtp ? 'Sending...' : otpSent ? 'Resend Code' : 'Send Code'}
+                    </button>
+                  )}
+                </div>
+                {otpMessage && (
+                  <p className="mt-1.5 text-[11px] text-emerald-700 bg-emerald-50 px-3 py-1.5 rounded-xl border border-emerald-200">{otpMessage}</p>
+                )}
+                {formData.email.trim().includes('@') && (
+                  <input
+                    type="text"
+                    maxLength={6}
+                    value={otp}
+                    onChange={(e) => setOtp(e.target.value.trim())}
+                    placeholder="Enter 6-digit email verification code"
+                    className="mt-2 w-full px-4 py-2 rounded-2xl bg-stone-50 border border-stone-200 text-stone-900 text-xs font-mono tracking-widest focus:outline-none focus:border-stone-400 focus:bg-white transition"
+                  />
+                )}
               </div>
 
               <div className="grid grid-cols-2 gap-3">
                 <div>
                   <label className="block text-xs font-bold uppercase tracking-wider text-stone-500 mb-1">Create Password</label>
-                  <input type="password" name="password" value={formData.password} onChange={handleInputChange} className="w-full px-4 py-2.5 rounded-2xl bg-stone-50 border border-stone-200 text-stone-900 text-sm focus:outline-none focus:border-stone-400 focus:bg-white transition" placeholder="Create password" />
+                  <input type="password" name="password" value={formData.password} onChange={handleInputChange} className="w-full px-4 py-2.5 rounded-2xl bg-stone-50 border border-stone-200 text-stone-900 text-sm focus:outline-none focus:border-stone-400 focus:bg-white transition" placeholder="Min 8 characters" />
                 </div>
                 <div>
                   <label className="block text-xs font-bold uppercase tracking-wider text-stone-500 mb-1">Confirm Password</label>
@@ -291,14 +373,14 @@ export default function RegisterStudent() {
                   disabled={isSubmitting || !capturedImage}
                   className={`w-full flex justify-center py-3.5 px-4 rounded-2xl shadow-sm text-sm font-bold transition-all ${!capturedImage ? 'bg-stone-200 text-stone-400 cursor-not-allowed' : 'bg-stone-900 hover:bg-stone-800 text-white'}`}
                 >
-                  {isSubmitting ? 'Extracting Vector Embeddings...' : 'Complete Biometric Registration'}
+                  {isSubmitting ? 'Saving Your Profile...' : 'Complete Registration'}
                 </button>
               </div>
 
               {status === 'success' && (
                 <motion.div className="mt-4 p-4 bg-emerald-50 border border-emerald-200 rounded-2xl flex items-center text-emerald-800 text-xs font-semibold">
                   <CheckCircle className="mr-2.5 h-5 w-5 text-emerald-600 flex-shrink-0" />
-                  Successfully registered student & encrypted face vector into database.
+                  Registration complete! Your profile and face recognition are saved.
                 </motion.div>
               )}
 
@@ -346,7 +428,7 @@ export default function RegisterStudent() {
                     <div className="absolute inset-0 bg-gradient-to-t from-black/70 via-transparent to-transparent flex items-end p-4">
                       <div className="w-full flex justify-between items-center">
                         <span className="text-emerald-400 font-bold flex items-center text-xs bg-stone-900/80 px-2.5 py-1 rounded-full border border-emerald-500/30">
-                          <CheckCircle size={14} className="mr-1.5 text-emerald-400" /> Vector Extracted
+                          <CheckCircle size={14} className="mr-1.5 text-emerald-400" /> Photo Ready
                         </span>
                         <button type="button" onClick={resetCapture} className="text-xs text-stone-900 bg-white hover:bg-stone-100 font-bold px-3 py-1.5 rounded-xl shadow-md transition">
                           Retake
@@ -375,7 +457,7 @@ export default function RegisterStudent() {
               <div className="flex items-start">
                 <ShieldCheck className="text-emerald-600 mt-0.5 mr-2.5 flex-shrink-0" size={18} />
                 <p className="text-xs text-stone-600 leading-relaxed">
-                  <strong className="text-stone-900">Privacy Guarantee:</strong> Raw selfies are converted into 128 mathematical numbers and immediately purged from memory. No photo is stored on disk or server.
+                  <strong className="text-stone-900">Your Privacy:</strong> Your selfie is converted into an encrypted face match pattern and the raw image is deleted right away.
                 </p>
               </div>
             </div>

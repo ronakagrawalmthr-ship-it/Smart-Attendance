@@ -139,8 +139,8 @@ def get_latest_scan_telemetry(
     
     log, student, session = latest_log
     subject_name = (session.subject.name if session and session.subject else (session.custom_subject_name if session else "General Class"))
-    venue = f"Sem {session.semester} (Sec {session.section})" if (session and session.semester and session.section) else "Lecture Hall 4"
-    confidence = round(log.confidence_score, 1) if (log.confidence_score is not None) else 98.5
+    venue = f"Sem {session.semester} (Sec {session.section})" if (session and session.semester and session.section) else "Class Session"
+    confidence = round(log.confidence_score, 1) if (log.confidence_score is not None) else None
     avatar = student.photo_thumbnail if student.photo_thumbnail else None
     
     return {
@@ -191,8 +191,8 @@ def get_recent_scans_telemetry(
         seen_rolls.add(student.roll_number)
 
         subject_name = (session.subject.name if session and session.subject else (session.custom_subject_name if session else "General Class"))
-        venue = f"Sem {session.semester} (Sec {session.section})" if (session and session.semester and session.section) else "Lecture Hall"
-        confidence = round(log.confidence_score, 1) if (log.confidence_score is not None) else 98.5
+        venue = f"Sem {session.semester} (Sec {session.section})" if (session and session.semester and session.section) else "Class Session"
+        confidence = round(log.confidence_score, 1) if (log.confidence_score is not None) else None
         avatar = student.photo_thumbnail if student.photo_thumbnail else None
         
         results.append({
@@ -297,11 +297,11 @@ def get_live_events(
         events.append({
             "id": f"sess-{s.id}",
             "type": "attendance_submission",
-            "title": "Attendance Finalized",
+            "title": "Attendance Submitted",
             "teacher_name": conductor,
             "subject": subj_name,
             "code": code,
-            "detail": f"{conductor} finalized attendance for {subj_name} • {present_count} Present",
+            "detail": f"{conductor} submitted attendance for {subj_name} • {present_count} Present",
             "time": format_time_ist(session_time) if hasattr(session_time, "strftime") else "Today",
             "raw_time": to_ist(session_time).isoformat() if hasattr(session_time, "isoformat") else now_iso,
             "badge": f"{present_count} Present"
@@ -1191,11 +1191,11 @@ def get_college_kpi_stats(
         period_str = "Sunday • Campus Holiday"
     elif weekday == 5:
         if time_val < 9.0:
-            period_str = "Saturday • Operations Resume at 09:00 AM"
+            period_str = "Saturday Academic Schedule (Classes from 09:00 AM)"
         elif time_val > 14.0:
-            period_str = "Saturday • Weekend Academic Recess"
+            period_str = "Saturday Academic Schedule (Post-Lecture Hours)"
         else:
-            period_str = "Saturday Sessions • Active Hours"
+            period_str = "Saturday Academic Schedule"
     elif time_val < 9.0:
         period_str = "Pre-Campus Hours • Operations Resume at 09:00 AM"
     elif 9.0 <= time_val < 10.0:
@@ -1355,12 +1355,12 @@ def global_spotlight_search(
     navigation_items = [
         {"type": "page", "title": "Teacher Attendance Terminal", "subtitle": "Live camera face-biometrics & attendance session", "url": "/teacher", "category": "University Gateways"},
         {"type": "page", "title": "Student Academic Portal", "subtitle": "Attendance percentages, threshold alerts & grievances", "url": "/student", "category": "University Gateways"},
-        {"type": "page", "title": "HOD Command Hub", "subtitle": "Departmental attendance roster, analytics & Excel export", "url": "/hod", "category": "University Gateways"},
-        {"type": "page", "title": "College Admin Governance Portal", "subtitle": "Executive accreditation & master student/faculty directory", "url": "/admin", "category": "University Gateways"},
-        {"type": "page", "title": "Biometric Face Onboarding Kiosk", "subtitle": "AI face vector registration for new students", "url": "/teacher/register", "category": "University Gateways"},
-        {"type": "page", "title": "System Settings & Hardware", "subtitle": "Camera FPS, biometric confidence & port health", "url": "/teacher/settings", "category": "University Gateways"},
-        {"type": "page", "title": "Defaulters Roster (<75%)", "subtitle": "Statutory warning notices & attendance alerts", "url": "/admin/defaulters", "category": "Executive Control"},
-        {"type": "page", "title": "Academic Directory Management", "subtitle": "CRUD students, teachers, HODs and subjects", "url": "/admin/directory", "category": "Executive Control"},
+        {"type": "page", "title": "HOD Portal", "subtitle": "Departmental attendance roster, analytics & Excel export", "url": "/hod", "category": "University Gateways"},
+        {"type": "page", "title": "College Admin Portal", "subtitle": "Accreditation reports & student/faculty directory", "url": "/admin", "category": "University Gateways"},
+        {"type": "page", "title": "Face Enrollment Kiosk", "subtitle": "Face registration for new students", "url": "/register", "category": "University Gateways"},
+        {"type": "page", "title": "Faculty & Account Settings", "subtitle": "Profile details, password security & attendance preferences", "url": "/settings", "category": "University Gateways"},
+        {"type": "page", "title": "Defaulters (<75%)", "subtitle": "Warning notices & attendance alerts", "url": "/defaulters", "category": "Administration"},
+        {"type": "page", "title": "Student & Faculty Directory", "subtitle": "Manage students, teachers, HODs and subjects", "url": "/directory", "category": "Administration"},
     ]
 
     for item in navigation_items:
@@ -1550,8 +1550,8 @@ def get_department_overview(
         period_str = "Sunday • Campus Holiday"
         active_schedule = "Sunday • Campus Holiday • Regular classes resume on Monday"
     elif weekday == 5:  # Saturday
-        period_str = "Saturday • Weekend Schedule"
-        active_schedule = "Saturday • Weekend Schedule • Labs & Revision Sessions"
+        period_str = "Saturday Academic Schedule"
+        active_schedule = "Saturday Departmental Schedule • Labs & Practical Sessions"
     elif time_val < 9.0:
         period_str = "Pre-Campus Hours • First Period at 09:00 AM"
     elif 9.0 <= time_val < 10.0:
@@ -2347,7 +2347,7 @@ def get_defaulters(
                     "semester": student.semester or 1,
                     "section": student.section or "A",
                     "sub_batch": student.sub_batch or "A1",
-                    "mentor_name": student.mentor_name or "Faculty Mentor",
+                    "mentor_name": student.mentor_name,
                     "phone": student.phone if student.phone and student.phone.strip() else (student.emergency_contact if student.emergency_contact and student.emergency_contact.strip() else "None"),
                     "emergency_contact": student.emergency_contact if student.emergency_contact and student.emergency_contact.strip() else "None",
                     "parent_email": student.parent_email if student.parent_email and student.parent_email.strip() else "None",
@@ -2441,9 +2441,9 @@ def dispatch_defaulter_notices(
         phone = contact_val if contact_val else "None"
         dispatch_status = "Delivered" if has_contact else "None (Skipped - No Contact)"
         msg = (
-            f"STATUTORY ATTENDANCE NOTICE: Student {st.full_name} (Roll: {st.roll_number}, "
-            f"{st.branch}) attendance is {pct}% (Below the mandatory {cutoff_val}% minimum requirement). "
-            f"Please ensure regular class attendance to prevent debarment from university examinations."
+            f"ATTENDANCE ALERT: Student {st.full_name} (Roll: {st.roll_number}, "
+            f"{st.branch}) has {pct}% attendance (below the required {cutoff_val}% minimum). "
+            f"Please encourage regular class attendance to remain eligible for semester exams."
         )
 
         notif_log = models.ParentNotificationLog(
@@ -2471,15 +2471,15 @@ def dispatch_defaulter_notices(
                 email_sub = f"Attendance Warning Notice - {st.full_name} ({st.roll_number})"
                 email_html = f"""
                 <div style="font-family: Arial, sans-serif; max-width: 600px; margin: auto; padding: 20px; border: 1px solid #e2e8f0; border-radius: 8px;">
-                    <h2 style="color: #dc2626; margin-top: 0;">Academic Attendance Alert</h2>
+                    <h2 style="color: #dc2626; margin-top: 0;">Attendance Alert Notice</h2>
                     <p>Dear Parent/Guardian,</p>
-                    <p>This is to inform you that your ward, <strong>{st.full_name}</strong> (Roll: {st.roll_number}, Branch: {st.branch}), currently has an overall attendance of <strong>{pct}%</strong>, which is below the mandatory university threshold of <strong>{cutoff_val}%</strong>.</p>
+                    <p>This is to inform you that your child, <strong>{st.full_name}</strong> (Roll: {st.roll_number}, Branch: {st.branch}), currently has an overall attendance of <strong>{pct}%</strong>, which is below the required <strong>{cutoff_val}%</strong>.</p>
                     <div style="background-color: #fee2e2; border-left: 4px solid #dc2626; padding: 12px; margin: 16px 0; border-radius: 4px;">
                         <strong>Current Attendance: {pct}%</strong> &nbsp;|&nbsp; <strong>Required: {cutoff_val}%</strong>
                     </div>
-                    <p>Please advise your ward to attend all scheduled classes and laboratories regularly to prevent academic debarment from semester examinations.</p>
+                    <p>Please encourage your child to attend scheduled classes and labs regularly so they remain eligible for semester examinations.</p>
                     <hr style="border: none; border-top: 1px solid #e2e8f0; margin: 20px 0;" />
-                    <p style="font-size: 12px; color: #64748b; margin-bottom: 0;">Office of Academic Governance & Attendance Monitoring</p>
+                    <p style="font-size: 12px; color: #64748b; margin-bottom: 0;">Academic Attendance Office</p>
                 </div>
                 """
                 background_tasks.add_task(send_system_email, p_email, email_sub, email_html)
@@ -3441,7 +3441,7 @@ def list_students(
             "semester": s.semester,
             "section": s.section,
             "sub_batch": s.sub_batch or "A1",
-            "mentor_name": s.mentor_name or "Faculty Mentor",
+            "mentor_name": s.mentor_name,
             "email": u.email if u else f"{s.roll_number.lower()}@student.college.edu",
             "phone": s.phone if s.phone and s.phone.strip() else "None",
             "emergency_contact": s.emergency_contact if s.emergency_contact and s.emergency_contact.strip() else "None",
@@ -3689,7 +3689,7 @@ def download_student_csv_template(
 
     code_words = [w for w in target_branch.replace("&", "").split() if w]
     dept_code = "".join([w[0] for w in code_words]).upper()[:4] if code_words else "STD"
-    yr = datetime.now().year
+    yr = now_ist().year
 
     csv_content = (
         "roll_number,full_name,branch,semester,section,email,password\n"
@@ -4172,12 +4172,30 @@ def update_hod_profile(
         custom["office_room"] = data.office_room.strip()
     if data.phone is not None:
         custom["phone"] = data.phone.strip()
+        if tp:
+            tp.phone_number = data.phone.strip()
     if data.defaulter_threshold is not None:
         custom["defaulter_threshold"] = data.defaulter_threshold
     if data.email_alerts_enabled is not None:
         custom["email_alerts_enabled"] = data.email_alerts_enabled
 
     set_db_setting(db, f"hod_settings_{current_user.id}", custom)
+
+    # Sync back to Department record for permanent persistence
+    if tp and tp.department:
+        dept_match = db.query(models.Department).filter(
+            or_(
+                func.lower(models.Department.name) == func.lower(tp.department),
+                models.Department.name.ilike(f"%{tp.department}%")
+            )
+        ).first()
+        if dept_match:
+            if data.full_name:
+                dept_match.hod_name = data.full_name
+            dept_match.hod_email = current_user.email
+            if data.phone:
+                dept_match.hod_phone = data.phone.strip()
+
     db.commit()
     return {"success": True, "message": "HOD profile and department settings saved successfully."}
 
@@ -4305,6 +4323,8 @@ def update_admin_settings(
 class TeacherProfileUpdate(BaseModel):
     email: Optional[str] = None
     phone: Optional[str] = None
+    preferred_camera: Optional[str] = None
+    default_duration: Optional[int] = None
     current_password: Optional[str] = None
     new_password: Optional[str] = None
 
@@ -4313,13 +4333,14 @@ def get_teacher_profile(
     db: Session = Depends(database.get_db),
     current_user: models.User = Depends(get_current_user)
 ):
-    if current_user.role != models.RoleEnum.teacher:
-        raise HTTPException(status_code=403, detail="Teacher privileges required.")
+    if current_user.role not in (models.RoleEnum.teacher, models.RoleEnum.hod, models.RoleEnum.admin):
+        raise HTTPException(status_code=403, detail="Faculty privileges required.")
         
     tp = db.query(models.TeacherProfile).filter(models.TeacherProfile.user_id == current_user.id).first()
     custom = get_db_setting(db, f"teacher_settings_{current_user.id}", {
         "phone": (getattr(tp, 'phone_number', None) or ""),
-        "preferred_camera": "front"
+        "preferred_camera": "front",
+        "default_duration": 60,
     })
     
     assigned = []
@@ -4341,7 +4362,9 @@ def get_teacher_profile(
         "full_name": tp.full_name if tp else "Faculty Member",
         "department": tp.department if tp else "Academic Faculty",
         "email": current_user.email,
-        "phone": custom["phone"],
+        "phone": custom.get("phone", ""),
+        "preferred_camera": custom.get("preferred_camera", "front"),
+        "default_duration": custom.get("default_duration", 60),
         "assigned_subjects": assigned,
         "is_active": current_user.is_active
     }
@@ -4352,8 +4375,8 @@ def update_teacher_profile(
     db: Session = Depends(database.get_db),
     current_user: models.User = Depends(get_current_user)
 ):
-    if current_user.role != models.RoleEnum.teacher:
-        raise HTTPException(status_code=403, detail="Teacher privileges required.")
+    if current_user.role not in (models.RoleEnum.teacher, models.RoleEnum.hod, models.RoleEnum.admin):
+        raise HTTPException(status_code=403, detail="Faculty privileges required.")
         
     if data.email and data.email.strip().lower() != current_user.email.strip().lower():
         new_email = data.email.strip().lower()
@@ -4374,12 +4397,17 @@ def update_teacher_profile(
     tp = db.query(models.TeacherProfile).filter(models.TeacherProfile.user_id == current_user.id).first()
     custom = get_db_setting(db, f"teacher_settings_{current_user.id}", {
         "phone": (getattr(tp, 'phone_number', None) or ""), 
-        "preferred_camera": "front"
+        "preferred_camera": "front",
+        "default_duration": 60,
     })
-    if data.phone:
+    if data.phone is not None:
         custom["phone"] = data.phone.strip()
         if tp:
             tp.phone_number = data.phone.strip()
+    if data.preferred_camera is not None:
+        custom["preferred_camera"] = data.preferred_camera
+    if data.default_duration is not None:
+        custom["default_duration"] = max(10, min(360, int(data.default_duration)))
     set_db_setting(db, f"teacher_settings_{current_user.id}", custom)
         
     db.commit()
@@ -4763,7 +4791,7 @@ def notify_test_absentees_parents(
         if not st:
             continue
         phone = st.emergency_contact or st.phone or ""
-        msg = f"URGENT: Your ward {st.full_name} (Roll: {st.roll_number}) was ABSENT in today's official Class Test / Internal Exam for subject '{data.subject_name}'. Internal marks will be adversely impacted. Contact HOD office."
+        msg = f"URGENT: Your child {st.full_name} (Roll: {st.roll_number}) was ABSENT in today's Class Test / Internal Exam for '{data.subject_name}'. Please contact the HOD office."
         
         parent_log = models.ParentNotificationLog(
             student_id=st.id,

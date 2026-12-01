@@ -15,6 +15,7 @@ import {
 } from 'lucide-react';
 import { motion } from 'framer-motion';
 import { API_BASE_URL, authFetch } from '@/lib/api';
+import { useLiveSyncRefresh } from '@/lib/liveSync';
 import AppleDeluxeShell from '@/components/AppleDeluxeShell';
 
 export default function DefaultersPage() {
@@ -135,6 +136,11 @@ export default function DefaultersPage() {
     fetchAlertLogs();
   }, []);
 
+  useLiveSyncRefresh(() => {
+    fetchDefaulters();
+    fetchAlertLogs();
+  }, ['attendance', 'sessions', 'notifications', 'directory', 'settings']);
+
   const handleRunMidnightAudit = async () => {
     try {
       setAuditRunning(true);
@@ -173,7 +179,7 @@ export default function DefaultersPage() {
       return;
     }
     const finalPhone = cleanPhone.length === 10 ? '91' + cleanPhone : cleanPhone;
-    const msg = `🚨 *${institutionName.toUpperCase()} ATTENDANCE ALERT*\n\nDear Parent/Guardian,\nYour ward *${name}* (Roll: *${roll}*) was marked *ABSENT* today.\n\n⚠️ *Overall Turnout:* ${pct.toFixed(1)}%\n⚠️ *Action:* Defaulter Warning (<75% Cutoff)\n\nPlease ensure your ward attends regular classes to avoid exam debarment.\n\n— *Office of the Academic Registrar*`;
+    const msg = `🚨 *${institutionName.toUpperCase()} ATTENDANCE ALERT*\n\nDear Parent/Guardian,\nYour child *${name}* (Roll: *${roll}*) was marked *ABSENT* today.\n\n⚠️ *Overall Attendance:* ${pct.toFixed(1)}%\n⚠️ *Status:* Attendance Alert (Below 75%)\n\nPlease make sure your child attends classes regularly so they remain eligible for semester exams.\n\n— *Academic Office*`;
     const encoded = encodeURIComponent(msg);
     const waUrl = `https://wa.me/${finalPhone}?text=${encoded}`;
     window.open(waUrl, '_blank');
@@ -193,7 +199,7 @@ export default function DefaultersPage() {
   };
 
   return (
-    <AppleDeluxeShell userRole="Institutional Governance">
+    <AppleDeluxeShell userRole="College Administration">
       <div className="space-y-8">
         {/* Navigation & Action Bar */}
       <div className="flex items-center justify-between">
@@ -221,12 +227,12 @@ export default function DefaultersPage() {
         <div>
           <div className="flex items-center space-x-2">
             <span className="text-[11px] px-3 py-1 rounded-full bg-rose-50 text-rose-700 border border-rose-200/70 font-semibold tracking-wide">
-              Institutional Compliance
+              Attendance Tracking
             </span>
-            <h1 className="text-2xl font-bold text-stone-900 tracking-tight">Defaulter & Attendance Intelligence</h1>
+            <h1 className="text-2xl font-bold text-stone-900 tracking-tight">Low Attendance Overview (&lt;75%)</h1>
           </div>
           <p className="text-xs text-stone-500 mt-1.5">
-            Real-time regulatory compliance tracking, automated guardian alerts, and exam eligibility roster.
+            Live attendance status, parent email & WhatsApp notifications, and exam eligibility list.
           </p>
         </div>
 
@@ -278,7 +284,7 @@ export default function DefaultersPage() {
         <div className="flex justify-between items-center">
           <h2 className="text-base font-bold text-stone-900 flex items-center space-x-2">
             <ShieldAlert className="h-4 w-4 text-rose-500" />
-            <span>Identified Defaulter Students ({defaulters.length})</span>
+            <span>Students Below Threshold ({defaulters.length})</span>
           </h2>
           <span className="text-xs text-stone-400 font-medium">1-Click WhatsApp & Email Alerts</span>
         </div>
@@ -291,7 +297,7 @@ export default function DefaultersPage() {
                 <th className="py-3 px-4">Student Name</th>
                 <th className="py-3 px-4">Branch & Section</th>
                 <th className="py-3 px-4">Attendance %</th>
-                <th className="py-3 px-4">Defaulter Severity</th>
+                <th className="py-3 px-4">Status</th>
                 <th className="py-3 px-4 text-right">Instant Alert Actions</th>
               </tr>
             </thead>

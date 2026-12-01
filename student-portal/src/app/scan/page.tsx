@@ -62,6 +62,84 @@ export default function StudentQrScannerPage() {
   const html5QrCodeRef = useRef<any>(null);
   const isScanningRef = useRef(false);
 
+  // Process and Submit Scanned Token to Backend
+  const handleProcessToken = async (tokenString: string) => {
+    if (!tokenString || tokenString.trim().length === 0) return;
+    let cleanToken = tokenString.trim();
+
+    // If scanned text is a URL, extract token or qr query parameter
+    if (cleanToken.includes('token=') || cleanToken.includes('qr=')) {
+      try {
+        const urlObj = new URL(cleanToken, window.location.href);
+        const paramVal = urlObj.searchParams.get('token') || urlObj.searchParams.get('qr');
+        if (paramVal) cleanToken = paramVal.trim();
+      } catch {
+        const match = cleanToken.match(/[?&](?:token|qr)=([^&#]+)/);
+        if (match && match[1]) cleanToken = decodeURIComponent(match[1]).trim();
+      }
+    }
+
+    setLastSubmittedToken(cleanToken);
+    
+    // Pause scanning while verifying
+    isScanningRef.current = false;
+    setIsVerifying(true);
+    setVerifyResult(null);
+
+    try {
+      const res = await authFetchWithRetry(
+        `${API_BASE_URL}/attendance/qr/verify-and-mark`,
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json'
+          },
+          body: JSON.stringify({ 
+            token: cleanToken,
+            student_roll: studentInfo.roll || (typeof window !== 'undefined' ? (localStorage.getItem('student_roll') || undefined) : undefined)
+          })
+        },
+        { retries: 2, backoffMs: 350 }
+      );
+
+      if (res && res.ok) {
+        const data = await res.json();
+        setVerifyResult({
+          success: true,
+          already_marked: data.already_marked,
+          subject_name: data.subject_name,
+          conducted_by: data.conducted_by,
+          marked_at: data.marked_at,
+          message: data.message
+        });
+
+        // Trigger campus notification event so dynamic island picks it up immediately
+        window.dispatchEvent(new CustomEvent('campus-notification', {
+          detail: {
+            type: 'attendance_submission',
+            title: data.already_marked ? 'Attendance Verified' : 'Attendance Marked Present!',
+            detail: `${data.subject_name || 'Classroom Session'} • ${data.conducted_by || 'Faculty'}`,
+            time: data.marked_at || 'Just now',
+            badge: 'QR Verified'
+          }
+        }));
+      } else {
+        const err = await res?.json().catch(() => ({}));
+        setVerifyResult({
+          success: false,
+          detail: err?.detail || 'Attendance verification failed. Token may be invalid or expired.'
+        });
+      }
+    } catch {
+      setVerifyResult({
+        success: false,
+        detail: 'Network connection failed. Please ensure you are connected to the campus network.'
+      });
+    } finally {
+      setIsVerifying(false);
+    }
+  };
+
   useEffect(() => {
     if (typeof window !== 'undefined') {
       const storedName = localStorage.getItem('student_name');
@@ -208,84 +286,6 @@ export default function StudentQrScannerPage() {
       }
     };
   }, [cameraAttempt]);
-
-  // Process and Submit Scanned Token to Backend
-  const handleProcessToken = async (tokenString: string) => {
-    if (!tokenString || tokenString.trim().length === 0) return;
-    let cleanToken = tokenString.trim();
-
-    // If scanned text is a URL, extract token or qr query parameter
-    if (cleanToken.includes('token=') || cleanToken.includes('qr=')) {
-      try {
-        const urlObj = new URL(cleanToken, window.location.href);
-        const paramVal = urlObj.searchParams.get('token') || urlObj.searchParams.get('qr');
-        if (paramVal) cleanToken = paramVal.trim();
-      } catch {
-        const match = cleanToken.match(/[?&](?:token|qr)=([^&#]+)/);
-        if (match && match[1]) cleanToken = decodeURIComponent(match[1]).trim();
-      }
-    }
-
-    setLastSubmittedToken(cleanToken);
-    
-    // Pause scanning while verifying
-    isScanningRef.current = false;
-    setIsVerifying(true);
-    setVerifyResult(null);
-
-    try {
-      const res = await authFetchWithRetry(
-        `${API_BASE_URL}/attendance/qr/verify-and-mark`,
-        {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json'
-          },
-          body: JSON.stringify({ 
-            token: cleanToken,
-            student_roll: studentInfo.roll || (typeof window !== 'undefined' ? (localStorage.getItem('student_roll') || undefined) : undefined)
-          })
-        },
-        { retries: 2, backoffMs: 350 }
-      );
-
-      if (res && res.ok) {
-        const data = await res.json();
-        setVerifyResult({
-          success: true,
-          already_marked: data.already_marked,
-          subject_name: data.subject_name,
-          conducted_by: data.conducted_by,
-          marked_at: data.marked_at,
-          message: data.message
-        });
-
-        // Trigger campus notification event so dynamic island picks it up immediately
-        window.dispatchEvent(new CustomEvent('campus-notification', {
-          detail: {
-            type: 'attendance_submission',
-            title: data.already_marked ? 'Attendance Verified' : 'Attendance Marked Present!',
-            detail: `${data.subject_name || 'Classroom Session'} • ${data.conducted_by || 'Faculty'}`,
-            time: data.marked_at || 'Just now',
-            badge: 'QR Verified'
-          }
-        }));
-      } else {
-        const err = await res?.json().catch(() => ({}));
-        setVerifyResult({
-          success: false,
-          detail: err?.detail || 'Attendance verification failed. Token may be invalid or expired.'
-        });
-      }
-    } catch {
-      setVerifyResult({
-        success: false,
-        detail: 'Network connection failed. Please ensure you are connected to the campus network.'
-      });
-    } finally {
-      setIsVerifying(false);
-    }
-  };
 
   const handleResetScan = () => {
     setVerifyResult(null);

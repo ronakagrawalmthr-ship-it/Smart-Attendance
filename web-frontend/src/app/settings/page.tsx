@@ -2,319 +2,397 @@
 
 import React, { useState, useEffect } from 'react';
 import Link from 'next/link';
+import { useRouter } from 'next/navigation';
 import {
-  Settings,
-  Server,
-  Database,
-  ShieldCheck,
-  ScanFace,
-  Sliders,
+  User,
+  Lock,
+  Camera,
   CheckCircle2,
   AlertCircle,
   ArrowLeft,
   RefreshCw,
   Save,
-  ExternalLink,
-  Volume2,
-  VolumeX,
-  Radio,
-  Cpu,
-  Zap,
-  Globe
+  BookOpen,
+  KeyRound
 } from 'lucide-react';
 import { motion } from 'framer-motion';
 import AppleDeluxeShell from '@/components/AppleDeluxeShell';
-import { API_BASE_URL, getPortalUrl } from '@/lib/api';
+import { getApiBaseUrl, authFetch, authFetchWithRetry, formatApiError } from '@/lib/api';
 
-export default function GlobalSettingsPage() {
-  const [loading, setLoading] = useState(false);
+export default function TeacherSettingsPage() {
+  const router = useRouter();
+  const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
-  const [savedSuccess, setSavedSuccess] = useState<string | null>(null);
-  const [apiStatus, setApiStatus] = useState<'checking' | 'online' | 'offline'>('checking');
+  const [successMessage, setSuccessMessage] = useState<string | null>(null);
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
-  // System Configurations
-  const [apiHost, setApiHost] = useState(API_BASE_URL);
-  const [toleranceThreshold, setToleranceThreshold] = useState<number>(0.50);
-  const [livenessStrictness, setLivenessStrictness] = useState<string>('high');
-  const [audioFeedback, setAudioFeedback] = useState<boolean>(true);
-  const [offlineVaultSync, setOfflineVaultSync] = useState<boolean>(true);
+  // Profile fields
+  const [fullName, setFullName] = useState('');
+  const [email, setEmail] = useState('');
+  const [department, setDepartment] = useState('');
+  const [employeeId, setEmployeeId] = useState('');
+  const [phone, setPhone] = useState('');
 
-  // System Portals
-  const services = [
-    { name: 'Teacher Attendance Console', desc: 'Classroom attendance, live QR & face scanning', url: getPortalUrl(3000, '/teacher') },
-    { name: 'Campus Admin Portal', desc: 'Master university directory, timetables & governance', url: getPortalUrl(3001) },
-    { name: 'Student Academic Portal', desc: 'Attendance percentages, threshold alerts & grievances', url: getPortalUrl(3002) },
-    { name: 'Department HOD Portal', desc: 'Departmental class monitoring, analytics & reports', url: getPortalUrl(3003) },
-    { name: 'FastAPI Backend Service', desc: 'Core attendance engine & database API', url: getPortalUrl(8000, '/docs') },
-  ];
+  // Password fields
+  const [currentPassword, setCurrentPassword] = useState('');
+  const [newPassword, setNewPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
+  const [showPasswords, setShowPasswords] = useState(false);
+
+  // Preferences
+  const [preferredCamera, setPreferredCamera] = useState('front');
+  const [defaultDuration, setDefaultDuration] = useState('60');
 
   useEffect(() => {
-    fetch(`${API_BASE_URL}/health`)
-      .then(res => res.ok ? setApiStatus('online') : setApiStatus('offline'))
-      .catch(() => setApiStatus('offline'));
-
-    const cached = typeof window !== 'undefined' ? localStorage.getItem('global_system_settings') : null;
-    if (cached) {
-      try {
-        const parsed = JSON.parse(cached);
-        if (parsed.api_host) setApiHost(parsed.api_host);
-        if (parsed.tolerance !== undefined) setToleranceThreshold(parsed.tolerance);
-        if (parsed.liveness) setLivenessStrictness(parsed.liveness);
-        if (parsed.audio !== undefined) setAudioFeedback(parsed.audio);
-        if (parsed.offline_sync !== undefined) setOfflineVaultSync(parsed.offline_sync);
-      } catch (e) { }
+    const token = typeof window !== 'undefined' ? (localStorage.getItem('teacher_token') || localStorage.getItem('token')) : null;
+    if (!token) {
+      router.replace('/login');
+      return;
     }
-  }, []);
 
-  const handleSave = (e: React.FormEvent) => {
-    e.preventDefault();
-    setSaving(true);
-    const settings = {
-      api_host: apiHost,
-      tolerance: toleranceThreshold,
-      liveness: livenessStrictness,
-      audio: audioFeedback,
-      offline_sync: offlineVaultSync,
-      updated_at: new Date().toISOString()
+    const loadProfile = async () => {
+      try {
+        setLoading(true);
+        const savedCam = localStorage.getItem('teacher_preferred_camera');
+        const savedDur = localStorage.getItem('teacher_default_duration');
+        if (savedCam) setPreferredCamera(savedCam);
+        if (savedDur) setDefaultDuration(savedDur);
+
+        const res = await authFetchWithRetry(`${getApiBaseUrl()}/management/teacher/profile`, {}, { retries: 2, backoffMs: 350 });
+        if (res.ok) {
+          const data = await res.json();
+          setFullName(data.full_name || localStorage.getItem('teacher_name') || '');
+          setEmail(data.email || localStorage.getItem('teacher_email') || '');
+          setDepartment(data.department || localStorage.getItem('teacher_department') || '');
+          setEmployeeId(data.employee_id || '');
+          setPhone(data.phone || '');
+          if (data.preferred_camera) setPreferredCamera(data.preferred_camera);
+          if (data.default_duration) setDefaultDuration(String(data.default_duration));
+        } else {
+          // Fallback to localStorage
+          setFullName(localStorage.getItem('teacher_name') || 'Faculty Member');
+          setEmail(localStorage.getItem('teacher_email') || '');
+          setDepartment(localStorage.getItem('teacher_department') || 'Academic Faculty');
+        }
+      } catch {
+        setFullName(localStorage.getItem('teacher_name') || 'Faculty Member');
+        setEmail(localStorage.getItem('teacher_email') || '');
+        setDepartment(localStorage.getItem('teacher_department') || 'Academic Faculty');
+      } finally {
+        setLoading(false);
+      }
     };
 
-    if (typeof window !== 'undefined') {
-      localStorage.setItem('global_system_settings', JSON.stringify(settings));
-      if (apiHost && apiHost.trim()) {
-        localStorage.setItem('api_base_url', apiHost.trim());
+    loadProfile();
+  }, [router]);
+
+  const handleSave = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setErrorMessage(null);
+    setSuccessMessage(null);
+
+    // Validate password if changing
+    if (newPassword || confirmPassword || currentPassword) {
+      if (!currentPassword) {
+        setErrorMessage('Current password is required to set a new password.');
+        return;
+      }
+      if (newPassword !== confirmPassword) {
+        setErrorMessage('New password and confirm password do not match.');
+        return;
+      }
+      if (newPassword.length < 8) {
+        setErrorMessage('New password must be at least 8 characters long.');
+        return;
       }
     }
 
-    setTimeout(() => {
+    try {
+      setSaving(true);
+      const payload: any = {
+        phone: phone.trim(),
+        preferred_camera: preferredCamera,
+        default_duration: Number(defaultDuration) || 60
+      };
+
+      if (newPassword) {
+        payload.current_password = currentPassword;
+        payload.new_password = newPassword;
+      }
+
+      if (typeof window !== 'undefined') {
+        localStorage.setItem('teacher_preferred_camera', preferredCamera);
+        localStorage.setItem('teacher_default_duration', defaultDuration);
+      }
+
+      const res = await authFetch(`${getApiBaseUrl()}/management/teacher/profile`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+      });
+
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        throw new Error(err.detail || 'Failed to update teacher settings.');
+      }
+
+      setSuccessMessage('Faculty profile and settings updated successfully!');
+      setCurrentPassword('');
+      setNewPassword('');
+      setConfirmPassword('');
+      setTimeout(() => setSuccessMessage(null), 4000);
+    } catch (err: any) {
+      setErrorMessage(formatApiError(err));
+    } finally {
       setSaving(false);
-      setSavedSuccess('Global platform parameters and attendance settings saved successfully!');
-      setTimeout(() => setSavedSuccess(null), 4000);
-    }, 400);
+    }
   };
 
   return (
-    <AppleDeluxeShell>
-      <div className="w-full space-y-6">
+    <AppleDeluxeShell facultyName={fullName || 'Faculty Member'}>
+      <div className="w-full space-y-6 pt-4">
 
         {/* Navigation Breadcrumb */}
         <div className="flex items-center justify-between">
           <Link
-            href="/"
-            className="inline-flex items-center space-x-2 text-xs font-semibold text-stone-600 hover:text-stone-900 bg-white border border-stone-200 px-3.5 py-2 rounded-2xl shadow-sm transition"
+            href="/teacher"
+            className="inline-flex items-center space-x-2 text-xs font-semibold text-stone-600 hover:text-stone-900 bg-white border border-stone-200 px-3.5 py-2 rounded-2xl shadow-xs transition"
           >
             <ArrowLeft className="h-4 w-4" />
-            <span>Back to Portal Directory</span>
+            <span>Back to Attendance Console</span>
           </Link>
-          <div className={`flex items-center space-x-2 text-xs px-3.5 py-1.5 rounded-full font-semibold shadow-sm border ${
-            apiStatus === 'online'
-              ? 'text-emerald-800 bg-emerald-50 border-emerald-200'
-              : apiStatus === 'offline'
-              ? 'text-rose-800 bg-rose-50 border-rose-200'
-              : 'text-amber-800 bg-amber-50 border-amber-200'
-          }`}>
-            <span className={`h-2 w-2 rounded-full ${apiStatus === 'online' ? 'bg-emerald-500 animate-pulse' : apiStatus === 'offline' ? 'bg-rose-500' : 'bg-amber-500 animate-ping'}`}></span>
-            <span>{apiStatus === 'online' ? 'Backend Services Online' : apiStatus === 'offline' ? 'Backend Offline' : 'Checking Connection...'}</span>
-          </div>
+          <span className="text-xs font-semibold text-stone-500 bg-stone-100 border border-stone-200/80 px-3 py-1 rounded-full">
+            Faculty Account Settings
+          </span>
         </div>
 
-        {/* Hero Header */}
-        <div className="rounded-3xl border border-stone-200/80 bg-white/90 p-8 shadow-sm backdrop-blur-xl relative overflow-hidden">
-          <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-6 relative z-10">
-            <div className="flex items-start space-x-4">
-              <div className="h-16 w-16 rounded-2xl bg-stone-900 flex items-center justify-center shadow-md text-white shrink-0">
-                <Settings className="h-8 w-8" />
-              </div>
-              <div>
-                <div className="flex items-center space-x-2">
-                  <h1 className="text-2xl sm:text-3xl font-extrabold tracking-tight text-stone-900">System Settings & Platform Control</h1>
-                </div>
-                <p className="text-xs sm:text-sm text-stone-600 mt-1 max-w-2xl leading-relaxed">
-                  Configuration console for active attendance services, biometric matching thresholds, and local device defaults.
-                </p>
-              </div>
+        {/* Hero Header with proper clearance for notch */}
+        <div className="rounded-[28px] border border-stone-200/80 bg-white p-6 sm:p-7 shadow-xs">
+          <div className="flex items-start space-x-4">
+            <div className="h-14 w-14 rounded-2xl bg-stone-900 flex items-center justify-center shadow-md text-white shrink-0">
+              <User className="h-7 w-7" />
+            </div>
+            <div>
+              <h1 className="text-xl sm:text-2xl font-extrabold tracking-tight text-stone-900">
+                Faculty Profile & Security
+              </h1>
+              <p className="text-xs sm:text-sm text-stone-500 mt-1">
+                Manage your faculty account details, update your password, and set default attendance preferences.
+              </p>
             </div>
           </div>
         </div>
 
-        {/* Success Alert */}
-        {savedSuccess && (
+        {/* Feedback Alerts */}
+        {successMessage && (
           <motion.div
-
-
-            className="rounded-2xl border border-emerald-200 bg-emerald-50 p-4 flex items-center space-x-3 text-emerald-800 shadow-sm"
+            initial={{ opacity: 0, y: -8 }}
+            animate={{ opacity: 1, y: 0 }}
+            className="rounded-2xl border border-emerald-200 bg-emerald-50 p-4 flex items-center space-x-3 text-emerald-800 shadow-xs"
           >
             <CheckCircle2 className="h-5 w-5 text-emerald-600 shrink-0" />
-            <p className="text-xs sm:text-sm font-semibold">{savedSuccess}</p>
+            <p className="text-xs sm:text-sm font-semibold">{successMessage}</p>
           </motion.div>
         )}
 
-        {/* Active Campus Portals Grid */}
-        <div className="space-y-4">
-          <div className="flex justify-between items-center px-1">
-            <h2 className="text-xs font-bold uppercase tracking-wider text-stone-500 flex items-center space-x-2">
-              <Server className="h-4 w-4 text-stone-700" />
-              <span>Campus Portals & Services</span>
-            </h2>
-            <span className="text-xs text-stone-500">Connected System Components</span>
-          </div>
+        {errorMessage && (
+          <motion.div
+            initial={{ opacity: 0, y: -8 }}
+            animate={{ opacity: 1, y: 0 }}
+            className="rounded-2xl border border-rose-200 bg-rose-50 p-4 flex items-center space-x-3 text-rose-800 shadow-xs"
+          >
+            <AlertCircle className="h-5 w-5 text-rose-600 shrink-0" />
+            <p className="text-xs sm:text-sm font-semibold">{errorMessage}</p>
+          </motion.div>
+        )}
 
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-            {services.map((svc) => (
-              <div key={svc.name} className="rounded-3xl bg-white/90 border border-stone-200/80 p-6 space-y-4 shadow-sm backdrop-blur-sm flex flex-col justify-between hover:border-stone-300 transition">
-                <div>
-                  <h3 className="text-base font-bold text-stone-900">{svc.name}</h3>
-                  <p className="text-xs text-stone-500 mt-1 leading-relaxed">{svc.desc}</p>
-                </div>
-
-                <a
-                  href={svc.url}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="w-full py-2.5 px-3 rounded-2xl bg-stone-50 hover:bg-stone-100 text-xs font-semibold text-stone-800 border border-stone-200 transition flex items-center justify-center space-x-1.5 shadow-sm"
-                >
-                  <span>Open Portal</span>
-                  <ExternalLink className="h-3.5 w-3.5 text-stone-400" />
-                </a>
-              </div>
-            ))}
-          </div>
-        </div>
-
-        {/* Configuration Form */}
-        <form onSubmit={handleSave} className="space-y-8">
+        {/* Main Settings Form */}
+        <form onSubmit={handleSave} className="space-y-6">
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
 
-            {/* Card 1: API & Network Endpoint */}
-            <div className="rounded-3xl border border-stone-200/80 bg-white/90 p-7 shadow-sm backdrop-blur-sm space-y-5">
-              <div className="flex items-center space-x-2.5 pb-4 border-b border-stone-100">
-                <Globe className="h-5 w-5 text-stone-700" />
-                <h2 className="text-base font-bold text-stone-900">Backend API Configuration</h2>
+            {/* Card 1: Faculty Profile */}
+            <div className="rounded-[28px] border border-stone-200/80 bg-white p-6 sm:p-7 shadow-xs space-y-4">
+              <div className="flex items-center space-x-2.5 pb-3 border-b border-stone-100">
+                <BookOpen className="h-5 w-5 text-stone-700" />
+                <h2 className="text-sm font-bold text-stone-900">Teacher Profile Information</h2>
               </div>
 
-              <div className="space-y-4 text-xs">
+              <div className="space-y-3.5 text-xs">
                 <div>
-                  <label className="block font-semibold text-stone-700 mb-1.5">FastAPI Backend Endpoint URL</label>
+                  <label className="block font-semibold text-stone-600 mb-1">Full Name</label>
                   <input
                     type="text"
-                    required
-                    value={apiHost}
-                    onChange={(e) => setApiHost(e.target.value)}
-                    className="w-full px-4 py-2.5 rounded-2xl bg-stone-50 border border-stone-200 text-stone-900 font-mono text-xs focus:outline-none focus:border-stone-400 focus:bg-white transition"
-                    placeholder="http://localhost:8000"
+                    readOnly
+                    value={fullName}
+                    className="w-full px-3.5 py-2.5 rounded-xl bg-stone-50 border border-stone-200 text-stone-700 text-xs font-semibold focus:outline-none cursor-not-allowed"
                   />
-                  <p className="text-[11px] text-stone-500 mt-1">Used by all Next.js frontends and mobile camera kiosks.</p>
+                  <p className="text-[11px] text-stone-400 mt-0.5">Assigned by institutional administration.</p>
                 </div>
 
-                <div className="p-4 rounded-2xl bg-stone-50 border border-stone-200 space-y-2">
-                  <div className="flex items-center justify-between">
-                    <span className="font-semibold text-stone-800">SQLite Database Engine</span>
-                    <span className="text-[10px] font-bold text-emerald-700 font-mono bg-emerald-50 px-2 py-0.5 rounded-full border border-emerald-200">sql_app.db ACTIVE</span>
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <label className="block font-semibold text-stone-600 mb-1">Employee / Faculty ID</label>
+                    <input
+                      type="text"
+                      readOnly
+                      value={employeeId || '—'}
+                      className="w-full px-3.5 py-2.5 rounded-xl bg-stone-50 border border-stone-200 text-stone-700 text-xs font-semibold focus:outline-none cursor-not-allowed"
+                    />
                   </div>
-                  <p className="text-[11px] text-stone-600 leading-relaxed">
-                    High-performance zero-latency local database storage with full PostgreSQL schema compatibility.
-                  </p>
+                  <div>
+                    <label className="block font-semibold text-stone-600 mb-1">Department</label>
+                    <input
+                      type="text"
+                      readOnly
+                      value={department || 'Academic Faculty'}
+                      className="w-full px-3.5 py-2.5 rounded-xl bg-stone-50 border border-stone-200 text-stone-700 text-xs font-semibold focus:outline-none cursor-not-allowed"
+                    />
+                  </div>
                 </div>
-              </div>
-            </div>
 
-            {/* Card 2: AI Face Biometrics & Anti-Spoofing Parameters */}
-            <div className="rounded-3xl border border-stone-200/80 bg-white/90 p-7 shadow-sm backdrop-blur-sm space-y-5">
-              <div className="flex items-center space-x-2.5 pb-4 border-b border-stone-100">
-                <ScanFace className="h-5 w-5 text-stone-700" />
-                <h2 className="text-base font-bold text-stone-900">AI Biometric Liveness & Matching</h2>
-              </div>
-
-              <div className="space-y-5 text-xs">
                 <div>
-                  <div className="flex justify-between items-center mb-2">
-                    <label className="font-semibold text-stone-700">
-                      Face Recognition Match Sensitivity
-                    </label>
-                    <span className="text-xs font-mono font-bold text-stone-900 px-2.5 py-0.5 rounded-full bg-stone-100 border border-stone-200">
-                      {toleranceThreshold}
-                    </span>
-                  </div>
+                  <label className="block font-semibold text-stone-600 mb-1">Faculty Email</label>
                   <input
-                    type="range"
-                    min="0.35"
-                    max="0.65"
-                    step="0.01"
-                    value={toleranceThreshold}
-                    onChange={(e) => setToleranceThreshold(parseFloat(e.target.value))}
-                    className="w-full accent-stone-900 cursor-pointer h-2 bg-stone-200 rounded-lg"
+                    type="email"
+                    readOnly
+                    value={email}
+                    className="w-full px-3.5 py-2.5 rounded-xl bg-stone-50 border border-stone-200 text-stone-700 text-xs font-semibold focus:outline-none cursor-not-allowed"
                   />
-                  <div className="flex justify-between text-[10px] text-stone-500 mt-1">
-                    <span>Strict (0.35)</span>
-                    <span>Balanced Default (0.50)</span>
-                    <span>Relaxed (0.65)</span>
-                  </div>
                 </div>
 
-                <div className="pt-3 border-t border-stone-100 space-y-3">
-                  <div className="flex items-center justify-between">
-                    <div>
-                      <span className="font-bold text-stone-900 flex items-center space-x-1.5">
-                        <Volume2 className="h-3.5 w-3.5 text-stone-600" />
-                        <span>Biometric Verification Audio Chime</span>
-                      </span>
-                      <p className="text-[11px] text-stone-500">Play pleasant success tone when student face is verified.</p>
-                    </div>
-                    <label className="relative inline-flex items-center cursor-pointer">
-                      <input
-                        type="checkbox"
-                        checked={audioFeedback}
-                        onChange={(e) => setAudioFeedback(e.target.checked)}
-                        className="sr-only peer"
-                      />
-                      <div className="w-11 h-6 bg-stone-200 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-stone-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-stone-900"></div>
-                    </label>
-                  </div>
-
-                  <div className="flex items-center justify-between">
-                    <div>
-                      <span className="font-bold text-stone-900 flex items-center space-x-1.5">
-                        <Cpu className="h-3.5 w-3.5 text-stone-600" />
-                        <span>Offline Vault Background Auto-Sync</span>
-                      </span>
-                      <p className="text-[11px] text-stone-500">Silently transmit cached attendance records once Wi-Fi reconnects.</p>
-                    </div>
-                    <label className="relative inline-flex items-center cursor-pointer">
-                      <input
-                        type="checkbox"
-                        checked={offlineVaultSync}
-                        onChange={(e) => setOfflineVaultSync(e.target.checked)}
-                        className="sr-only peer"
-                      />
-                      <div className="w-11 h-6 bg-stone-200 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-stone-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-stone-900"></div>
-                    </label>
-                  </div>
+                <div>
+                  <label className="block font-semibold text-stone-600 mb-1">Contact Phone</label>
+                  <input
+                    type="text"
+                    value={phone}
+                    onChange={(e) => setPhone(e.target.value)}
+                    placeholder="+91 98000 00000"
+                    className="w-full px-3.5 py-2.5 rounded-xl bg-white border border-stone-200 text-stone-900 text-xs font-medium focus:outline-none focus:border-stone-400 focus:ring-1 focus:ring-stone-400 transition"
+                  />
                 </div>
               </div>
             </div>
+
+            {/* Card 2: Security & Password Update */}
+            <div className="rounded-[28px] border border-stone-200/80 bg-white p-6 sm:p-7 shadow-xs space-y-4">
+              <div className="flex items-center space-x-2.5 pb-3 border-b border-stone-100">
+                <Lock className="h-5 w-5 text-stone-700" />
+                <div>
+                  <h2 className="text-sm font-bold text-stone-900">Account Password & Security</h2>
+                  <p className="text-[11px] text-stone-400">Leave blank if you do not wish to change your password.</p>
+                </div>
+              </div>
+
+              <div className="space-y-3.5 text-xs">
+                <div>
+                  <label className="block font-semibold text-stone-600 mb-1">Current Password</label>
+                  <input
+                    type={showPasswords ? 'text' : 'password'}
+                    value={currentPassword}
+                    onChange={(e) => setCurrentPassword(e.target.value)}
+                    placeholder="Enter current password"
+                    className="w-full px-3.5 py-2.5 rounded-xl bg-white border border-stone-200 text-stone-900 text-xs font-medium placeholder-stone-400 focus:outline-none focus:border-stone-400 focus:ring-1 focus:ring-stone-400 transition"
+                  />
+                </div>
+
+                <div>
+                  <label className="block font-semibold text-stone-600 mb-1">New Password</label>
+                  <input
+                    type={showPasswords ? 'text' : 'password'}
+                    value={newPassword}
+                    onChange={(e) => setNewPassword(e.target.value)}
+                    placeholder="Minimum 8 characters"
+                    className="w-full px-3.5 py-2.5 rounded-xl bg-white border border-stone-200 text-stone-900 text-xs font-medium placeholder-stone-400 focus:outline-none focus:border-stone-400 focus:ring-1 focus:ring-stone-400 transition"
+                  />
+                </div>
+
+                <div>
+                  <label className="block font-semibold text-stone-600 mb-1">Confirm New Password</label>
+                  <input
+                    type={showPasswords ? 'text' : 'password'}
+                    value={confirmPassword}
+                    onChange={(e) => setConfirmPassword(e.target.value)}
+                    placeholder="Re-type new password"
+                    className="w-full px-3.5 py-2.5 rounded-xl bg-white border border-stone-200 text-stone-900 text-xs font-medium placeholder-stone-400 focus:outline-none focus:border-stone-400 focus:ring-1 focus:ring-stone-400 transition"
+                  />
+                </div>
+
+                <div className="flex items-center space-x-2 pt-1">
+                  <input
+                    type="checkbox"
+                    id="showPass"
+                    checked={showPasswords}
+                    onChange={(e) => setShowPasswords(e.target.checked)}
+                    className="rounded border-stone-300 text-stone-900 focus:ring-stone-400"
+                  />
+                  <label htmlFor="showPass" className="text-[11px] text-stone-500 cursor-pointer">
+                    Show password characters
+                  </label>
+                </div>
+              </div>
+            </div>
+
+            {/* Card 3: Attendance & Camera Preferences */}
+            <div className="rounded-[28px] border border-stone-200/80 bg-white p-6 sm:p-7 shadow-xs space-y-4 lg:col-span-2">
+              <div className="flex items-center space-x-2.5 pb-3 border-b border-stone-100">
+                <Camera className="h-5 w-5 text-stone-700" />
+                <h2 className="text-sm font-bold text-stone-900">Attendance Taking Preferences</h2>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs">
+                <div>
+                  <label className="block font-semibold text-stone-600 mb-1">Preferred Camera Device</label>
+                  <select
+                    value={preferredCamera}
+                    onChange={(e) => setPreferredCamera(e.target.value)}
+                    className="w-full px-3.5 py-2.5 rounded-xl bg-white border border-stone-200 text-stone-900 text-xs font-medium focus:outline-none focus:border-stone-400 transition"
+                  >
+                    <option value="front">Front Facing / Webcam</option>
+                    <option value="environment">Back / External USB Camera</option>
+                  </select>
+                  <p className="text-[11px] text-stone-400 mt-1">Default camera used during classroom live face-scan mode.</p>
+                </div>
+
+                <div>
+                  <label className="block font-semibold text-stone-600 mb-1">Standard Lecture Period Duration</label>
+                  <select
+                    value={defaultDuration}
+                    onChange={(e) => setDefaultDuration(e.target.value)}
+                    className="w-full px-3.5 py-2.5 rounded-xl bg-white border border-stone-200 text-stone-900 text-xs font-medium focus:outline-none focus:border-stone-400 transition"
+                  >
+                    <option value="50">50 Minutes (Standard Period)</option>
+                    <option value="60">60 Minutes (1 Hour Class)</option>
+                    <option value="120">120 Minutes (2 Hour Practical / Workshop)</option>
+                  </select>
+                  <p className="text-[11px] text-stone-400 mt-1">Pre-fills the duration when starting a new class session.</p>
+                </div>
+              </div>
+            </div>
+
           </div>
 
           {/* Action Bar */}
-          <div className="flex items-center justify-end space-x-3 pt-4 border-t border-stone-200/80">
+          <div className="flex items-center justify-end space-x-3 pt-3 border-t border-stone-200/80">
             <Link
-              href="/"
-              className="px-5 py-2.5 rounded-2xl border border-stone-200 bg-white text-xs font-bold text-stone-700 hover:bg-stone-50 transition shadow-sm"
+              href="/teacher"
+              className="px-5 py-2.5 rounded-xl border border-stone-200 bg-white text-xs font-bold text-stone-700 hover:bg-stone-50 transition shadow-xs"
             >
               Cancel
             </Link>
             <button
               type="submit"
               disabled={saving}
-              className="inline-flex items-center space-x-2 px-6 py-2.5 rounded-2xl bg-stone-900 hover:bg-stone-800 text-xs font-bold text-white shadow-sm transition disabled:opacity-50"
+              className="inline-flex items-center space-x-2 px-6 py-2.5 rounded-xl bg-stone-900 hover:bg-stone-800 text-xs font-bold text-white shadow-xs transition disabled:opacity-50 cursor-pointer"
             >
               {saving ? (
                 <>
                   <RefreshCw className="h-4 w-4 animate-spin" />
-                  <span>Saving Settings...</span>
+                  <span>Saving Changes...</span>
                 </>
               ) : (
                 <>
                   <Save className="h-4 w-4" />
-                  <span>Save System Settings</span>
+                  <span>Save Faculty Settings</span>
                 </>
               )}
             </button>

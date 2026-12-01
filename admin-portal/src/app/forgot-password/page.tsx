@@ -156,7 +156,7 @@ export default function AdminForgotPasswordPage() {
             <form onSubmit={handleResetPassword} className="space-y-4">
               {devOtp && (
                 <div className="p-3 rounded-2xl bg-stone-100 border border-stone-200 text-xs text-stone-700 flex items-center justify-between">
-                  <span>Demo Code: <strong className="text-stone-900 font-mono text-sm">{devOtp}</strong></span>
+                  <span>Verification Code: <strong className="text-stone-900 font-mono text-sm">{devOtp}</strong></span>
                   <span className="text-[10px] text-stone-500 uppercase font-bold">Auto-Filled</span>
                 </div>
               )}

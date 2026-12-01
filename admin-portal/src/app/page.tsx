@@ -70,12 +70,12 @@ export default function AdminLogin() {
 
       if (!res.ok) {
         const errorData = await res.json().catch(() => ({}));
-        throw new Error(errorData.detail || 'Invalid administrative credentials.');
+        throw new Error(errorData.detail || 'Incorrect email or password.');
       }
 
       const data = await res.json();
       if (data.user?.role !== 'admin' && data.user?.role !== 'hod') {
-        throw new Error('Access denied: Only Department HODs and Administrators are authorized.');
+        throw new Error('Access denied: this portal is for administrators and HODs only.');
       }
 
       if (typeof window !== 'undefined') {
@@ -109,7 +109,7 @@ export default function AdminLogin() {
             {institutionName}
           </h1>
           <p className="text-xs sm:text-sm text-stone-500 max-w-sm mx-auto">
-            Administrative & Academic Governance Console. Sign in with your verified administrator credentials.
+            Sign in with your administrator or HOD account.
           </p>
         </div>
 
@@ -159,7 +159,7 @@ export default function AdminLogin() {
                   autoComplete="current-password"
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
-                  placeholder="Enter your master password"
+                  placeholder="Enter your password"
                   className="w-full pl-10 pr-4 py-3 rounded-2xl bg-stone-50/80 border border-stone-200 text-stone-900 placeholder:text-stone-400 text-sm focus:outline-none focus:bg-white focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500 transition"
                 />
               </div>
@@ -170,7 +170,7 @@ export default function AdminLogin() {
               disabled={isLoading}
               className="w-full mt-2 py-3.5 px-4 rounded-full font-bold text-sm bg-gradient-to-r from-indigo-600 via-purple-600 to-pink-600 hover:opacity-95 text-white shadow-lg shadow-indigo-600/25 transition duration-200 flex items-center justify-center space-x-2 disabled:opacity-50"
             >
-              <span>{isLoading ? 'Verifying Credentials...' : 'Sign In to Master Console'}</span>
+              <span>{isLoading ? 'Signing in...' : 'Sign In'}</span>
               <ArrowRight className="h-4 w-4" />
             </button>
           </form>
@@ -180,7 +180,7 @@ export default function AdminLogin() {
           <div className="mt-5 p-3 rounded-2xl bg-indigo-50/60 border border-indigo-100/80 flex items-center justify-between text-xs text-indigo-900">
             <div className="truncate mr-2 flex items-center space-x-1.5">
               <KeyRound className="h-3.5 w-3.5 text-indigo-600 shrink-0" />
-              <span className="font-medium">Deploying a new university instance?</span>
+              <span className="font-medium">Setting up a new college?</span>
             </div>
             <Link
               href="/setup"
@@ -191,11 +191,6 @@ export default function AdminLogin() {
           </div>
           )}
 
-          <div className="mt-4 flex justify-center">
-            <span className="inline-flex items-center px-3 py-1 rounded-full text-[11px] font-semibold bg-indigo-50 border border-indigo-200/60 text-indigo-700 shadow-2xs">
-              Created by Ronak Agrawal
-            </span>
-          </div>
         </motion.div>
       </div>
     </div>

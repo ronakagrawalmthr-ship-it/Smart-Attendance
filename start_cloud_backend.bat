@@ -4,7 +4,6 @@ color 0a
 cls
 echo ===============================================================================
 echo       SMART ATTENDANCE SYSTEM - 1-CLICK CLOUD SYSTEM LAUNCHER
-echo                        Created by Ronak Agrawal
 echo ===============================================================================
 echo.
 echo [1/3] Clearing stale processes on port 8000...

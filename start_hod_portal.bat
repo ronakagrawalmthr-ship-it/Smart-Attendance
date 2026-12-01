@@ -4,7 +4,6 @@ color 03
 cls
 echo ===============================================================================
 echo     SMART ATTENDANCE SYSTEM - HOD COMMAND DECK (PORT 3003)
-echo                        Created by Ronak Agrawal
 echo ===============================================================================
 echo.
 echo Starting HOD Departmental Command Deck on http://localhost:3003 ...

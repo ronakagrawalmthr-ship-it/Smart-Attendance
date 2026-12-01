@@ -50,7 +50,7 @@ def build_parent_alert_email(
 ) -> str:
     """Builds a premium HTML email for parent/guardian attendance alerts."""
     status_color = "#DC2626" if attendance_pct < 75.0 else "#D97706"
-    status_label = "CRITICAL — Below 75%" if attendance_pct < 75.0 else "WARNING — Consecutive Absences"
+    status_label = "Below 75% Attendance" if attendance_pct < 75.0 else "Consecutive Absences"
     pct_display = f"{attendance_pct:.1f}%"
     consec_text = f"{consecutive} consecutive lecture{'s' if consecutive != 1 else ''}"
 
@@ -69,7 +69,7 @@ def build_parent_alert_email(
           <td style="background:linear-gradient(135deg,#1E293B 0%,#334155 100%);padding:28px 32px;">
             <p style="margin:0;font-size:11px;font-weight:700;letter-spacing:2px;color:#94A3B8;text-transform:uppercase;">{inst_name.upper()}</p>
             <h1 style="margin:8px 0 0;font-size:22px;font-weight:800;color:#FFFFFF;">Attendance Alert Notice</h1>
-            <p style="margin:6px 0 0;font-size:13px;color:#CBD5E1;">Academic Governance - Automated Notification</p>
+            <p style="margin:6px 0 0;font-size:13px;color:#CBD5E1;">Automated Attendance Notification</p>
           </td>
         </tr>
         <tr>
@@ -83,7 +83,7 @@ def build_parent_alert_email(
           <td style="padding:20px 32px 0;">
             <p style="margin:0;font-size:15px;color:#334155;line-height:1.7;">Dear Parent / Guardian,</p>
             <p style="margin:12px 0 0;font-size:15px;color:#334155;line-height:1.7;">
-              This is an automated attendance alert from <strong>{inst_name}</strong> regarding your ward:
+              This is an automated attendance alert from <strong>{inst_name}</strong> regarding your child:
             </p>
           </td>
         </tr>
@@ -122,13 +122,13 @@ def build_parent_alert_email(
         <tr>
           <td style="padding:0 32px 24px;">
             <p style="margin:0;font-size:14px;color:#475569;line-height:1.8;">
-              Your ward has been marked absent for <strong>{consec_text}</strong>.
-              Under institutional academic bylaws, a minimum of <strong>75% cumulative attendance</strong>
-              is mandatory for semester examination eligibility and hall admission.
+              Your child has been marked absent for <strong>{consec_text}</strong>.
+              A minimum of <strong>75% attendance</strong> is required to be eligible
+              for the semester examinations.
             </p>
             <p style="margin:12px 0 0;font-size:14px;color:#475569;line-height:1.8;">
-              Please counsel your ward to attend upcoming lectures without fail.
-              For valid medical or personal emergencies, contact the HOD office for leave condonation.
+              Please make sure your child attends the upcoming classes.
+              For a medical or personal emergency, contact the HOD office to apply for leave.
             </p>
           </td>
         </tr>

@@ -31,6 +31,7 @@ import {
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { API_BASE_URL, authFetch, getHodPortalUrl } from '@/lib/api';
+import { useLiveSyncRefresh } from '@/lib/liveSync';
 import AppleDeluxeShell from '@/components/AppleDeluxeShell';
 
 const ICON_MAP: Record<string, any> = {
@@ -91,7 +92,7 @@ export default function AllDepartmentsPage() {
     hod_name: '',
     hod_email: '',
     hod_phone: '',
-    rank: 'Tier 1 (NBA Accredited)',
+    rank: '',
     description: ''
   });
 
@@ -146,6 +147,10 @@ export default function AllDepartmentsPage() {
     fetchDepartmentsSummary();
   }, []);
 
+  useLiveSyncRefresh(() => {
+    fetchDepartmentsSummary();
+  }, ['directory', 'students', 'faculty', 'attendance', 'sessions']);
+
   const openAddModal = () => {
     setIsEditMode(false);
     setEditingId(null);
@@ -159,7 +164,7 @@ export default function AllDepartmentsPage() {
       hod_name: '',
       hod_email: '',
       hod_phone: '',
-      rank: 'Tier 1 (NBA Accredited)',
+      rank: '',
       description: ''
     });
     setModalError(null);
@@ -302,7 +307,7 @@ export default function AllDepartmentsPage() {
   );
 
   return (
-    <AppleDeluxeShell userRole="Institutional Governance">
+    <AppleDeluxeShell userRole="College Administration">
       <div className="space-y-8">
         {/* Navigation & Header Actions */}
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">

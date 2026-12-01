@@ -3,17 +3,17 @@
 import React, { useState, useEffect } from 'react';
 import Link from 'next/link';
 import { motion } from 'framer-motion';
-import { 
-  BarChart3, 
-  AlertTriangle, 
-  Calendar, 
-  Download, 
-  Users, 
-  TrendingUp, 
-  CheckCircle, 
-  RefreshCw, 
-  Settings, 
-  ExternalLink, 
+import {
+  BarChart3,
+  AlertTriangle,
+  Calendar,
+  Download,
+  Users,
+  TrendingUp,
+  CheckCircle,
+  RefreshCw,
+  Settings,
+  ExternalLink,
   ArrowLeft,
   Clock,
   Plus,
@@ -26,6 +26,7 @@ import {
   CheckCircle2
 } from 'lucide-react';
 import { API_BASE_URL, getHodPortalUrl } from '@/lib/api';
+import { useLiveSyncRefresh } from '@/lib/liveSync';
 
 export default function HODDashboard() {
   const [hodPortalUrl, setHodPortalUrl] = useState(getHodPortalUrl());
@@ -78,7 +79,7 @@ export default function HODDashboard() {
           }
         }
       })
-      .catch(() => {});
+      .catch(() => { });
   }, []);
   const [loadingTt, setLoadingTt] = useState(false);
   const [selectedDayTab, setSelectedDayTab] = useState('Monday');
@@ -237,13 +238,13 @@ export default function HODDashboard() {
       const headers: Record<string, string> = { 'Content-Type': 'application/json' };
       if (token) headers['Authorization'] = `Bearer ${token}`;
 
-      const res = await fetch(`${API_BASE_URL}/management/defaulters/send-notices`, {
+      const res = await fetch(`${API_BASE_URL}/management/defaulters/notify`, {
         method: 'POST',
         headers,
         body: JSON.stringify({
-          department: ttBranch || 'All',
-          cutoff_percentage: 75.0,
-          student_id: student.student_id || student.id
+          branch: ttBranch || 'All',
+          threshold: 75.0,
+          student_rolls: student.roll_number ? [student.roll_number] : []
         })
       });
       const data = await res.json().catch(() => ({}));
@@ -307,6 +308,11 @@ export default function HODDashboard() {
     fetchLiveManagementData();
   }, []);
 
+  useLiveSyncRefresh(() => {
+    fetchLiveManagementData();
+    fetchTimetable();
+  }, ['attendance', 'sessions', 'timetable', 'grievances', 'calendar', 'operations', 'directory']);
+
   const handleDeclareHoliday = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!holidayDate || !holidayReason) return;
@@ -359,7 +365,8 @@ export default function HODDashboard() {
     const link = document.createElement("a");
     link.setAttribute("href", encodedUri);
     const deptPrefix = (typeof window !== 'undefined' && localStorage.getItem('hod_department')) || ttBranch || 'Department';
-    link.setAttribute("download", `${deptPrefix.replace(/\s+/g, '_')}_Report_${new Date().toISOString().slice(0,10)}.csv`);
+    const istDate = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata' }).format(new Date());
+    link.setAttribute("download", `${deptPrefix.replace(/\s+/g, '_')}_Report_${istDate}.csv`);
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
@@ -369,10 +376,10 @@ export default function HODDashboard() {
   return (
     <div className="min-h-screen bg-[#FAF7F2] text-stone-900 flex flex-col font-sans selection:bg-stone-200 selection:text-stone-900 antialiased">
       {/* Top Dynamic Island Pill */}
-      <div className="pt-3 px-4 flex justify-center sticky top-0 z-50 pointer-events-none">
+      <div className="sticky top-0 z-50 bg-[#FAF7F2]/90 backdrop-blur-xl py-2.5 px-4 flex justify-center border-b border-stone-200/40 pointer-events-none">
         <div className="pointer-events-auto bg-stone-900/90 text-white px-5 py-2 rounded-full text-xs font-semibold shadow-lg backdrop-blur-xl border border-stone-800 flex items-center space-x-3">
           <span className="h-2 w-2 rounded-full bg-emerald-500 animate-pulse"></span>
-          <span>HOD Control Hub • {ttBranch || 'Department'} Active</span>
+          <span>HOD Portal • {ttBranch || 'Department'} Active</span>
         </div>
       </div>
 
@@ -412,25 +419,25 @@ export default function HODDashboard() {
       <div className="flex flex-1 max-w-7xl mx-auto w-full p-6 sm:p-8 gap-8">
         {/* Sidebar Navigation */}
         <nav className="w-56 space-y-1.5 hidden md:block shrink-0">
-          <button 
+          <button
             onClick={() => setActiveTab('overview')}
             className={`w-full flex items-center p-3 rounded-2xl text-xs font-bold text-left transition-all ${activeTab === 'overview' ? 'bg-stone-900 text-white shadow-sm' : 'text-stone-600 hover:bg-white hover:text-stone-900'}`}
           >
             <BarChart3 size={17} className="mr-2.5" /> Live Matrices
           </button>
-          <button 
+          <button
             onClick={() => setActiveTab('timetable')}
             className={`w-full flex items-center p-3 rounded-2xl text-xs font-bold text-left transition-all ${activeTab === 'timetable' ? 'bg-stone-900 text-white shadow-sm' : 'text-stone-600 hover:bg-white hover:text-stone-900'}`}
           >
             <Clock size={17} className="mr-2.5 text-blue-500" /> Timetable Manager
           </button>
-          <button 
+          <button
             onClick={() => setActiveTab('defaulters')}
             className={`w-full flex items-center p-3 rounded-2xl text-xs font-bold text-left transition-all ${activeTab === 'defaulters' ? 'bg-stone-900 text-white shadow-sm' : 'text-stone-600 hover:bg-white hover:text-stone-900'}`}
           >
             <AlertTriangle size={17} className="mr-2.5" /> Defaulter Alerts
           </button>
-          <button 
+          <button
             onClick={() => setActiveTab('admin')}
             className={`w-full flex items-center p-3 rounded-2xl text-xs font-bold text-left transition-all ${activeTab === 'admin' ? 'bg-stone-900 text-white shadow-sm' : 'text-stone-600 hover:bg-white hover:text-stone-900'}`}
           >
@@ -442,25 +449,25 @@ export default function HODDashboard() {
         <main className="flex-1 overflow-y-auto">
           {/* Mobile Horizontal Navigation Tabs (< md) */}
           <div className="md:hidden flex items-center gap-1.5 overflow-x-auto pb-3 mb-4 -mx-1 px-1 scrollbar-none">
-            <button 
+            <button
               onClick={() => setActiveTab('overview')}
               className={`flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold shrink-0 transition ${activeTab === 'overview' ? 'bg-stone-900 text-white shadow-sm' : 'bg-white border border-stone-200 text-stone-600'}`}
             >
               <BarChart3 size={14} /> Live
             </button>
-            <button 
+            <button
               onClick={() => setActiveTab('timetable')}
               className={`flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold shrink-0 transition ${activeTab === 'timetable' ? 'bg-stone-900 text-white shadow-sm' : 'bg-white border border-stone-200 text-stone-600'}`}
             >
               <Clock size={14} className="text-blue-500" /> Timetable
             </button>
-            <button 
+            <button
               onClick={() => setActiveTab('defaulters')}
               className={`flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold shrink-0 transition ${activeTab === 'defaulters' ? 'bg-stone-900 text-white shadow-sm' : 'bg-white border border-stone-200 text-stone-600'}`}
             >
               <AlertTriangle size={14} className="text-rose-500" /> Defaulters
             </button>
-            <button 
+            <button
               onClick={() => setActiveTab('admin')}
               className={`flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold shrink-0 transition ${activeTab === 'admin' ? 'bg-stone-900 text-white shadow-sm' : 'bg-white border border-stone-200 text-stone-600'}`}
             >
@@ -469,11 +476,10 @@ export default function HODDashboard() {
           </div>
 
           {adminNotice && (
-            <div className={`mb-6 p-4 rounded-2xl flex items-center justify-between shadow-sm text-xs font-semibold ${
-              adminNoticeType === 'error'
-                ? 'bg-rose-50 border border-rose-200 text-rose-800'
-                : 'bg-emerald-50 border border-emerald-200 text-emerald-800'
-            }`}>
+            <div className={`mb-6 p-4 rounded-2xl flex items-center justify-between shadow-sm text-xs font-semibold ${adminNoticeType === 'error'
+              ? 'bg-rose-50 border border-rose-200 text-rose-800'
+              : 'bg-emerald-50 border border-emerald-200 text-emerald-800'
+              }`}>
               <span className="flex items-center">
                 {adminNoticeType === 'error' ? (
                   <AlertTriangle className="mr-2 h-4 w-4 text-rose-600" />
@@ -487,7 +493,7 @@ export default function HODDashboard() {
           )}
 
           {activeTab === 'overview' && (
-            <motion.div   className="space-y-6">
+            <motion.div className="space-y-6">
               <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
                 {stats.map((item) => (
                   <div key={item.name} className="bg-white/90 p-6 rounded-3xl border border-stone-200/80 shadow-sm relative overflow-hidden">
@@ -516,7 +522,7 @@ export default function HODDashboard() {
                 <div className="h-56 flex flex-col justify-center items-center text-stone-500 border border-stone-200 border-dashed rounded-2xl bg-stone-50/50">
                   <BarChart3 size={36} className="mb-2 text-stone-400" />
                   <p className="text-xs font-semibold text-stone-700">Attendance logs are synced instantly as teachers scan in classrooms.</p>
-                  <p className="text-[11px] text-stone-400 mt-0.5">Listening to backend webhook events & audit trail</p>
+                  <p className="text-[11px] text-stone-400 mt-0.5">Live updates and recent department activity</p>
                 </div>
               </div>
             </motion.div>
@@ -536,13 +542,13 @@ export default function HODDashboard() {
                     </p>
                   </div>
                   <div className="flex flex-wrap items-center gap-2.5">
-                    <button 
+                    <button
                       onClick={() => setIsAddSlotOpen(true)}
                       className="flex items-center text-xs font-bold bg-stone-900 hover:bg-stone-800 text-white px-4 py-2.5 rounded-2xl transition shadow-sm"
                     >
                       <Plus size={14} className="mr-1.5" /> Add Class Slot
                     </button>
-                    <button 
+                    <button
                       onClick={() => setIsUploadCsvOpen(true)}
                       className="flex items-center text-xs font-bold bg-white hover:bg-stone-50 text-stone-800 border border-stone-200 px-4 py-2.5 rounded-2xl transition shadow-sm"
                     >
@@ -621,16 +627,14 @@ export default function HODDashboard() {
                     <button
                       key={day}
                       onClick={() => setSelectedDayTab(day)}
-                      className={`flex items-center gap-2 px-4 py-2 rounded-2xl text-xs font-bold transition-all shrink-0 ${
-                        isSelected 
-                          ? 'bg-stone-900 text-white shadow-sm' 
-                          : 'bg-white border border-stone-200/80 text-stone-600 hover:bg-stone-50'
-                      }`}
+                      className={`flex items-center gap-2 px-4 py-2 rounded-2xl text-xs font-bold transition-all shrink-0 ${isSelected
+                        ? 'bg-stone-900 text-white shadow-sm'
+                        : 'bg-white border border-stone-200/80 text-stone-600 hover:bg-stone-50'
+                        }`}
                     >
                       <span>{day}</span>
-                      <span className={`text-[10px] px-1.5 py-0.5 rounded-full font-mono ${
-                        isSelected ? 'bg-stone-700 text-stone-200' : 'bg-stone-100 text-stone-500'
-                      }`}>
+                      <span className={`text-[10px] px-1.5 py-0.5 rounded-full font-mono ${isSelected ? 'bg-stone-700 text-stone-200' : 'bg-stone-100 text-stone-500'
+                        }`}>
                         {count}
                       </span>
                     </button>
@@ -665,8 +669,8 @@ export default function HODDashboard() {
                 ) : (
                   <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
                     {ttSchedule[selectedDayTab].map((slot: any) => (
-                      <div 
-                        key={slot.id} 
+                      <div
+                        key={slot.id}
                         className="bg-white/95 border border-stone-200/85 hover:border-stone-300 rounded-3xl p-5 shadow-sm transition hover:shadow-md relative group flex flex-col justify-between"
                       >
                         <div>
@@ -679,13 +683,12 @@ export default function HODDashboard() {
                                 {slot.duration_minutes || 60} min
                               </span>
                             </div>
-                            <span className={`text-[10px] uppercase font-bold tracking-wider px-2 py-0.5 rounded-full ${
-                              slot.session_type === 'lab' 
-                                ? 'bg-purple-50 text-purple-700 border border-purple-200'
-                                : slot.session_type === 'tutorial'
+                            <span className={`text-[10px] uppercase font-bold tracking-wider px-2 py-0.5 rounded-full ${slot.session_type === 'lab'
+                              ? 'bg-purple-50 text-purple-700 border border-purple-200'
+                              : slot.session_type === 'tutorial'
                                 ? 'bg-amber-50 text-amber-700 border border-amber-200'
                                 : 'bg-blue-50 text-blue-700 border border-blue-200'
-                            }`}>
+                              }`}>
                               {slot.session_type}
                             </span>
                           </div>
@@ -726,7 +729,7 @@ export default function HODDashboard() {
           )}
 
           {activeTab === 'defaulters' && (
-            <motion.div   className="space-y-4">
+            <motion.div className="space-y-4">
               <h2 className="text-lg font-bold flex items-center text-rose-600">
                 <AlertTriangle className="mr-2 h-5 w-5" /> Critical Defaulters (&lt; 75%)
               </h2>
@@ -768,7 +771,7 @@ export default function HODDashboard() {
           )}
 
           {activeTab === 'admin' && (
-            <motion.div   className="space-y-6">
+            <motion.div className="space-y-6">
               <div className="bg-white/90 border border-stone-200/80 rounded-3xl p-7 shadow-sm max-w-2xl">
                 <h2 className="text-base font-bold mb-4 flex items-center text-stone-900">
                   <Calendar className="mr-2 text-stone-700 h-5 w-5" /> Holiday Declaration
@@ -777,23 +780,23 @@ export default function HODDashboard() {
                   <div className="grid grid-cols-2 gap-4">
                     <div>
                       <label className="block text-xs font-bold uppercase tracking-wider text-stone-500 mb-1">Date</label>
-                      <input 
+                      <input
                         required
-                        type="date" 
+                        type="date"
                         value={holidayDate}
                         onChange={(e) => setHolidayDate(e.target.value)}
-                        className="w-full bg-stone-50 border border-stone-200 rounded-2xl px-4 py-2.5 text-xs text-stone-900 focus:outline-none focus:border-stone-400 focus:bg-white" 
+                        className="w-full bg-stone-50 border border-stone-200 rounded-2xl px-4 py-2.5 text-xs text-stone-900 focus:outline-none focus:border-stone-400 focus:bg-white"
                       />
                     </div>
                     <div>
                       <label className="block text-xs font-bold uppercase tracking-wider text-stone-500 mb-1">Reason</label>
-                      <input 
+                      <input
                         required
-                        type="text" 
+                        type="text"
                         value={holidayReason}
                         onChange={(e) => setHolidayReason(e.target.value)}
-                        placeholder="e.g. Weather Emergency" 
-                        className="w-full bg-stone-50 border border-stone-200 rounded-2xl px-4 py-2.5 text-xs text-stone-900 focus:outline-none focus:border-stone-400 focus:bg-white" 
+                        placeholder="e.g. Weather Emergency"
+                        className="w-full bg-stone-50 border border-stone-200 rounded-2xl px-4 py-2.5 text-xs text-stone-900 focus:outline-none focus:border-stone-400 focus:bg-white"
                       />
                     </div>
                   </div>
@@ -802,23 +805,7 @@ export default function HODDashboard() {
                   </button>
                 </form>
               </div>
-
-              <div className="bg-white/90 border border-stone-200/80 rounded-3xl p-7 shadow-sm max-w-2xl">
-                <h2 className="text-base font-bold mb-2 flex items-center text-rose-600">
-                  <AlertTriangle className="mr-2 h-5 w-5" /> Lifecycle Archiving
-                </h2>
-                <p className="text-xs text-stone-500 mb-4 leading-relaxed">
-                  Running the end-of-semester archiving will freeze all current attendance records, export CSV backups, and increment active semesters for all branches.
-                </p>
-                <button 
-                  type="button"
-                  onClick={handleArchive}
-                  disabled={isArchiving}
-                  className="bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 text-xs font-bold py-2.5 px-5 rounded-2xl transition shadow-sm"
-                >
-                  {isArchiving ? 'Archiving Records...' : 'Initialize Semester Archive'}
-                </button>
-              </div>
+              {/* Archive button removed — requires admin role, always returns 403 for HOD */}
             </motion.div>
           )}
         </main>
@@ -832,7 +819,7 @@ export default function HODDashboard() {
               <h3 className="font-extrabold text-stone-900 text-sm flex items-center gap-2">
                 <Clock className="h-4 w-4 text-blue-600" /> Add Timetable Class Slot
               </h3>
-              <button 
+              <button
                 onClick={() => setIsAddSlotOpen(false)}
                 className="text-stone-400 hover:text-stone-600 text-xs font-bold px-2 py-1 rounded-lg"
               >
@@ -887,11 +874,10 @@ export default function HODDashboard() {
                           const nextEnd = addMinutesToTimeLabel(slotStartTime, mins);
                           if (nextEnd) setSlotEndTime(nextEnd);
                         }}
-                        className={`px-2.5 py-1 rounded-xl text-[11px] font-bold transition ${
-                          activeDur
-                            ? 'bg-stone-900 text-white shadow-xs'
-                            : 'bg-stone-50 border border-stone-200 text-stone-700 hover:bg-stone-100'
-                        }`}
+                        className={`px-2.5 py-1 rounded-xl text-[11px] font-bold transition ${activeDur
+                          ? 'bg-stone-900 text-white shadow-xs'
+                          : 'bg-stone-50 border border-stone-200 text-stone-700 hover:bg-stone-100'
+                          }`}
                       >
                         {mins}m
                       </button>
@@ -1009,7 +995,7 @@ export default function HODDashboard() {
               <h3 className="font-extrabold text-stone-900 text-sm flex items-center gap-2">
                 <Upload className="h-4 w-4 text-emerald-600" /> Upload Weekly Timetable (CSV)
               </h3>
-              <button 
+              <button
                 onClick={() => setIsUploadCsvOpen(false)}
                 className="text-stone-400 hover:text-stone-600 text-xs font-bold px-2 py-1 rounded-lg"
               >
@@ -1145,7 +1131,7 @@ function TimetableDurationPolicyBar({
         if (cfg.day_start_time) setDayStart(cfg.day_start_time);
         setBreakMins(Number(cfg.break_minutes) || 0);
       })
-      .catch(() => {});
+      .catch(() => { });
   }, [apiBaseUrl, branch]);
 
   const handleApply = async (applyToExisting: boolean) => {
@@ -1205,11 +1191,10 @@ function TimetableDurationPolicyBar({
             key={mins}
             type="button"
             onClick={() => setLectureMins(mins)}
-            className={`px-3 py-1.5 rounded-xl text-xs font-bold transition ${
-              lectureMins === mins
-                ? 'bg-stone-900 text-white shadow-xs'
-                : 'bg-stone-50 border border-stone-200 text-stone-700 hover:bg-stone-100'
-            }`}
+            className={`px-3 py-1.5 rounded-xl text-xs font-bold transition ${lectureMins === mins
+              ? 'bg-stone-900 text-white shadow-xs'
+              : 'bg-stone-50 border border-stone-200 text-stone-700 hover:bg-stone-100'
+              }`}
           >
             {mins} min
           </button>

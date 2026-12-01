@@ -17,10 +17,10 @@ import {
   Calendar,
   Layers
 } from 'lucide-react';
-import { API_BASE_URL, authFetch } from '@/lib/api';
+import { API_BASE_URL, authFetch, getPortalUrl } from '@/lib/api';
 
 interface SearchItem {
-  type: 'page' | 'student' | 'faculty';
+  type: 'page' | 'student' | 'faculty' | 'subject';
   title: string;
   subtitle: string;
   url: string;
@@ -32,8 +32,8 @@ const DEFAULT_COMMANDS: SearchItem[] = [
   { type: 'page', title: 'Department Dashboard', subtitle: 'Department attendance, sections and live labs', url: '/dashboard', category: 'Quick Navigation' },
   { type: 'page', title: 'Classes & Lab Sessions', subtitle: 'Lecture schedule, active time-slots and labs', url: '/classes', category: 'Quick Navigation' },
   { type: 'page', title: 'Faculty Directory', subtitle: 'Faculty members, subjects and lecture logs', url: '/faculty', category: 'Quick Navigation' },
-  { type: 'page', title: 'Student Grievance Desk', subtitle: 'Review absence disputes and grant attendance', url: '/grievances', category: 'Quick Navigation' },
-  { type: 'page', title: 'Defaulters Action Roster', subtitle: 'Students below statutory 75% cutoff with alerts', url: '/defaulters', category: 'Quick Navigation' },
+  { type: 'page', title: 'Attendance Help Desk', subtitle: 'Review absence requests and update attendance', url: '/grievances', category: 'Quick Navigation' },
+  { type: 'page', title: 'Low Attendance List (<75%)', subtitle: 'Students below 75% minimum attendance with alerts', url: '/defaulters', category: 'Quick Navigation' },
   { type: 'page', title: 'Academic Operations', subtitle: 'Duty Leave (OD), Holidays and Proxy allocations', url: '/operations', category: 'Quick Navigation' },
   { type: 'page', title: 'Department Settings', subtitle: 'Cutoff thresholds and HOD credentials', url: '/settings', category: 'Quick Navigation' },
 ];
@@ -135,7 +135,7 @@ export default function SpotlightSearch({ isOpen: propIsOpen, onClose: propOnClo
             title: r.title,
             subtitle: r.subtitle,
             url: r.url || '/classes',
-            category: r.type === 'student' ? 'Students' : 'Faculty',
+            category: r.type === 'student' ? 'Students' : r.type === 'subject' ? 'Subjects' : 'Faculty',
             meta: r
           }));
           setResults(mapped.length > 0 ? mapped : DEFAULT_COMMANDS.filter(c => c.title.toLowerCase().includes(query.toLowerCase())));
@@ -152,9 +152,42 @@ export default function SpotlightSearch({ isOpen: propIsOpen, onClose: propOnClo
     return () => clearTimeout(timer);
   }, [query]);
 
+  const resolveHodUrl = (rawUrl: string): string => {
+    if (!rawUrl || rawUrl.startsWith('http')) return rawUrl;
+    if (rawUrl === '/teacher/register' || rawUrl === '/register') return getPortalUrl(3000, '/register');
+    if (rawUrl === '/teacher') return getPortalUrl(3000, '/teacher');
+    if (rawUrl === '/student') return getPortalUrl(3002);
+    if (rawUrl === '/admin') return getPortalUrl(3001);
+    if (rawUrl === '/teacher/settings') return '/settings';
+    if (rawUrl === '/admin/defaulters') return '/defaulters';
+    if (rawUrl.startsWith('/admin/directory') || rawUrl.startsWith('/directory')) {
+      if (rawUrl.includes('tab=teachers')) return '/faculty';
+      if (rawUrl.includes('tab=subjects')) return '/classes';
+      return '/students';
+    }
+    return rawUrl;
+  };
+
   const handleSelect = (item: SearchItem) => {
     onClose();
-    router.push(item.url);
+    if (item.type === 'student') {
+      router.push('/students');
+      return;
+    }
+    if (item.type === 'faculty') {
+      router.push('/faculty');
+      return;
+    }
+    if (item.type === 'subject') {
+      router.push('/classes');
+      return;
+    }
+    const target = resolveHodUrl(item.url);
+    if (target.startsWith('http')) {
+      window.open(target, '_blank');
+    } else {
+      router.push(target);
+    }
   };
 
   if (!isOpen) return null;

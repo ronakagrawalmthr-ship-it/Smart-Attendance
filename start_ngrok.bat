@@ -4,7 +4,6 @@ color 0f
 cls
 echo ===============================================================================
 echo     SMART ATTENDANCE SYSTEM - DEDICATED NGROK CLOUD TUNNEL
-echo                        Created by Ronak Agrawal
 echo ===============================================================================
 echo.
 echo Binding local FastAPI backend (http://localhost:8000) to your dedicated domain:

@@ -2,7 +2,6 @@
 cd /d "%~dp0"
 echo ===================================================
 echo   Syncing & Pushing Smart Attendance to GitHub...
-echo              Created by Ronak Agrawal
 echo ===================================================
 echo.
 echo Staging all changes...

@@ -27,13 +27,13 @@ const getDeptCode = (name: string) => {
   return name.slice(0, 4).toUpperCase();
 };
 
-const getDeptIcon = (name: string) => {
+const renderDeptIcon = (name: string, className = 'h-4.5 w-4.5') => {
   const n = (name || '').toLowerCase();
-  if (n.includes('computer') || n.includes('it') || n.includes('info') || n.includes('bca') || n.includes('mca')) return Laptop;
-  if (n.includes('mechanic')) return Cog;
-  if (n.includes('electron') || n.includes('ece') || n.includes('ee') || n.includes('electric')) return Radio;
-  if (n.includes('business') || n.includes('bba') || n.includes('mba') || n.includes('commerce')) return BookOpen;
-  return Building2;
+  if (n.includes('computer') || n.includes('it') || n.includes('info') || n.includes('bca') || n.includes('mca')) return <Laptop className={className} />;
+  if (n.includes('mechanic')) return <Cog className={className} />;
+  if (n.includes('electron') || n.includes('ece') || n.includes('ee') || n.includes('electric')) return <Radio className={className} />;
+  if (n.includes('business') || n.includes('bba') || n.includes('mba') || n.includes('commerce')) return <BookOpen className={className} />;
+  return <Building2 className={className} />;
 };
 
 export default function HODLogin() {
@@ -133,8 +133,6 @@ export default function HODLogin() {
     getDeptCode(d).toLowerCase().includes(deptSearch.toLowerCase())
   );
 
-  const ActiveDeptIcon = getDeptIcon(department);
-
   return (
     <div className="min-h-[85vh] flex flex-col justify-center items-center px-4 py-12 relative overflow-hidden bg-[#FAF7F2]">
       {/* Apple Soft Ambient Glow */}
@@ -146,10 +144,10 @@ export default function HODLogin() {
             <Building2 className="h-8 w-8 text-white" />
           </div>
           <h1 className="text-3xl font-extrabold text-stone-900 tracking-tight">
-            Head of Department Deck
+            Department HOD Portal
           </h1>
           <p className="text-sm text-stone-500 leading-relaxed">
-            Sign in to access your department-exclusive attendance matrices, class turnouts, faculty sessions, and student grievance appeals.
+            Sign in to manage your department classes, attendance records, faculty schedules, and correction requests.
           </p>
         </div>
 
@@ -185,7 +183,7 @@ export default function HODLogin() {
               >
                 <div className="flex items-center space-x-3 min-w-0 pr-2">
                   <div className="h-9 w-9 rounded-xl bg-gradient-to-tr from-emerald-500 to-teal-600 flex items-center justify-center text-white shrink-0 shadow-xs">
-                    <ActiveDeptIcon className="h-4.5 w-4.5" />
+                    {renderDeptIcon(department, 'h-4.5 w-4.5')}
                   </div>
                   <div className="text-left truncate">
                     <span className="block text-xs font-bold text-stone-900 truncate">
@@ -256,7 +254,6 @@ export default function HODLogin() {
                       </div>
                     )}
                     {filteredDepts.map((d) => {
-                      const Icon = getDeptIcon(d);
                       const isSelected = d === department;
                       return (
                         <button
@@ -274,7 +271,7 @@ export default function HODLogin() {
                         >
                           <div className="flex items-center space-x-2.5 min-w-0 pr-2">
                             <div className={`h-6 w-6 rounded-lg flex items-center justify-center shrink-0 ${isSelected ? 'bg-emerald-600 text-white' : 'bg-stone-100 text-stone-500'}`}>
-                              <Icon className="h-3.5 w-3.5" />
+                              {renderDeptIcon(d, 'h-3.5 w-3.5')}
                             </div>
                             <span className="text-xs truncate">{d}</span>
                           </div>

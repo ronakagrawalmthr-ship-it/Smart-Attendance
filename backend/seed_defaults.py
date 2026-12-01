@@ -235,31 +235,31 @@ def seed_database_defaults():
         db.commit()
         print(" [SEED] Official 2026 Academic Holidays verified")
 
-        # 10. Seed Realistic Sample Academic Sessions & Attendance Records if empty
+        # 10. Seed Realistic Daytime Academic Sessions & Attendance Records if empty
         existing_logs = db.query(models.AttendanceLog).count()
-        if existing_logs < 10 and sp1 and sp2:
+        if existing_logs < 5 and sp1:
             sub_dsa = db.query(models.Subject).filter(models.Subject.code == "CS301").first()
             sub_dbms = db.query(models.Subject).filter(models.Subject.code == "CS302").first()
             sub_coa = db.query(models.Subject).filter(models.Subject.code == "CS303").first()
             
-            # Create past lecture sessions across last 2 weeks
+            # Realistic daytime college lecture hours (09:30 AM - 03:30 PM) across November 2026
             session_dates = [
-                datetime(2026, 10, 12, 9, 0),
-                datetime(2026, 10, 13, 10, 0),
-                datetime(2026, 10, 14, 11, 0),
-                datetime(2026, 10, 15, 9, 0),
-                datetime(2026, 10, 16, 10, 0),
-                datetime(2026, 10, 19, 9, 0),
-                datetime(2026, 10, 21, 10, 0),
-                datetime(2026, 10, 22, 11, 0),
+                (datetime(2026, 11, 16, 9, 30), sub_dsa, "Dr. Vikram Sharma"),
+                (datetime(2026, 11, 17, 10, 15), sub_dbms, "Dr. Durga Pooja"),
+                (datetime(2026, 11, 18, 11, 30), sub_coa, "Dr. Rajesh Mehta"),
+                (datetime(2026, 11, 19, 9, 30), sub_dsa, "Dr. Vikram Sharma"),
+                (datetime(2026, 11, 20, 10, 15), sub_dbms, "Dr. Durga Pooja"),
+                (datetime(2026, 11, 23, 11, 30), sub_coa, "Dr. Rajesh Mehta"),
+                (datetime(2026, 11, 24, 9, 30), sub_dsa, "Dr. Vikram Sharma"),
+                (datetime(2026, 11, 25, 10, 15), sub_dbms, "Dr. Durga Pooja"),
+                (datetime(2026, 11, 26, 11, 30), sub_coa, "Dr. Rajesh Mehta"),
+                (datetime(2026, 11, 27, 14, 0), sub_dsa, "Dr. Vikram Sharma"),
             ]
             
-            subjects_cycle = [sub_dsa, sub_dbms, sub_coa, sub_dsa, sub_dbms, sub_coa, sub_dsa, sub_dbms]
-            
-            for i, dt in enumerate(session_dates):
-                subj = subjects_cycle[i % len(subjects_cycle)]
+            for i, (dt, subj, prof_name) in enumerate(session_dates):
+                prof = db.query(models.TeacherProfile).filter(models.TeacherProfile.full_name == prof_name).first()
                 sess = models.AcademicSession(
-                    teacher_id=teacher_prof.id if teacher_prof else None,
+                    teacher_id=prof.id if prof else (teacher_prof.id if teacher_prof else None),
                     subject_id=subj.id if subj else None,
                     session_type=models.SessionType.lecture,
                     start_time=dt,
@@ -267,14 +267,14 @@ def seed_database_defaults():
                     branch="Computer Science & Engineering",
                     semester=3,
                     section="C",
-                    conducted_by_name="Dr. Vikram Sharma"
+                    conducted_by_name=prof_name
                 )
                 db.add(sess)
                 db.commit()
                 db.refresh(sess)
 
-                # Ronak Agrawal: Attends 7 out of 8 (87.5% - Safe Standing)
-                r_present = (i != 4) # Absent on Oct 16
+                # Primary Student (Ronak Agrawal / Aditya Verma): 90% Attendance (Safe Standing)
+                r_present = (i != 4) # Absent only on Nov 20
                 log1 = models.AttendanceLog(
                     session_id=sess.id,
                     student_id=sp1.id,
@@ -285,20 +285,21 @@ def seed_database_defaults():
                 )
                 db.add(log1)
 
-                # Aarav Sharma: Attends 5 out of 8 (62.5% - Defaulter Risk)
-                a_present = (i in [0, 1, 3, 5, 7])
-                log2 = models.AttendanceLog(
-                    session_id=sess.id,
-                    student_id=sp2.id,
-                    timestamp=dt + timedelta(minutes=7),
-                    is_present=a_present,
-                    status_tag="PRESENT" if a_present else "ABSENT",
-                    confidence_score=97.5 if a_present else None
-                )
-                db.add(log2)
+                # Secondary Student (Aarav Sharma): 70% Attendance (Defaulter Advisory)
+                if sp2:
+                    a_present = (i not in [2, 5, 8])
+                    log2 = models.AttendanceLog(
+                        session_id=sess.id,
+                        student_id=sp2.id,
+                        timestamp=dt + timedelta(minutes=7),
+                        is_present=a_present,
+                        status_tag="PRESENT" if a_present else "ABSENT",
+                        confidence_score=97.5 if a_present else None
+                    )
+                    db.add(log2)
 
             db.commit()
-            print(" [SEED] Realistic Academic Sessions & Verified Turnouts Seeded (Ronak: 87.5%, Aarav: 62.5%)")
+            print(" [SEED] Realistic November Daytime Academic Sessions & Verified Turnouts Seeded")
 
         print(" [SUCCESS] System defaults seeding complete.")
     finally:
@@ -376,7 +377,22 @@ def bootstrap_cloud_core_accounts():
         )
         teacher_prof = models.TeacherProfile(
             user_id=teacher_user.id,
-            full_name="Mr. Darshan Sharma",
+            full_name="Dr. Vikram Sharma",
+            department="Computer Science",
+        )
+        faculty_pooja = models.TeacherProfile(
+            user_id=None,
+            full_name="Dr. Durga Pooja",
+            department="Computer Science",
+        )
+        faculty_sunita = models.TeacherProfile(
+            user_id=None,
+            full_name="Prof. Sunita Rao",
+            department="Computer Science",
+        )
+        faculty_verma = models.TeacherProfile(
+            user_id=None,
+            full_name="Dr. A.K. Verma",
             department="Computer Science",
         )
         student_prof = models.StudentProfile(
@@ -389,8 +405,10 @@ def bootstrap_cloud_core_accounts():
             sub_batch="C1",
             biometric_consent=True,
         )
-        db.add_all([hod_prof, teacher_prof, student_prof])
+        db.add_all([hod_prof, teacher_prof, faculty_pooja, faculty_sunita, faculty_verma, student_prof])
         db.flush()
+
+        faculty_roster = [teacher_prof, faculty_pooja, faculty_sunita, hod_prof, faculty_verma]
 
         if db.query(models.Subject).count() == 0:
             curriculum = [
@@ -417,7 +435,9 @@ def bootstrap_cloud_core_accounts():
                 ]
                 for d_idx, day_name in enumerate(days):
                     for s_idx, (st, et) in enumerate(times):
-                        subj = subjects[(d_idx + s_idx) % len(subjects)]
+                        subj_idx = (d_idx + s_idx) % len(subjects)
+                        subj = subjects[subj_idx]
+                        assigned_faculty = faculty_roster[subj_idx % len(faculty_roster)]
                         db.add(models.TimetableSlot(
                             branch="Computer Science",
                             semester=3,
@@ -427,7 +447,8 @@ def bootstrap_cloud_core_accounts():
                             start_time=st,
                             end_time=et,
                             subject_id=subj.id,
-                            teacher_id=teacher_prof.id,
+                            teacher_id=assigned_faculty.id if assigned_faculty else teacher_prof.id,
+                            custom_teacher_name=assigned_faculty.full_name if assigned_faculty else "Dr. Vikram Sharma",
                             room_number=f"LH-{301 + s_idx}",
                             session_type="lecture",
                             sub_batch="All",

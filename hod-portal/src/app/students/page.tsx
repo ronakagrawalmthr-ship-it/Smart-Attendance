@@ -2,26 +2,27 @@
 
 import React, { useState, useEffect, useMemo } from 'react';
 import Link from 'next/link';
-import { 
-  Users, 
-  Search, 
-  RefreshCw, 
-  GraduationCap, 
-  CheckCircle2, 
-  AlertCircle, 
-  ShieldCheck, 
-  ScanFace, 
-  BookOpen, 
-  Layers, 
-  Phone, 
-  Mail, 
-  Filter, 
-  Clock, 
+import {
+  Users,
+  Search,
+  RefreshCw,
+  GraduationCap,
+  CheckCircle2,
+  AlertCircle,
+  ShieldCheck,
+  ScanFace,
+  BookOpen,
+  Layers,
+  Phone,
+  Mail,
+  Filter,
+  Clock,
   TrendingUp,
   AlertTriangle
 } from 'lucide-react';
 import { motion } from 'framer-motion';
 import { API_BASE_URL, authFetch } from '@/lib/api';
+import { useLiveSyncRefresh } from '@/lib/liveSync';
 import AppleDeluxeShell from '@/components/AppleDeluxeShell';
 import AppleSelect from '@/components/AppleSelect';
 
@@ -29,12 +30,12 @@ export default function HODStudentRosterPage() {
   const [loading, setLoading] = useState(true);
   const [students, setStudents] = useState<any[]>([]);
   const [searchQuery, setSearchQuery] = useState('');
-  
+
   // Class Category Filters
   const [selectedSemester, setSelectedSemester] = useState<string>('all');
   const [selectedSection, setSelectedSection] = useState<string>('all');
   const [selectedBiometric, setSelectedBiometric] = useState<string>('all');
-  
+
   const [departmentName, setDepartmentName] = useState(() => (typeof window !== 'undefined' && localStorage.getItem('hod_department')) || 'Department');
   const [hodName, setHodName] = useState('Head of Department');
 
@@ -81,6 +82,10 @@ export default function HODStudentRosterPage() {
     fetchStudents();
   }, []);
 
+  useLiveSyncRefresh(() => {
+    fetchStudents();
+  }, ['students', 'directory', 'attendance']);
+
   // Filtered and Naturally Sorted Students
   const filteredStudents = useMemo(() => {
     const q = searchQuery.toLowerCase().trim();
@@ -121,10 +126,10 @@ export default function HODStudentRosterPage() {
     const avgAtt =
       total > 0
         ? Math.round(
-            (filteredStudents.reduce((acc, s) => acc + (s.attendance_percentage || 0), 0) /
-              total) *
-              10
-          ) / 10
+          (filteredStudents.reduce((acc, s) => acc + (s.attendance_percentage || 0), 0) /
+            total) *
+          10
+        ) / 10
         : 0;
 
     return { total, enrolledBio, defaulters, avgAtt };
@@ -133,7 +138,7 @@ export default function HODStudentRosterPage() {
   return (
     <AppleDeluxeShell userRole={`Head of Department, ${departmentName || 'Academic'}`} userName={hodName}>
       <div className="space-y-6">
-        
+
         {/* Header Container */}
         <header className="rounded-[2rem] bg-white border border-stone-200/70 p-6 sm:p-8 shadow-[0_4px_25px_rgba(0,0,0,0.03)] flex flex-col md:flex-row justify-between items-start md:items-center gap-4">
           <div>
@@ -360,11 +365,10 @@ export default function HODStudentRosterPage() {
 
                       <td className="py-3.5 px-6">
                         <span
-                          className={`inline-flex items-center space-x-1.5 text-[11px] font-bold px-2.5 py-0.5 rounded-full ${
-                            s.has_face_encoding
-                              ? 'bg-emerald-50 text-emerald-700 border border-emerald-200/60'
-                              : 'bg-amber-50 text-amber-700 border border-amber-200/60'
-                          }`}
+                          className={`inline-flex items-center space-x-1.5 text-[11px] font-bold px-2.5 py-0.5 rounded-full ${s.has_face_encoding
+                            ? 'bg-emerald-50 text-emerald-700 border border-emerald-200/60'
+                            : 'bg-amber-50 text-amber-700 border border-amber-200/60'
+                            }`}
                         >
                           {s.has_face_encoding ? (
                             <CheckCircle2 className="h-3 w-3" />
@@ -382,9 +386,8 @@ export default function HODStudentRosterPage() {
                       <td className="py-3.5 px-6 text-center">
                         <div className="inline-flex items-center space-x-1.5">
                           <span
-                            className={`font-mono font-bold text-xs ${
-                              s.is_defaulter ? 'text-rose-600' : 'text-stone-900'
-                            }`}
+                            className={`font-mono font-bold text-xs ${s.is_defaulter ? 'text-rose-600' : 'text-stone-900'
+                              }`}
                           >
                             {s.attendance_percentage || 0}%
                           </span>
@@ -394,11 +397,10 @@ export default function HODStudentRosterPage() {
                       <td className="py-3.5 px-6">
                         <div className="flex flex-col space-y-1">
                           <span
-                            className={`inline-flex items-center space-x-1 text-[10px] font-bold px-2.5 py-0.5 rounded-full ${
-                              s.is_defaulter
-                                ? 'bg-rose-50 text-rose-700 border border-rose-200'
-                                : 'bg-emerald-50 text-emerald-700 border border-emerald-200/60'
-                            }`}
+                            className={`inline-flex items-center space-x-1 text-[10px] font-bold px-2.5 py-0.5 rounded-full ${s.is_defaulter
+                              ? 'bg-rose-50 text-rose-700 border border-rose-200'
+                              : 'bg-emerald-50 text-emerald-700 border border-emerald-200/60'
+                              }`}
                           >
                             {s.is_defaulter ? (
                               <AlertTriangle className="h-3 w-3 text-rose-600" />

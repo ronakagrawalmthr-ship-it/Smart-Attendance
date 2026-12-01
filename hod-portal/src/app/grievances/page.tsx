@@ -2,14 +2,14 @@
 
 import React, { useState, useEffect } from 'react';
 import Link from 'next/link';
-import { 
-  MessageSquare, 
-  CheckCircle2, 
-  XCircle, 
-  ArrowLeft, 
-  ShieldCheck, 
-  Clock, 
-  User, 
+import {
+  MessageSquare,
+  CheckCircle2,
+  XCircle,
+  ArrowLeft,
+  ShieldCheck,
+  Clock,
+  User,
   AlertCircle,
   Paperclip,
   ExternalLink,
@@ -17,6 +17,7 @@ import {
 } from 'lucide-react';
 import { motion } from 'framer-motion';
 import { API_BASE_URL, authFetch } from '@/lib/api';
+import { useLiveSyncRefresh } from '@/lib/liveSync';
 import AppleDeluxeShell from '@/components/AppleDeluxeShell';
 
 export default function HODGrievanceResolution() {
@@ -40,6 +41,10 @@ export default function HODGrievanceResolution() {
   useEffect(() => {
     fetchGrievances();
   }, []);
+
+  useLiveSyncRefresh(() => {
+    fetchGrievances();
+  }, ['grievances', 'attendance']);
 
   const handleResolve = async (id: string, decision: 'Granted' | 'Rejected', student: string) => {
     try {
@@ -72,120 +77,119 @@ export default function HODGrievanceResolution() {
   return (
     <AppleDeluxeShell>
       <div className="w-full space-y-6">
-      <div className="flex items-center justify-between">
-        <Link 
-          href="/dashboard"
-          className="inline-flex items-center space-x-2 text-xs font-semibold text-slate-400 hover:text-white transition"
-        >
-          <ArrowLeft className="h-4 w-4" />
-          <span>Back to Department Overview</span>
-        </Link>
-      </div>
-
-      <header className="rounded-3xl bg-white/85 border border-stone-200/80 p-6 sm:p-8 backdrop-blur-xl shadow-sm">
-        <div className="flex items-center space-x-2">
-          <h1 className="text-2xl font-extrabold text-stone-900 tracking-tight">Student Absence Dispute Resolution</h1>
+        <div className="flex items-center justify-between">
+          <Link
+            href="/dashboard"
+            className="inline-flex items-center space-x-2 text-xs font-semibold text-slate-400 hover:text-white transition"
+          >
+            <ArrowLeft className="h-4 w-4" />
+            <span>Back to Department Overview</span>
+          </Link>
         </div>
-        <p className="text-xs text-stone-500 mt-1 font-medium">
-          Review absence challenges submitted by students and grant attendance credit for legitimate justifications.
-        </p>
-      </header>
 
-      {actionNotice && (
-        <motion.div 
-          
-          
-          className="p-4 rounded-2xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-semibold flex items-center space-x-3 shadow-sm"
-        >
-          <CheckCircle2 className="h-5 w-5 shrink-0 text-emerald-600" />
-          <span>{actionNotice}</span>
-        </motion.div>
-      )}
+        <header className="rounded-3xl bg-white/85 border border-stone-200/80 p-6 sm:p-8 backdrop-blur-xl shadow-sm">
+          <div className="flex items-center space-x-2">
+            <h1 className="text-2xl font-extrabold text-stone-900 tracking-tight">Attendance Correction Requests</h1>
+          </div>
+          <p className="text-xs text-stone-500 mt-1 font-medium">
+            Review absence requests submitted by students and approve attendance credit for valid reasons.
+          </p>
+        </header>
 
-      <div className="space-y-4">
-        {grievances.map((g) => {
-          const isPending = g.status === 'Pending HOD Decision';
-          return (
-            <div key={g.id} className="rounded-3xl bg-white/85 border border-stone-200/80 p-6 backdrop-blur-xl shadow-sm space-y-4 transition hover:shadow-md">
-              <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-2">
-                <div>
-                  <div className="flex items-center space-x-2">
-                    <span className="font-mono text-xs font-bold text-teal-700 bg-teal-50 px-2 py-0.5 rounded-full border border-teal-200">{g.id}</span>
-                    <span className="text-stone-300">•</span>
-                    <h3 className="font-extrabold text-base text-stone-900">{g.studentName} ({g.rollNumber})</h3>
-                    <span className="text-xs text-stone-500 font-medium">[{g.semester}]</span>
+        {actionNotice && (
+          <motion.div
+
+
+            className="p-4 rounded-2xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-semibold flex items-center space-x-3 shadow-sm"
+          >
+            <CheckCircle2 className="h-5 w-5 shrink-0 text-emerald-600" />
+            <span>{actionNotice}</span>
+          </motion.div>
+        )}
+
+        <div className="space-y-4">
+          {grievances.map((g) => {
+            const isPending = g.status === 'Pending HOD Decision';
+            return (
+              <div key={g.id} className="rounded-3xl bg-white/85 border border-stone-200/80 p-6 backdrop-blur-xl shadow-sm space-y-4 transition hover:shadow-md">
+                <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-2">
+                  <div>
+                    <div className="flex items-center space-x-2">
+                      <span className="font-mono text-xs font-bold text-teal-700 bg-teal-50 px-2 py-0.5 rounded-full border border-teal-200">{g.id}</span>
+                      <span className="text-stone-300">•</span>
+                      <h3 className="font-extrabold text-base text-stone-900">{g.studentName} ({g.rollNumber})</h3>
+                      <span className="text-xs text-stone-500 font-medium">[{g.semester}]</span>
+                    </div>
+                    <p className="text-xs text-stone-500 mt-1 font-medium">
+                      Subject: <span className="text-stone-800 font-bold">{g.subject}</span> • Session Date: <span className="font-mono text-stone-700 font-semibold">{g.date}</span>
+                    </p>
                   </div>
-                  <p className="text-xs text-stone-500 mt-1 font-medium">
-                    Subject: <span className="text-stone-800 font-bold">{g.subject}</span> • Session Date: <span className="font-mono text-stone-700 font-semibold">{g.date}</span>
-                  </p>
-                </div>
 
-                <span className={`text-[10px] font-bold px-3 py-1 rounded-full border ${
-                  isPending 
+                  <span className={`text-[10px] font-bold px-3 py-1 rounded-full border ${isPending
                     ? 'bg-amber-50 text-amber-800 border-amber-200'
                     : g.status.includes('Granted')
-                    ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
-                    : 'bg-rose-50 text-rose-700 border-rose-200'
-                }`}>
-                  {g.status}
-                </span>
-              </div>
+                      ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                      : 'bg-rose-50 text-rose-700 border-rose-200'
+                    }`}>
+                    {g.status}
+                  </span>
+                </div>
 
-              <div className="p-4 rounded-2xl bg-stone-50/80 border border-stone-200/80 text-xs text-stone-700 space-y-1">
-                <span className="text-[10px] uppercase font-bold text-stone-400 block">Student Stated Reason:</span>
-                <p className="font-medium leading-relaxed">{g.reason}</p>
-              </div>
+                <div className="p-4 rounded-2xl bg-stone-50/80 border border-stone-200/80 text-xs text-stone-700 space-y-1">
+                  <span className="text-[10px] uppercase font-bold text-stone-400 block">Student Stated Reason:</span>
+                  <p className="font-medium leading-relaxed">{g.reason}</p>
+                </div>
 
-              {/* Supporting Document Proof */}
-              {g.document_url ? (
-                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 p-3.5 rounded-2xl bg-blue-50/70 border border-blue-200/80 text-xs">
-                  <div className="flex items-center space-x-2.5 min-w-0">
-                    <div className="h-8 w-8 rounded-xl bg-blue-100 text-blue-700 flex items-center justify-center shrink-0">
-                      <Paperclip className="h-4 w-4" />
+                {/* Supporting Document Proof */}
+                {g.document_url ? (
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 p-3.5 rounded-2xl bg-blue-50/70 border border-blue-200/80 text-xs">
+                    <div className="flex items-center space-x-2.5 min-w-0">
+                      <div className="h-8 w-8 rounded-xl bg-blue-100 text-blue-700 flex items-center justify-center shrink-0">
+                        <Paperclip className="h-4 w-4" />
+                      </div>
+                      <div className="min-w-0">
+                        <span className="text-[10px] font-bold text-blue-600 uppercase block tracking-wider">Attached Verification Proof</span>
+                        <span className="font-semibold text-blue-950 truncate block max-w-xs">{g.document_name || 'Medical / On-Duty Verification Certificate'}</span>
+                      </div>
                     </div>
-                    <div className="min-w-0">
-                      <span className="text-[10px] font-bold text-blue-600 uppercase block tracking-wider">Attached Verification Proof</span>
-                      <span className="font-semibold text-blue-950 truncate block max-w-xs">{g.document_name || 'Medical / On-Duty Verification Certificate'}</span>
-                    </div>
+                    <a
+                      href={g.document_url}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center space-x-1.5 text-xs font-bold text-blue-700 hover:text-blue-900 bg-white hover:bg-blue-100/80 px-3.5 py-1.5 rounded-xl border border-blue-200 transition shadow-2xs shrink-0 self-start sm:self-auto"
+                    >
+                      <ExternalLink className="h-3.5 w-3.5" />
+                      <span>Inspect Document</span>
+                    </a>
                   </div>
-                  <a
-                    href={g.document_url}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="inline-flex items-center space-x-1.5 text-xs font-bold text-blue-700 hover:text-blue-900 bg-white hover:bg-blue-100/80 px-3.5 py-1.5 rounded-xl border border-blue-200 transition shadow-2xs shrink-0 self-start sm:self-auto"
-                  >
-                    <ExternalLink className="h-3.5 w-3.5" />
-                    <span>Inspect Document</span>
-                  </a>
-                </div>
-              ) : (
-                <div className="text-[11px] text-stone-400 font-medium italic px-1">
-                  No medical or duty proof attached with this ticket.
-                </div>
-              )}
+                ) : (
+                  <div className="text-[11px] text-stone-400 font-medium italic px-1">
+                    No medical or duty proof attached with this ticket.
+                  </div>
+                )}
 
-              {isPending && (
-                <div className="flex justify-end space-x-3 pt-2">
-                  <button
-                    onClick={() => handleResolve(g.id, 'Rejected', g.studentName)}
-                    className="px-4 py-2 rounded-full bg-rose-50 hover:bg-rose-100 text-rose-700 text-xs font-bold border border-rose-200 transition flex items-center space-x-1.5 shadow-sm"
-                  >
-                    <XCircle className="h-4 w-4" />
-                    <span>Reject Dispute</span>
-                  </button>
-                  <button
-                    onClick={() => handleResolve(g.id, 'Granted', g.studentName)}
-                    className="px-4 py-2 rounded-full bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shadow-md shadow-emerald-600/20 transition flex items-center space-x-1.5"
-                  >
-                    <CheckCircle2 className="h-4 w-4" />
-                    <span>Approve & Grant Attendance</span>
-                  </button>
-                </div>
-              )}
-            </div>
-          );
-        })}
-      </div>
+                {isPending && (
+                  <div className="flex justify-end space-x-3 pt-2">
+                    <button
+                      onClick={() => handleResolve(g.id, 'Rejected', g.studentName)}
+                      className="px-4 py-2 rounded-full bg-rose-50 hover:bg-rose-100 text-rose-700 text-xs font-bold border border-rose-200 transition flex items-center space-x-1.5 shadow-sm"
+                    >
+                      <XCircle className="h-4 w-4" />
+                      <span>Decline Request</span>
+                    </button>
+                    <button
+                      onClick={() => handleResolve(g.id, 'Granted', g.studentName)}
+                      className="px-4 py-2 rounded-full bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shadow-md shadow-emerald-600/20 transition flex items-center space-x-1.5"
+                    >
+                      <CheckCircle2 className="h-4 w-4" />
+                      <span>Approve & Grant Attendance</span>
+                    </button>
+                  </div>
+                )}
+              </div>
+            );
+          })}
+        </div>
       </div>
     </AppleDeluxeShell>
   );

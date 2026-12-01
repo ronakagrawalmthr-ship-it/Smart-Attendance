@@ -37,8 +37,8 @@ export default function AdminCopilotPage() {
     {
       id: 'init-1',
       role: 'model',
-      content: 'Hello Administrator! I am your **Executive University AI Copilot** powered by live academic database telemetry.\n\nI can instantly provide:\n- **Campus-wide attendance & turnout status** across all departments\n- **Today\'s absent students list** with names, roll numbers, and subjects\n- **Critical defaulters (< 75%)** university-wide\n- **Department-by-department comparison** & faculty lecture load\n- **Pending student grievances** awaiting institutional resolution\n\nAsk me anything or tap one of the suggested queries below!',
-      source: 'Executive University Copilot',
+      content: 'Hello! I am your **Campus Assistant**, connected to live attendance records across all departments.\n\nI can help you check:\n- **Today’s overall attendance** across departments\n- **Absent students today** with names, roll numbers, and subjects\n- **Students below 75%** who may need an alert\n- **Department-by-department comparison** & class schedules\n- **Pending student grievances** awaiting review\n\nAsk me anything or tap one of the quick questions below!',
+      source: 'Campus Assistant',
       timestamp: 'Just now'
     }
   ]);
@@ -87,7 +87,7 @@ export default function AdminCopilotPage() {
       id: `u-${Date.now()}`,
       role: 'user',
       content: query,
-      timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+      timestamp: new Date().toLocaleTimeString('en-IN', { timeZone: 'Asia/Kolkata', hour: '2-digit', minute: '2-digit' })
     };
 
     setMessages(prev => [...prev, userMsg]);
@@ -115,8 +115,8 @@ export default function AdminCopilotPage() {
           id: `b-${Date.now()}`,
           role: 'model',
           content: data.reply || 'Data retrieved successfully.',
-          source: data.source || 'Executive AI Engine',
-          timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+          source: data.source || 'Campus AI',
+          timestamp: new Date().toLocaleTimeString('en-IN', { timeZone: 'Asia/Kolkata', hour: '2-digit', minute: '2-digit' })
         };
         setMessages(prev => [...prev, botMsg]);
       } else {
@@ -127,8 +127,8 @@ export default function AdminCopilotPage() {
         id: `fb-${Date.now()}`,
         role: 'model',
         content: `Could not retrieve live response. Please verify network connectivity.\n\nCampus Snapshot: Total **${campusStats.totalStudents}** students, **${campusStats.totalFaculty}** faculty, overall turnout **${campusStats.turnout}**.`,
-        source: 'Executive Copilot Fallback',
-        timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+        source: 'Campus AI',
+        timestamp: new Date().toLocaleTimeString('en-IN', { timeZone: 'Asia/Kolkata', hour: '2-digit', minute: '2-digit' }),
         isError: true
       };
       setMessages(prev => [...prev, fallbackMsg]);
@@ -138,7 +138,7 @@ export default function AdminCopilotPage() {
   };
 
   const quickQuestions = [
-    'Aaj kitne students absent hain aur unke naam kya hain?',
+    'List all absent students today with roll numbers and departments',
     'Show me all critical defaulters below 75% across departments',
     'What is today\'s overall campus turnout & session status?',
     'Show department-wise attendance summary and comparison'
@@ -175,10 +175,10 @@ export default function AdminCopilotPage() {
               </div>
               <div>
                 <h1 className="text-xl sm:text-2xl font-black text-stone-900 tracking-tight">
-                  University Executive AI Copilot
+                  Campus AI Assistant
                 </h1>
                 <p className="text-xs text-stone-500 font-medium mt-0.5">
-                  Whole-campus intelligence for Administrator {campusStats.adminName}
+                  Live answers and attendance insights for {campusStats.adminName}
                 </p>
               </div>
             </div>
@@ -229,7 +229,7 @@ export default function AdminCopilotPage() {
                 <div className="flex items-center justify-between space-x-3 text-[11px] opacity-70">
                   <span className="font-bold flex items-center space-x-1">
                     {m.role === 'user' ? <User className="h-3 w-3" /> : <Bot className="h-3 w-3 text-teal-600" />}
-                    <span>{m.role === 'user' ? 'You (Administrator)' : (m.source || 'Executive AI')}</span>
+                    <span>{m.role === 'user' ? 'You (Administrator)' : (m.source || 'Campus AI')}</span>
                   </span>
                   <span>{m.timestamp}</span>
                 </div>

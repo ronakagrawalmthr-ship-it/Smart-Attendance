@@ -177,16 +177,16 @@ async def login_json(request: Request, db: Session = Depends(database.get_db)):
     if "application/json" in content_type:
         try:
             data = await request.json()
-        except:
+        except Exception:
             data = {}
     else:
         try:
             form = await request.form()
             data = dict(form)
-        except:
+        except Exception:
             try:
                 data = await request.json()
-            except:
+            except Exception:
                 data = {}
 
     identifier = (
@@ -330,11 +330,11 @@ def send_reset_email(to_email: str, otp: str):
         <div style="font-family: Arial, sans-serif; padding: 24px; color: #1e293b; max-width: 520px; border: 1px solid #e2e8f0; border-radius: 12px; margin: 20px auto; background-color: #ffffff;">
             <div style="text-align: center; margin-bottom: 20px;">
                 <h2 style="color: #2563eb; margin: 0; font-size: 22px;">Smart Attendance Platform</h2>
-                <span style="font-size: 12px; color: #64748b; font-weight: bold; text-transform: uppercase; letter-spacing: 1px;">Security & Account Verification</span>
+                <span style="font-size: 12px; color: #64748b; font-weight: bold; text-transform: uppercase; letter-spacing: 1px;">Email Verification</span>
             </div>
             <p style="font-size: 15px; line-height: 1.5; color: #334155;">Hello,</p>
             <p style="font-size: 14px; line-height: 1.6; color: #475569;">
-                We received a request to reset the password for your account associated with <strong>{target_recipient}</strong>. Use the 6-digit verification code below to establish your new password:
+                We received a request to reset the password for your account associated with <strong>{target_recipient}</strong>. Use the 6-digit verification code below to set a new password:
             </p>
             <div style="background-color: #eff6ff; border: 2px dashed #3b82f6; padding: 18px; border-radius: 12px; font-size: 32px; font-weight: 800; letter-spacing: 8px; color: #1d4ed8; text-align: center; margin: 24px 0;">
                 {otp}
@@ -344,7 +344,7 @@ def send_reset_email(to_email: str, otp: str):
             </p>
             <hr style="border: none; border-top: 1px solid #e2e8f0; margin: 24px 0;" />
             <p style="font-size: 11px; color: #94a3b8; text-align: center; margin: 0;">
-                Smart Attendance Cloud Infrastructure • Automated System Dispatch
+                Smart Attendance • Automated Notification
             </p>
         </div>
         """
@@ -561,7 +561,7 @@ def send_verification_otp(
     <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; max-width: 520px; margin: 0 auto; padding: 32px 24px; background: #ffffff; border-radius: 20px; border: 1px solid #e5e7eb;">
         <div style="text-align: center; margin-bottom: 24px;">
             <div style="display: inline-block; padding: 10px 18px; background: #ecfdf5; border: 1px solid #a7f3d0; border-radius: 9999px; color: #065f46; font-size: 13px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.05em;">
-                Institutional Identity Verification
+                Verify Your Email
             </div>
             <h2 style="color: #111827; font-size: 22px; font-weight: 800; margin: 16px 0 8px 0;">Verify Your Email Address</h2>
             <p style="color: #6b7280; font-size: 14px; margin: 0;">Use the single-use passcode below to complete your registration or password setup.</p>
@@ -573,7 +573,7 @@ def send_verification_otp(
             <div style="color: #9ca3af; font-size: 12px; margin-top: 10px;">Valid for 10 minutes. Never share this code with anyone.</div>
         </div>
         <div style="border-top: 1px solid #f3f4f6; padding-top: 20px; text-align: center; color: #9ca3af; font-size: 12px;">
-            Smart Attendance Platform - Automated Institutional Security Desk
+            Smart Attendance - Automated Notification
         </div>
     </div>
     """
@@ -712,7 +712,7 @@ def verify_otp_and_set_password(
 
     return {
         "success": True,
-        "message": "Email verified and password created successfully! Account is active.",
+        "message": "Email verified! Your account is ready.",
         "access_token": access_token,
         "token_type": "bearer",
         "user": {

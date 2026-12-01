@@ -1,20 +1,21 @@
 import React, { useState, useEffect, useRef } from 'react';
 import {
   Animated,
-  StyleSheet, 
-  Text, 
-  View, 
-  TouchableOpacity, 
-  ScrollView, 
+  StyleSheet,
+  Text,
+  View,
+  TouchableOpacity,
+  ScrollView,
   TextInput,
-  Alert, 
-  ActivityIndicator, 
+  Alert,
+  ActivityIndicator,
   Platform,
   SafeAreaView,
   StatusBar,
   Modal,
   LogBox,
-  NativeModules
+  NativeModules,
+  AppState
 } from 'react-native';
 import { CameraView, useCameraPermissions } from 'expo-camera';
 import * as Haptics from 'expo-haptics';
@@ -41,7 +42,7 @@ const getInitialHost = () => {
       const cleanHost = envApiUrl.replace(/^https?:\/\//, '').split(':')[0].split('/')[0];
       if (cleanHost) return cleanHost;
     }
-  } catch (e) {}
+  } catch (e) { }
 
   // 2. Web browser live origin
   if (Platform.OS === 'web' && typeof window !== 'undefined' && window.location?.hostname) {
@@ -63,7 +64,7 @@ const getInitialHost = () => {
         return host;
       }
     }
-  } catch (e) {}
+  } catch (e) { }
 
   // 4. Native Metro Packager scriptURL
   try {
@@ -74,7 +75,7 @@ const getInitialHost = () => {
         return match[1];
       }
     }
-  } catch (e) {}
+  } catch (e) { }
 
   // 5. Context-aware virtual router / development emulator fallbacks
   //    Uses EXPO_PUBLIC_API_HOST env var to override emulator defaults for production builds
@@ -203,16 +204,40 @@ export default function App() {
   const islandHeightAnim = useRef(new Animated.Value(34)).current;
   const islandTimeoutRef = useRef(null);
 
+  // Last-7-days notification history (real data, no mocks)
+  const [historyVisible, setHistoryVisible] = useState(false);
+  const [historyData, setHistoryData] = useState([]);
+  const [historyLoading, setHistoryLoading] = useState(false);
+  const loadHistory = async () => {
+    setHistoryLoading(true);
+    try {
+      let token = '';
+      try {
+        const savedT = await AsyncStorage.getItem('@teacher_user');
+        const savedS = await AsyncStorage.getItem('@student_user');
+        const parsedT = savedT ? JSON.parse(savedT) : null;
+        const parsedS = savedS ? JSON.parse(savedS) : null;
+        token = parsedT?.token || parsedS?.token || '';
+      } catch { }
+      const headers = token ? { Authorization: `Bearer ${token}` } : {};
+      const r = await fetch(`${API_BASE_URL}/notifications/recent?days=7`, { headers });
+      setHistoryData(r.ok ? await r.json() : []);
+    } catch (e) {
+      setHistoryData([]);
+    }
+    setHistoryLoading(false);
+  };
+
   const triggerDynamicIsland = (type, title, subtitle, durationMs = 2000, tag = '', icon = '') => {
     if (islandTimeoutRef.current) clearTimeout(islandTimeoutRef.current);
     setIslandState({ type, title, subtitle, tag, icon });
-    
+
     if (Platform.OS !== 'web') {
       try {
         if (type === 'attendance') Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
         else if (type === 'holiday') Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
         else if (type === 'warning') Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning);
-      } catch (e) {}
+      } catch (e) { }
     }
 
     const targetWidth = type === 'holiday' ? 345 : (type === 'attendance' ? 335 : 320);
@@ -255,7 +280,7 @@ export default function App() {
 
   // 🏝️ Apple Dynamic Island Component
   const renderDynamicIsland = () => (
-    <Animated.View 
+    <Animated.View
       style={[
         styles.islandContainer,
         {
@@ -264,8 +289,8 @@ export default function App() {
         }
       ]}
     >
-      <TouchableOpacity 
-        activeOpacity={0.9} 
+      <TouchableOpacity
+        activeOpacity={0.9}
         style={styles.islandInner}
         onPress={() => {
           if (islandState.type !== 'idle') {
@@ -417,7 +442,7 @@ export default function App() {
     message: 'Align student face in the frame',
     type: 'idle' // 'idle' | 'processing' | 'success' | 'error'
   });
-  
+
   // Student Roster States
   const [scannedStudents, setScannedStudents] = useState([]);
   const [pendingStudents, setPendingStudents] = useState([]);
@@ -431,10 +456,10 @@ export default function App() {
 
   // Natural Roll Number Sorter Function (Vidyalaya ERP Standard)
   const sortStudentsByRoll = (list) => {
-    return [...(list || [])].sort((a, b) => 
+    return [...(list || [])].sort((a, b) =>
       (a.roll || a.roll_number || '').localeCompare(
-        b.roll || b.roll_number || '', 
-        undefined, 
+        b.roll || b.roll_number || '',
+        undefined,
         { numeric: true, sensitivity: 'base' }
       )
     );
@@ -462,7 +487,7 @@ export default function App() {
           subjectsList = metaData.subjects;
         }
         if (metaData.branches && metaData.branches.length > 0) {
-          const matchedBranch = metaData.branches.find(b => 
+          const matchedBranch = metaData.branches.find(b =>
             targetBranch && b && b.toLowerCase().includes(targetBranch.toLowerCase())
           );
           targetBranch = matchedBranch || metaData.branches[0];
@@ -481,7 +506,7 @@ export default function App() {
       if (!res || !res.ok) {
         res = await fetch(`${CLOUD_API_URL}${rosterQuery}`).catch(() => null);
       }
-      
+
       let liveRoster = [];
       if (res && res.ok) {
         const data = await res.json();
@@ -490,7 +515,7 @@ export default function App() {
             id: s.id || (idx + 1),
             name: s.name || s.full_name,
             roll: s.roll_number,
-            email: s.email || `${(s.roll_number || '').toLowerCase()}@college.edu`
+            email: s.email || ''
           }));
         }
       }
@@ -549,27 +574,6 @@ export default function App() {
       console.log('Error synchronizing live schedule & roster:', e);
     }
   };
-
-  // Initialize Network & Cached Session
-  useEffect(() => {
-    checkSavedAuth();
-    updateOfflineCount();
-    fetchLiveRoster();
-
-    const unsubscribe = NetInfo.addEventListener(state => {
-      const offline = !state.isConnected;
-      setIsOffline(offline);
-      if (!offline) syncOfflineQueue();
-    });
-    return () => unsubscribe();
-  }, []);
-
-  // Re-fetch live classes and schedule when faculty profile is authenticated
-  useEffect(() => {
-    if (teacher) {
-      fetchLiveRoster();
-    }
-  }, [teacher]);
 
   const checkSavedAuth = async () => {
     try {
@@ -639,7 +643,7 @@ export default function App() {
           if (parsedStudent && parsedStudent.token) {
             setStudentUser(parsedStudent);
           }
-        } catch {}
+        } catch { }
       }
 
       const savedKioskPin = await AsyncStorage.getItem('@kiosk_exit_pin');
@@ -654,8 +658,8 @@ export default function App() {
   const handleHardResetCache = async () => {
     try {
       await AsyncStorage.multiRemove([
-        '@teacher_user', 
-        '@kiosk_exit_pin', 
+        '@teacher_user',
+        '@kiosk_exit_pin',
         '@offline_queue',
         '@offline_attendance_queue',
         '@custom_server_host'
@@ -721,7 +725,7 @@ export default function App() {
       <View style={styles.modalOverlay}>
         <View style={styles.forgotModalCard}>
           <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 14 }}>
-            <Text style={styles.forgotModalTitle}>Backend Server Config</Text>
+            <Text style={styles.forgotModalTitle}>Server Connection Settings</Text>
             <TouchableOpacity onPress={() => setIsServerModalVisible(false)} style={styles.closeBtn}>
               <Text style={styles.closeBtnText}>✕</Text>
             </TouchableOpacity>
@@ -731,7 +735,7 @@ export default function App() {
           </Text>
           <View style={styles.inputGroup}>
             <Text style={styles.inputLabel}>Server IP / Ngrok URL</Text>
-            <TextInput 
+            <TextInput
               style={styles.textInput}
               value={serverHostInput}
               onChangeText={(val) => { setServerHostInput(val); setPingStatus('idle'); }}
@@ -742,7 +746,7 @@ export default function App() {
           </View>
           <View style={styles.inputGroup}>
             <Text style={styles.inputLabel}>Port</Text>
-            <TextInput 
+            <TextInput
               style={styles.textInput}
               value={serverPortInput}
               onChangeText={setServerPortInput}
@@ -772,8 +776,8 @@ export default function App() {
           )}
 
           <View style={{ flexDirection: 'row', gap: 10, marginTop: 4 }}>
-            <TouchableOpacity 
-              style={[styles.primaryButton, { flex: 1, backgroundColor: '#475569' }]} 
+            <TouchableOpacity
+              style={[styles.primaryButton, { flex: 1, backgroundColor: '#475569' }]}
               onPress={handlePingServer}
               disabled={pingStatus === 'testing'}
             >
@@ -783,8 +787,8 @@ export default function App() {
                 <Text style={styles.primaryButtonText}>Ping Server</Text>
               )}
             </TouchableOpacity>
-            <TouchableOpacity 
-              style={[styles.primaryButton, { flex: 1 }]} 
+            <TouchableOpacity
+              style={[styles.primaryButton, { flex: 1 }]}
               onPress={handleSaveServerConfig}
             >
               <Text style={styles.primaryButtonText}>Save & Connect</Text>
@@ -825,7 +829,7 @@ export default function App() {
         for (const item of items) {
           let syncRes = await fetch(`${API_BASE_URL}/attendance/submit_final/${item.sessionId}`, {
             method: 'POST',
-            headers: { 
+            headers: {
               'Content-Type': 'application/json',
               'Authorization': `Bearer ${teacher?.token || ''}`
             },
@@ -835,7 +839,7 @@ export default function App() {
           if (!syncRes || !syncRes.ok) {
             syncRes = await fetch(`${CLOUD_API_URL}/attendance/submit_final/${item.sessionId}`, {
               method: 'POST',
-              headers: { 
+              headers: {
                 'Content-Type': 'application/json',
                 'Authorization': `Bearer ${teacher?.token || ''}`
               },
@@ -866,6 +870,127 @@ export default function App() {
       console.log("Offline sync will retry on next connection window.");
     }
   };
+
+  // Initialize Network & Cached Session
+  useEffect(() => {
+    checkSavedAuth();
+    updateOfflineCount();
+    fetchLiveRoster();
+
+    const unsubscribe = NetInfo.addEventListener(state => {
+      const offline = !state.isConnected;
+      setIsOffline(offline);
+      if (!offline) syncOfflineQueue();
+    });
+    return () => unsubscribe();
+  }, []);
+
+  // Re-fetch live classes and schedule when faculty profile is authenticated
+  useEffect(() => {
+    if (teacher) {
+      fetchLiveRoster();
+    }
+  }, [teacher]);
+
+  // Global real-time WebSocket stream (/ws/live) + foreground AppState sync
+  useEffect(() => {
+    const authToken = teacher?.token;
+    if (!authToken) return;
+
+    let ws = null;
+    let pingTimer = null;
+    let reconnectTimer = null;
+    let refreshDebounce = null;
+    let stopped = false;
+    let backoffMs = 2000;
+
+    const triggerDebouncedRefresh = () => {
+      if (refreshDebounce) clearTimeout(refreshDebounce);
+      refreshDebounce = setTimeout(() => {
+        fetchLiveRoster();
+        loadHistory();
+      }, 300);
+    };
+
+    const connectLiveSocket = () => {
+      if (stopped) return;
+      const wsBase = String(API_BASE_URL || '')
+        .replace(/\/+$/, '')
+        .replace(/^https:\/\//i, 'wss://')
+        .replace(/^http:\/\//i, 'ws://');
+      if (!wsBase.startsWith('ws')) return;
+
+      try {
+        ws = new WebSocket(`${wsBase}/ws/live?token=${encodeURIComponent(authToken)}`);
+      } catch {
+        return;
+      }
+
+      ws.onopen = () => {
+        backoffMs = 2000;
+        if (pingTimer) clearInterval(pingTimer);
+        pingTimer = setInterval(() => {
+          if (ws && ws.readyState === 1) {
+            ws.send(JSON.stringify({ type: 'PING' }));
+          }
+        }, 25000);
+      };
+
+      ws.onmessage = (event) => {
+        try {
+          const msg = JSON.parse(event.data);
+          if (msg.type === 'DATA_CHANGED') {
+            triggerDebouncedRefresh();
+          }
+        } catch {
+          // Ignore malformed frames
+        }
+      };
+
+      ws.onclose = () => {
+        if (pingTimer) {
+          clearInterval(pingTimer);
+          pingTimer = null;
+        }
+        ws = null;
+        if (!stopped) {
+          const delay = backoffMs;
+          backoffMs = Math.min(backoffMs * 2, 15000);
+          reconnectTimer = setTimeout(connectLiveSocket, delay);
+        }
+      };
+
+      ws.onerror = () => {
+        try {
+          ws?.close();
+        } catch {}
+      };
+    };
+
+    connectLiveSocket();
+
+    const appStateSub = AppState.addEventListener('change', (nextState) => {
+      if (nextState === 'active') {
+        triggerDebouncedRefresh();
+        if (!ws || ws.readyState !== 1) {
+          connectLiveSocket();
+        }
+      }
+    });
+
+    return () => {
+      stopped = true;
+      if (pingTimer) clearInterval(pingTimer);
+      if (reconnectTimer) clearTimeout(reconnectTimer);
+      if (refreshDebounce) clearTimeout(refreshDebounce);
+      try {
+        appStateSub?.remove();
+      } catch {}
+      try {
+        ws?.close();
+      } catch {}
+    };
+  }, [teacher?.token]);
 
   const registerPushToken = async (authToken) => {
     try {
@@ -947,17 +1072,17 @@ export default function App() {
       const res = await fetch(`${API_BASE_URL}/api/auth/login`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ 
-          identifier: cleanId, 
+        body: JSON.stringify({
+          identifier: cleanId,
           email: cleanId,
-          password: cleanPwd 
+          password: cleanPwd
         })
       });
 
       if (res.ok) {
         const data = await res.json();
         const token = data.access_token;
-        
+
         let studentData = {
           name: data.user?.full_name || cleanId.toUpperCase(),
           roll_number: data.user?.roll_number || cleanId.toUpperCase(),
@@ -986,7 +1111,7 @@ export default function App() {
             studentData.total = m.total_classes || 0;
             setStudentMetrics(m);
           }
-        } catch {}
+        } catch { }
 
         setStudentUser(studentData);
         await AsyncStorage.setItem('@student_user', JSON.stringify(studentData));
@@ -1243,8 +1368,8 @@ export default function App() {
       setNewKioskPinInput('');
       setConfirmKioskPinInput('');
       setKioskPinSuccessMsg(
-        wasUpdate 
-          ? "✓ Kiosk Exit PIN updated successfully!" 
+        wasUpdate
+          ? "✓ Kiosk Exit PIN updated successfully!"
           : "✓ Kiosk Exit PIN set successfully! Scanner is now locked."
       );
       if (prefHaptics) await Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
@@ -1473,17 +1598,17 @@ export default function App() {
           return;
         }
 
-        const studentItem = { 
-          id: matched.id, 
-          name: matched.name, 
-          roll: matched.roll_number, 
+        const studentItem = {
+          id: matched.id,
+          name: matched.name,
+          roll: matched.roll_number,
           status: 'Present',
           time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
         };
 
         setScannedStudents(prev => [...prev, studentItem]);
         setPendingStudents(prev => prev.filter(s => (s.roll || s.roll_number) !== matched.roll_number));
-        
+
         if (prefHaptics) {
           await Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
         }
@@ -1548,11 +1673,11 @@ export default function App() {
     if (prefHaptics) {
       await Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
     }
-    setScannedStudents(prev => sortStudentsByRoll([...prev, { 
-      ...student, 
-      status: 'Present', 
+    setScannedStudents(prev => sortStudentsByRoll([...prev, {
+      ...student,
+      status: 'Present',
       isManual: true,
-      time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) 
+      time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
     }]));
     setPendingStudents(prev => prev.filter(s => s.roll !== student.roll));
     setLivenessStatus({
@@ -1569,10 +1694,10 @@ export default function App() {
   // Submit Final Attendance Record
   const confirmAndSubmitFinalAttendance = async () => {
     setIsSummaryModalVisible(false);
-    const sortedPresent = [...scannedStudents].sort((a, b) => 
+    const sortedPresent = [...scannedStudents].sort((a, b) =>
       (a.roll || a.roll_number || '').localeCompare(b.roll || b.roll_number || '', undefined, { numeric: true, sensitivity: 'base' })
     );
-    const sortedAbsent = [...pendingStudents].sort((a, b) => 
+    const sortedAbsent = [...pendingStudents].sort((a, b) =>
       (a.roll || a.roll_number || '').localeCompare(b.roll || b.roll_number || '', undefined, { numeric: true, sensitivity: 'base' })
     );
     const payload = {
@@ -1588,7 +1713,7 @@ export default function App() {
       absent: sortedAbsent,
       submittedAt: new Date().toISOString()
     };
-    
+
     if (isOffline) {
       const queue = await AsyncStorage.getItem('@offline_queue');
       const newQueue = safeParseOfflineQueue(queue);
@@ -1599,14 +1724,14 @@ export default function App() {
         await Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
       }
       Alert.alert(
-        "Stored in Offline Vault", 
+        "Stored in Offline Vault",
         "Device is offline. Attendance cached locally and will sync automatically when online."
       );
     } else {
       try {
         let res = await fetch(`${API_BASE_URL}/attendance/submit_final/${activeSession.id}`, {
           method: 'POST',
-          headers: { 
+          headers: {
             'Content-Type': 'application/json',
             'Authorization': `Bearer ${teacher?.token || ''}`
           },
@@ -1616,7 +1741,7 @@ export default function App() {
         if (!res || !res.ok) {
           res = await fetch(`${CLOUD_API_URL}/attendance/submit_final/${activeSession.id}`, {
             method: 'POST',
-            headers: { 
+            headers: {
               'Content-Type': 'application/json',
               'Authorization': `Bearer ${teacher?.token || ''}`
             },
@@ -1634,7 +1759,7 @@ export default function App() {
         }
         triggerDynamicIsland('attendance', 'Session Finalized', `Committed ${scannedStudents.length} Present to Database`, 3000, 'COMMITTED', '✓');
         Alert.alert(
-          "Session Submitted", 
+          "Session Submitted",
           `Attendance successfully committed to institutional records!\n\nPresent: ${scannedStudents.length} Students\nAbsent: ${pendingStudents.length} Students`
         );
       } catch {
@@ -1646,7 +1771,7 @@ export default function App() {
         Alert.alert("Notice", "Network timeout. Attendance queued locally for auto-sync.");
       }
     }
-    
+
     setCurrentView('hub');
     setActiveSession(null);
     setScannedStudents([]);
@@ -1681,7 +1806,7 @@ export default function App() {
           </View>
           <Text style={styles.permissionTitle}>Camera Permission Required</Text>
           <Text style={styles.permissionDesc}>
-            The Teacher Mobile Kiosk needs camera access to perform walk-up facial verification and real-time anti-spoofing checks in the classroom.
+            The app needs camera access to scan student faces for classroom attendance.
           </Text>
           <TouchableOpacity style={styles.primaryButton} onPress={requestPermission}>
             <Text style={styles.primaryButtonText}>Grant Camera Access</Text>
@@ -1736,12 +1861,12 @@ export default function App() {
           <View style={styles.cardContainer}>
             {/* 3-Way Role / Action Tab Selector */}
             <View style={{ flexDirection: 'row', backgroundColor: '#F1F5F9', borderRadius: 12, padding: 3, marginBottom: 18 }}>
-              <TouchableOpacity 
-                style={{ 
-                  flex: 1, 
-                  paddingVertical: 9, 
-                  alignItems: 'center', 
-                  borderRadius: 10, 
+              <TouchableOpacity
+                style={{
+                  flex: 1,
+                  paddingVertical: 9,
+                  alignItems: 'center',
+                  borderRadius: 10,
                   backgroundColor: authTab === 'faculty' ? '#FFFFFF' : 'transparent',
                   shadowColor: authTab === 'faculty' ? '#000' : 'transparent',
                   shadowOpacity: 0.06,
@@ -1755,12 +1880,12 @@ export default function App() {
                 </Text>
               </TouchableOpacity>
 
-              <TouchableOpacity 
-                style={{ 
-                  flex: 1, 
-                  paddingVertical: 9, 
-                  alignItems: 'center', 
-                  borderRadius: 10, 
+              <TouchableOpacity
+                style={{
+                  flex: 1,
+                  paddingVertical: 9,
+                  alignItems: 'center',
+                  borderRadius: 10,
                   backgroundColor: authTab === 'student' ? '#FFFFFF' : 'transparent',
                   shadowColor: authTab === 'student' ? '#000' : 'transparent',
                   shadowOpacity: 0.06,
@@ -1774,12 +1899,12 @@ export default function App() {
                 </Text>
               </TouchableOpacity>
 
-              <TouchableOpacity 
-                style={{ 
-                  flex: 1, 
-                  paddingVertical: 9, 
-                  alignItems: 'center', 
-                  borderRadius: 10, 
+              <TouchableOpacity
+                style={{
+                  flex: 1,
+                  paddingVertical: 9,
+                  alignItems: 'center',
+                  borderRadius: 10,
                   backgroundColor: authTab === 'signup' ? '#FFFFFF' : 'transparent',
                   shadowColor: authTab === 'signup' ? '#000' : 'transparent',
                   shadowOpacity: 0.06,
@@ -1802,7 +1927,7 @@ export default function App() {
 
                 <View style={styles.inputGroup}>
                   <Text style={styles.inputLabel}>Institutional Faculty Email</Text>
-                  <TextInput 
+                  <TextInput
                     style={styles.textInput}
                     value={authEmail}
                     onChangeText={setAuthEmail}
@@ -1820,7 +1945,7 @@ export default function App() {
                       <Text style={{ color: '#38bdf8', fontSize: 11, fontWeight: '700' }}>Forgot Password?</Text>
                     </TouchableOpacity>
                   </View>
-                  <TextInput 
+                  <TextInput
                     style={styles.textInput}
                     value={authPassword}
                     onChangeText={setAuthPassword}
@@ -1830,8 +1955,8 @@ export default function App() {
                   />
                 </View>
 
-                <TouchableOpacity 
-                  style={styles.primaryButton} 
+                <TouchableOpacity
+                  style={styles.primaryButton}
                   onPress={handleTeacherLogin}
                   disabled={isLoggingIn}
                 >
@@ -1842,11 +1967,11 @@ export default function App() {
                   )}
                 </TouchableOpacity>
 
-{/* Production Mode: Demo login pills removed */}
+                {/* Production Mode: Demo login pills removed */}
 
                 {/* Purge Local Cache Button */}
-                <TouchableOpacity 
-                  style={{ marginTop: 14, paddingVertical: 8, alignItems: 'center' }} 
+                <TouchableOpacity
+                  style={{ marginTop: 14, paddingVertical: 8, alignItems: 'center' }}
                   onPress={handleHardResetCache}
                 >
                   <Text style={{ color: '#ef4444', fontSize: 11, fontWeight: '700' }}>
@@ -1864,7 +1989,7 @@ export default function App() {
 
                 <View style={styles.inputGroup}>
                   <Text style={styles.inputLabel}>Roll Number or Email</Text>
-                  <TextInput 
+                  <TextInput
                     style={styles.textInput}
                     value={studentIdentifier}
                     onChangeText={setStudentIdentifier}
@@ -1876,7 +2001,7 @@ export default function App() {
 
                 <View style={styles.inputGroup}>
                   <Text style={styles.inputLabel}>Password</Text>
-                  <TextInput 
+                  <TextInput
                     style={styles.textInput}
                     value={studentPassword}
                     onChangeText={setStudentPassword}
@@ -1886,8 +2011,8 @@ export default function App() {
                   />
                 </View>
 
-                <TouchableOpacity 
-                  style={[styles.primaryButton, { backgroundColor: '#2563EB' }]} 
+                <TouchableOpacity
+                  style={[styles.primaryButton, { backgroundColor: '#2563EB' }]}
                   onPress={handleStudentLogin}
                   disabled={isLoggingIn}
                 >
@@ -1898,7 +2023,7 @@ export default function App() {
                   )}
                 </TouchableOpacity>
 
-                <TouchableOpacity 
+                <TouchableOpacity
                   style={{ marginTop: 16, alignItems: 'center' }}
                   onPress={() => setAuthTab('signup')}
                 >
@@ -1917,7 +2042,7 @@ export default function App() {
 
                 <View style={styles.inputGroup}>
                   <Text style={styles.inputLabel}>Full Name *</Text>
-                  <TextInput 
+                  <TextInput
                     style={styles.textInput}
                     value={regFullName}
                     onChangeText={setRegFullName}
@@ -1928,7 +2053,7 @@ export default function App() {
 
                 <View style={styles.inputGroup}>
                   <Text style={styles.inputLabel}>University Roll Number *</Text>
-                  <TextInput 
+                  <TextInput
                     style={styles.textInput}
                     value={regRollNumber}
                     onChangeText={setRegRollNumber}
@@ -1940,7 +2065,7 @@ export default function App() {
 
                 <View style={styles.inputGroup}>
                   <Text style={styles.inputLabel}>Department / Branch</Text>
-                  <TextInput 
+                  <TextInput
                     style={styles.textInput}
                     value={regBranch}
                     onChangeText={setRegBranch}
@@ -1952,7 +2077,7 @@ export default function App() {
                 <View style={{ flexDirection: 'row', gap: 10 }}>
                   <View style={[styles.inputGroup, { flex: 1 }]}>
                     <Text style={styles.inputLabel}>Academic Semester</Text>
-                    <TextInput 
+                    <TextInput
                       style={styles.textInput}
                       value={regSemester}
                       onChangeText={setRegSemester}
@@ -1963,7 +2088,7 @@ export default function App() {
                   </View>
                   <View style={[styles.inputGroup, { flex: 1 }]}>
                     <Text style={styles.inputLabel}>Section (A/B/C)</Text>
-                    <TextInput 
+                    <TextInput
                       style={styles.textInput}
                       value={regSection}
                       onChangeText={setRegSection}
@@ -1976,7 +2101,7 @@ export default function App() {
 
                 <View style={styles.inputGroup}>
                   <Text style={styles.inputLabel}>Email (Optional)</Text>
-                  <TextInput 
+                  <TextInput
                     style={styles.textInput}
                     value={regEmail}
                     onChangeText={setRegEmail}
@@ -1989,7 +2114,7 @@ export default function App() {
 
                 <View style={styles.inputGroup}>
                   <Text style={styles.inputLabel}>Set Password *</Text>
-                  <TextInput 
+                  <TextInput
                     style={styles.textInput}
                     value={regPassword}
                     onChangeText={setRegPassword}
@@ -2001,7 +2126,7 @@ export default function App() {
 
                 <View style={styles.inputGroup}>
                   <Text style={styles.inputLabel}>Confirm Password *</Text>
-                  <TextInput 
+                  <TextInput
                     style={styles.textInput}
                     value={regConfirmPassword}
                     onChangeText={setRegConfirmPassword}
@@ -2011,8 +2136,8 @@ export default function App() {
                   />
                 </View>
 
-                <TouchableOpacity 
-                  style={[styles.primaryButton, { backgroundColor: '#059669', marginTop: 6 }]} 
+                <TouchableOpacity
+                  style={[styles.primaryButton, { backgroundColor: '#059669', marginTop: 6 }]}
                   onPress={handleStudentRegister}
                   disabled={isRegistering}
                 >
@@ -2023,7 +2148,7 @@ export default function App() {
                   )}
                 </TouchableOpacity>
 
-                <TouchableOpacity 
+                <TouchableOpacity
                   style={{ marginTop: 14, alignItems: 'center' }}
                   onPress={() => setAuthTab('student')}
                 >
@@ -2033,13 +2158,6 @@ export default function App() {
                 </TouchableOpacity>
               </View>
             )}
-
-            {/* Creator Credit Footer */}
-            <View style={{ alignItems: 'center', marginTop: 24, marginBottom: 8 }}>
-              <View style={{ backgroundColor: 'rgba(2, 132, 199, 0.08)', borderColor: 'rgba(2, 132, 199, 0.25)', borderWidth: 1, paddingHorizontal: 14, paddingVertical: 6, borderRadius: 16 }}>
-                <Text style={{ color: '#0284c7', fontSize: 11, fontWeight: '700' }}>Created by Ronak Agrawal</Text>
-              </View>
-            </View>
           </View>
         </ScrollView>
 
@@ -2062,11 +2180,11 @@ export default function App() {
               {forgotStep === 'request' ? (
                 <View>
                   <Text style={styles.forgotModalDesc}>
-                    Enter your institutional faculty email. A 6-digit verification code will be dispatched via Resend.
+                    Enter your institutional faculty email. A 6-digit verification code will be dispatched to your inbox.
                   </Text>
                   <View style={styles.inputGroup}>
                     <Text style={styles.inputLabel}>Faculty Email</Text>
-                    <TextInput 
+                    <TextInput
                       style={styles.textInput}
                       value={forgotEmail}
                       onChangeText={setForgotEmail}
@@ -2076,8 +2194,8 @@ export default function App() {
                       keyboardType="email-address"
                     />
                   </View>
-                  <TouchableOpacity 
-                    style={[styles.primaryButton, { marginTop: 12 }]} 
+                  <TouchableOpacity
+                    style={[styles.primaryButton, { marginTop: 12 }]}
                     onPress={handleForgotRequestOtp}
                     disabled={isForgotSubmitting}
                   >
@@ -2090,10 +2208,10 @@ export default function App() {
                 </View>
               ) : (
                 <View>
-{/* Production: User enters OTP from real email */}
+                  {/* Production: User enters OTP from real email */}
                   <View style={styles.inputGroup}>
                     <Text style={styles.inputLabel}>6-Digit Verification Code</Text>
-                    <TextInput 
+                    <TextInput
                       style={[styles.textInput, { textAlign: 'center', letterSpacing: 6, fontSize: 18, fontWeight: 'bold' }]}
                       value={forgotOtp}
                       onChangeText={setForgotOtp}
@@ -2105,7 +2223,7 @@ export default function App() {
                   </View>
                   <View style={styles.inputGroup}>
                     <Text style={styles.inputLabel}>New Password</Text>
-                    <TextInput 
+                    <TextInput
                       style={styles.textInput}
                       value={forgotNewPassword}
                       onChangeText={setForgotNewPassword}
@@ -2116,7 +2234,7 @@ export default function App() {
                   </View>
                   <View style={styles.inputGroup}>
                     <Text style={styles.inputLabel}>Confirm New Password</Text>
-                    <TextInput 
+                    <TextInput
                       style={styles.textInput}
                       value={forgotConfirmPassword}
                       onChangeText={setForgotConfirmPassword}
@@ -2125,8 +2243,8 @@ export default function App() {
                       secureTextEntry
                     />
                   </View>
-                  <TouchableOpacity 
-                    style={[styles.primaryButton, { marginTop: 12 }]} 
+                  <TouchableOpacity
+                    style={[styles.primaryButton, { marginTop: 12 }]}
                     onPress={handleForgotResetPassword}
                     disabled={isForgotSubmitting}
                   >
@@ -2136,7 +2254,7 @@ export default function App() {
                       <Text style={styles.primaryButtonText}>Update Password & Sign In</Text>
                     )}
                   </TouchableOpacity>
-                  <TouchableOpacity 
+                  <TouchableOpacity
                     style={{ marginTop: 12, alignItems: 'center' }}
                     onPress={() => setForgotStep('request')}
                   >
@@ -2167,7 +2285,7 @@ export default function App() {
               <Text style={{ color: '#FFFFFF', fontSize: 16, fontWeight: '800' }}>Classroom QR Scanner</Text>
               <Text style={{ color: '#94A3B8', fontSize: 11 }}>Point at your professor's projector screen</Text>
             </View>
-            <TouchableOpacity 
+            <TouchableOpacity
               style={{ paddingHorizontal: 14, paddingVertical: 8, backgroundColor: 'rgba(255,255,255,0.2)', borderRadius: 20 }}
               onPress={() => setIsStudentScanning(false)}
             >
@@ -2176,7 +2294,7 @@ export default function App() {
           </View>
 
           <View style={{ flex: 1, marginHorizontal: 16, borderRadius: 24, overflow: 'hidden', marginVertical: 8 }}>
-            <CameraView 
+            <CameraView
               style={StyleSheet.absoluteFillObject}
               facing="back"
               barcodeScannerSettings={{ barcodeTypes: ['qr'] }}
@@ -2215,14 +2333,14 @@ export default function App() {
             </Text>
           </View>
           <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-            <TouchableOpacity 
-              style={[styles.profilePill, { backgroundColor: '#F1F5F9', borderColor: '#CBD5E1', paddingHorizontal: 10 }]} 
+            <TouchableOpacity
+              style={[styles.profilePill, { backgroundColor: '#F1F5F9', borderColor: '#CBD5E1', paddingHorizontal: 10 }]}
               onPress={() => { setIsServerModalVisible(true); setPingStatus('idle'); }}
             >
               <Text style={styles.profilePillText}>📡 Server</Text>
             </TouchableOpacity>
-            <TouchableOpacity 
-              style={[styles.logoutPill, { backgroundColor: '#FEF2F2', borderColor: '#FECACA' }]} 
+            <TouchableOpacity
+              style={[styles.logoutPill, { backgroundColor: '#FEF2F2', borderColor: '#FECACA' }]}
               onPress={handleStudentLogout}
             >
               <Text style={[styles.logoutText, { color: '#DC2626', fontWeight: '700' }]}>Log Out</Text>
@@ -2239,7 +2357,7 @@ export default function App() {
               </Text>
               <View style={{ backgroundColor: parseFloat(studentUser.overall_percentage) >= 75 ? 'rgba(16,185,129,0.2)' : 'rgba(239,68,68,0.2)', paddingHorizontal: 10, paddingVertical: 4, borderRadius: 12 }}>
                 <Text style={{ color: parseFloat(studentUser.overall_percentage) >= 75 ? '#34D399' : '#F87171', fontSize: 11, fontWeight: '700' }}>
-                  {parseFloat(studentUser.overall_percentage) >= 75 ? '✓ Safe Standing' : '⚠ Debarment Risk'}
+                  {parseFloat(studentUser.overall_percentage) >= 75 ? '✓ Eligible' : '⚠ Below 75%'}
                 </Text>
               </View>
             </View>
@@ -2259,7 +2377,7 @@ export default function App() {
 
           {/* Action: Scan Dynamic QR */}
           <View style={{ marginVertical: 16 }}>
-            <TouchableOpacity 
+            <TouchableOpacity
               style={[styles.primaryButton, { paddingVertical: 16, backgroundColor: '#2563EB', shadowColor: '#2563EB', shadowOpacity: 0.3, shadowRadius: 8, elevation: 4 }]}
               onPress={() => setIsStudentScanning(true)}
             >
@@ -2293,12 +2411,8 @@ export default function App() {
             </View>
           </View>
 
-          {/* Creator Credit Footer */}
-          <View style={{ alignItems: 'center', marginTop: 28, marginBottom: 24 }}>
-            <View style={{ backgroundColor: 'rgba(2, 132, 199, 0.08)', borderColor: 'rgba(2, 132, 199, 0.25)', borderWidth: 1, paddingHorizontal: 14, paddingVertical: 6, borderRadius: 16 }}>
-              <Text style={{ color: '#0284c7', fontSize: 11, fontWeight: '700' }}>Created by Ronak Agrawal</Text>
-            </View>
-          </View>
+          {/* System status spacer */}
+          <View style={{ height: 24 }} />
         </ScrollView>
 
         {renderServerConfigModal()}
@@ -2324,14 +2438,14 @@ export default function App() {
             <Text style={styles.facultyDept} numberOfLines={1}>{teacher?.department || 'Academic Department'}</Text>
           </View>
           <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-            <TouchableOpacity 
-              style={[styles.profilePill, { backgroundColor: '#F1F5F9', borderColor: '#CBD5E1', paddingHorizontal: 10 }]} 
+            <TouchableOpacity
+              style={[styles.profilePill, { backgroundColor: '#F1F5F9', borderColor: '#CBD5E1', paddingHorizontal: 10 }]}
               onPress={() => { setIsServerModalVisible(true); setPingStatus('idle'); }}
             >
               <Text style={styles.profilePillText}>📡 Server</Text>
             </TouchableOpacity>
-            <TouchableOpacity 
-              style={[styles.profilePill, { paddingHorizontal: 10 }]} 
+            <TouchableOpacity
+              style={[styles.profilePill, { paddingHorizontal: 10 }]}
               onPress={() => {
                 setIsProfileModalVisible(true);
                 loadTeacherProfile();
@@ -2339,8 +2453,8 @@ export default function App() {
             >
               <Text style={styles.profilePillText}>⚙️</Text>
             </TouchableOpacity>
-            <TouchableOpacity 
-              style={[styles.logoutPill, { backgroundColor: '#FEF2F2', borderColor: '#FECACA' }]} 
+            <TouchableOpacity
+              style={[styles.logoutPill, { backgroundColor: '#FEF2F2', borderColor: '#FECACA' }]}
               onPress={handleTeacherLogout}
             >
               <Text style={[styles.logoutText, { color: '#DC2626', fontWeight: '700' }]}>Log Out</Text>
@@ -2380,8 +2494,8 @@ export default function App() {
             lectures.map((lec) => {
               const isLive = lec.status === 'Live Now';
               return (
-                <TouchableOpacity 
-                  key={lec.id} 
+                <TouchableOpacity
+                  key={lec.id}
                   style={[styles.lectureCard, isLive && styles.lectureCardLive]}
                   onPress={() => launchSession(lec)}
                   activeOpacity={0.8}
@@ -2398,7 +2512,7 @@ export default function App() {
                   </View>
 
                   <Text style={styles.lectureName}>{lec.name}</Text>
-                  
+
                   <View style={styles.lectureMetaGrid}>
                     <Text style={styles.metaItem}>🏛️ {lec.room}</Text>
                     <Text style={styles.metaItem}>👥 {lec.semester} • {lec.section}</Text>
@@ -2416,12 +2530,8 @@ export default function App() {
             })
           )}
 
-          {/* Creator Credit Footer */}
-          <View style={{ alignItems: 'center', paddingVertical: 20, marginTop: 8 }}>
-            <View style={{ backgroundColor: 'rgba(2, 132, 199, 0.08)', borderColor: 'rgba(2, 132, 199, 0.25)', borderWidth: 1, paddingHorizontal: 14, paddingVertical: 6, borderRadius: 16 }}>
-              <Text style={{ color: '#0284c7', fontSize: 11, fontWeight: '700' }}>Created by Ronak Agrawal</Text>
-            </View>
-          </View>
+          {/* Spacer */}
+          <View style={{ height: 20 }} />
         </ScrollView>
 
         {/* Teacher Profile & Preferences Modal */}
@@ -2553,7 +2663,7 @@ export default function App() {
 
                   <View style={[styles.inputGroup, { marginTop: 10 }]}>
                     <Text style={styles.inputLabel}>Contact Phone Number</Text>
-                    <TextInput 
+                    <TextInput
                       style={styles.textInput}
                       value={profilePhone}
                       onChangeText={setProfilePhone}
@@ -2564,9 +2674,9 @@ export default function App() {
                   </View>
 
                   <Text style={[styles.inputLabel, { marginTop: 8 }]}>Change Account Password (Optional)</Text>
-                  
+
                   <View style={[styles.inputGroup, { marginTop: 4 }]}>
-                    <TextInput 
+                    <TextInput
                       style={styles.textInput}
                       value={profCurrentPass}
                       onChangeText={setProfCurrentPass}
@@ -2577,7 +2687,7 @@ export default function App() {
                   </View>
 
                   <View style={[styles.inputGroup, { marginTop: 4 }]}>
-                    <TextInput 
+                    <TextInput
                       style={styles.textInput}
                       value={profNewPass}
                       onChangeText={setProfNewPass}
@@ -2588,7 +2698,7 @@ export default function App() {
                   </View>
 
                   <View style={[styles.inputGroup, { marginTop: 4 }]}>
-                    <TextInput 
+                    <TextInput
                       style={styles.textInput}
                       value={profConfirmPass}
                       onChangeText={setProfConfirmPass}
@@ -2622,7 +2732,7 @@ export default function App() {
                   </View>
 
                   <Text style={{ fontSize: 11, color: '#78716C', marginBottom: 12, lineHeight: 16 }}>
-                    {kioskExitPin 
+                    {kioskExitPin
                       ? "Kiosk scanner is locked. To change your PIN, enter your current (purani) PIN first."
                       : "Default is set to No PIN (open exit). Set a custom 4-digit PIN below so students cannot exit or cancel the walk-up attendance scanner."}
                   </Text>
@@ -2643,7 +2753,7 @@ export default function App() {
                     <View>
                       <View style={[styles.inputGroup, { marginTop: 4 }]}>
                         <Text style={styles.inputLabel}>Current PIN (Purani PIN)</Text>
-                        <TextInput 
+                        <TextInput
                           style={styles.textInput}
                           value={currentKioskPinInput}
                           onChangeText={setCurrentKioskPinInput}
@@ -2657,7 +2767,7 @@ export default function App() {
 
                       <View style={[styles.inputGroup, { marginTop: 6 }]}>
                         <Text style={styles.inputLabel}>New Kiosk Exit PIN (4 digits)</Text>
-                        <TextInput 
+                        <TextInput
                           style={styles.textInput}
                           value={newKioskPinInput}
                           onChangeText={setNewKioskPinInput}
@@ -2671,7 +2781,7 @@ export default function App() {
 
                       <View style={[styles.inputGroup, { marginTop: 6 }]}>
                         <Text style={styles.inputLabel}>Confirm New PIN</Text>
-                        <TextInput 
+                        <TextInput
                           style={styles.textInput}
                           value={confirmKioskPinInput}
                           onChangeText={setConfirmKioskPinInput}
@@ -2684,14 +2794,14 @@ export default function App() {
                       </View>
 
                       <View style={{ flexDirection: 'row', gap: 8, marginTop: 12 }}>
-                        <TouchableOpacity 
+                        <TouchableOpacity
                           style={[styles.primaryButton, { flex: 1, marginTop: 0, backgroundColor: '#0284c7' }]}
                           onPress={handleSaveKioskPin}
                         >
                           <Text style={styles.primaryButtonText}>Update Kiosk PIN</Text>
                         </TouchableOpacity>
 
-                        <TouchableOpacity 
+                        <TouchableOpacity
                           style={{
                             backgroundColor: 'rgba(239, 68, 68, 0.12)',
                             borderColor: 'rgba(239, 68, 68, 0.35)',
@@ -2712,7 +2822,7 @@ export default function App() {
                     <View>
                       <View style={[styles.inputGroup, { marginTop: 4 }]}>
                         <Text style={styles.inputLabel}>Set New Kiosk Exit PIN (4 digits)</Text>
-                        <TextInput 
+                        <TextInput
                           style={styles.textInput}
                           value={newKioskPinInput}
                           onChangeText={setNewKioskPinInput}
@@ -2726,7 +2836,7 @@ export default function App() {
 
                       <View style={[styles.inputGroup, { marginTop: 6 }]}>
                         <Text style={styles.inputLabel}>Confirm New PIN</Text>
-                        <TextInput 
+                        <TextInput
                           style={styles.textInput}
                           value={confirmKioskPinInput}
                           onChangeText={setConfirmKioskPinInput}
@@ -2738,7 +2848,7 @@ export default function App() {
                         />
                       </View>
 
-                      <TouchableOpacity 
+                      <TouchableOpacity
                         style={[styles.primaryButton, { marginTop: 12, backgroundColor: '#0284c7' }]}
                         onPress={handleSaveKioskPin}
                       >
@@ -2749,8 +2859,8 @@ export default function App() {
                 </View>
 
                 {/* Save Button */}
-                <TouchableOpacity 
-                  style={[styles.primaryButton, { marginTop: 10, marginBottom: 10 }]} 
+                <TouchableOpacity
+                  style={[styles.primaryButton, { marginTop: 10, marginBottom: 10 }]}
                   onPress={handleSaveTeacherProfile}
                   disabled={profileSaving}
                 >
@@ -2775,11 +2885,11 @@ export default function App() {
     return (
       <View style={styles.scannerRoot}>
         <StatusBar hidden />
-        
+
         {/* Floating Top Controls */}
         <View style={styles.scannerTopBar}>
-          <TouchableOpacity 
-            style={styles.iconButton} 
+          <TouchableOpacity
+            style={styles.iconButton}
             onPress={handleRequestKioskExit}
           >
             <Text style={styles.iconButtonText}>{kioskExitPin ? '🔒 Exit' : '✕ Exit'}</Text>
@@ -2791,15 +2901,15 @@ export default function App() {
           </View>
 
           <View style={{ flexDirection: 'row', gap: 8 }}>
-            <TouchableOpacity 
-              style={styles.iconButton} 
+            <TouchableOpacity
+              style={styles.iconButton}
               onPress={() => setTorch(!torch)}
             >
               <Text style={styles.iconButtonText}>{torch ? '🔦 On' : '🔦 Off'}</Text>
             </TouchableOpacity>
 
-            <TouchableOpacity 
-              style={styles.iconButton} 
+            <TouchableOpacity
+              style={styles.iconButton}
               onPress={() => setFacing(current => (current === 'back' ? 'front' : 'back'))}
             >
               <Text style={styles.iconButtonText}>🔄</Text>
@@ -2809,7 +2919,7 @@ export default function App() {
 
         {/* Dynamic Liveness Feedback Bar */}
         <View style={[
-          styles.livenessAlertBar, 
+          styles.livenessAlertBar,
           livenessStatus.type === 'success' && styles.livenessSuccess,
           livenessStatus.type === 'error' && styles.livenessError,
           livenessStatus.type === 'processing' && styles.livenessProcessing,
@@ -2819,13 +2929,13 @@ export default function App() {
 
         {/* Real-time Hardware Camera Feed */}
         <View style={styles.cameraFrame}>
-          <CameraView 
-            style={StyleSheet.absoluteFillObject} 
-            facing={facing} 
+          <CameraView
+            style={StyleSheet.absoluteFillObject}
+            facing={facing}
             enableTorch={torch}
             ref={cameraRef}
           />
-          
+
           {/* Oval Alignment Guide with Sci-Fi Reticle Corners */}
           <View style={styles.reticleContainer} pointerEvents="none">
             <View style={styles.faceOvalTarget}>
@@ -2839,8 +2949,8 @@ export default function App() {
 
           {/* Shutter Capture Button */}
           <View style={styles.shutterRow}>
-            <TouchableOpacity 
-              style={[styles.captureShutter, isCapturing && styles.captureShutterActive]} 
+            <TouchableOpacity
+              style={[styles.captureShutter, isCapturing && styles.captureShutterActive]}
               onPress={handleCaptureAndVerify}
               disabled={isCapturing}
             >
@@ -2865,7 +2975,7 @@ export default function App() {
                 </Text>
               </View>
             </View>
-            <TouchableOpacity 
+            <TouchableOpacity
               style={styles.undoRecentBtn}
               onPress={() => handleRemoveAttendance(scannedStudents[scannedStudents.length - 1])}
             >
@@ -2888,15 +2998,15 @@ export default function App() {
           </View>
 
           <View style={{ flexDirection: 'row', gap: 8, flex: 1, justifyContent: 'flex-end' }}>
-            <TouchableOpacity 
-              style={styles.manualEntryBtn} 
+            <TouchableOpacity
+              style={styles.manualEntryBtn}
               onPress={() => setIsManualModalVisible(true)}
             >
               <Text style={styles.manualEntryBtnText}>👤 + Manual</Text>
             </TouchableOpacity>
 
-            <TouchableOpacity 
-              style={styles.reviewButton} 
+            <TouchableOpacity
+              style={styles.reviewButton}
               onPress={() => setCurrentView('review')}
             >
               <Text style={styles.reviewButtonText}>
@@ -2929,7 +3039,7 @@ export default function App() {
 
               {/* Quick Search */}
               <View style={[styles.searchBarContainer, { marginHorizontal: 0, marginBottom: 12 }]}>
-                <TextInput 
+                <TextInput
                   style={styles.searchInput}
                   value={manualSearchQuery}
                   onChangeText={setManualSearchQuery}
@@ -2941,8 +3051,8 @@ export default function App() {
               {/* Students List in Modal */}
               <ScrollView style={{ maxHeight: 380 }}>
                 {sortStudentsByRoll([...scannedStudents, ...pendingStudents])
-                  .filter(s => 
-                    (s.name || '').toLowerCase().includes((manualSearchQuery || '').toLowerCase()) || 
+                  .filter(s =>
+                    (s.name || '').toLowerCase().includes((manualSearchQuery || '').toLowerCase()) ||
                     (s.roll || '').toLowerCase().includes((manualSearchQuery || '').toLowerCase())
                   )
                   .map(student => {
@@ -2954,14 +3064,14 @@ export default function App() {
                           <Text style={styles.manualStudentRoll}>{student.roll}</Text>
                         </View>
                         {isPresent ? (
-                          <TouchableOpacity 
+                          <TouchableOpacity
                             style={styles.manualRemoveBtn}
                             onPress={() => handleRemoveAttendance(student)}
                           >
                             <Text style={styles.manualRemoveBtnText}>✕ Remove</Text>
                           </TouchableOpacity>
                         ) : (
-                          <TouchableOpacity 
+                          <TouchableOpacity
                             style={styles.manualAddBtn}
                             onPress={() => handleManualAddStudent(student)}
                           >
@@ -2973,8 +3083,8 @@ export default function App() {
                   })}
               </ScrollView>
 
-              <TouchableOpacity 
-                style={[styles.primaryButton, { marginTop: 14 }]} 
+              <TouchableOpacity
+                style={[styles.primaryButton, { marginTop: 14 }]}
                 onPress={() => setIsManualModalVisible(false)}
               >
                 <Text style={styles.primaryButtonText}>Done ({scannedStudents.length} Marked Present)</Text>
@@ -3020,7 +3130,7 @@ export default function App() {
 
               <View style={styles.inputGroup}>
                 <Text style={styles.inputLabel}>Teacher Security PIN</Text>
-                <TextInput 
+                <TextInput
                   style={[styles.textInput, { textAlign: 'center', fontSize: 22, letterSpacing: 8, fontWeight: '700' }]}
                   value={enteredExitPin}
                   onChangeText={(val) => {
@@ -3037,14 +3147,14 @@ export default function App() {
               </View>
 
               <View style={{ flexDirection: 'row', gap: 10, marginTop: 16 }}>
-                <TouchableOpacity 
+                <TouchableOpacity
                   style={[styles.primaryButton, { flex: 1, marginTop: 0, backgroundColor: '#0284c7' }]}
                   onPress={handleVerifyExitPin}
                 >
                   <Text style={styles.primaryButtonText}>Verify & Exit</Text>
                 </TouchableOpacity>
 
-                <TouchableOpacity 
+                <TouchableOpacity
                   style={{
                     backgroundColor: '#FFFFFF',
                     borderColor: '#E8E3DA',
@@ -3073,11 +3183,11 @@ export default function App() {
   // --------------------------------------------------------------------------
   // SCREEN 4: PRE-SUBMISSION REVIEW & MANUAL OVERRIDE ROSTER
   // --------------------------------------------------------------------------
-  const allList = sortStudentsByRoll(sortStudentsByRoll([...scannedStudents, ...pendingStudents]));
+  const allList = sortStudentsByRoll([...scannedStudents, ...pendingStudents]);
   const filteredList = allList.filter(s => {
     const q = (searchQuery || '').toLowerCase();
-    const matchesSearch = (s.name || '').toLowerCase().includes(q) || 
-                          (s.roll || '').toLowerCase().includes(q);
+    const matchesSearch = (s.name || '').toLowerCase().includes(q) ||
+      (s.roll || '').toLowerCase().includes(q);
     const isPresent = scannedStudents.some(p => p.roll === s.roll);
     if (!matchesSearch) return false;
     if (activeFilterTab === 'present') return isPresent;
@@ -3085,15 +3195,15 @@ export default function App() {
     return true;
   });
 
-  const turnoutPercentage = allList.length > 0 
-    ? ((scannedStudents.length / allList.length) * 100).toFixed(1) 
+  const turnoutPercentage = allList.length > 0
+    ? ((scannedStudents.length / allList.length) * 100).toFixed(1)
     : '0.0';
 
   return (
     <SafeAreaView style={styles.container}>
       <StatusBar barStyle="dark-content" />
       {renderDynamicIsland()}
-      
+
       {/* Review Header with Complete Turnout HUD */}
       <View style={styles.reviewHeader}>
         <View style={{ flex: 1 }}>
@@ -3112,7 +3222,7 @@ export default function App() {
       {/* Roster Search Bar & Quick Manual Add Action */}
       <View style={{ flexDirection: 'row', alignItems: 'center', marginHorizontal: 16, marginTop: 12, gap: 8 }}>
         <View style={[styles.searchBarContainer, { flex: 1, marginHorizontal: 0, marginTop: 0 }]}>
-          <TextInput 
+          <TextInput
             style={styles.searchInput}
             value={searchQuery}
             onChangeText={setSearchQuery}
@@ -3120,8 +3230,8 @@ export default function App() {
             placeholderTextColor="#64748b"
           />
         </View>
-        <TouchableOpacity 
-          style={styles.reviewManualBtn} 
+        <TouchableOpacity
+          style={styles.reviewManualBtn}
           onPress={() => setIsManualModalVisible(true)}
         >
           <Text style={styles.reviewManualBtnText}>👤 + Add</Text>
@@ -3130,7 +3240,7 @@ export default function App() {
 
       {/* Filter Tabs */}
       <View style={styles.filterTabRow}>
-        <TouchableOpacity 
+        <TouchableOpacity
           style={[styles.filterTab, activeFilterTab === 'all' && styles.filterTabActive]}
           onPress={() => setActiveFilterTab('all')}
         >
@@ -3139,7 +3249,7 @@ export default function App() {
           </Text>
         </TouchableOpacity>
 
-        <TouchableOpacity 
+        <TouchableOpacity
           style={[styles.filterTab, activeFilterTab === 'present' && styles.filterTabActive]}
           onPress={() => setActiveFilterTab('present')}
         >
@@ -3148,7 +3258,7 @@ export default function App() {
           </Text>
         </TouchableOpacity>
 
-        <TouchableOpacity 
+        <TouchableOpacity
           style={[styles.filterTab, activeFilterTab === 'absent' && styles.filterTabActive]}
           onPress={() => setActiveFilterTab('absent')}
         >
@@ -3187,14 +3297,14 @@ export default function App() {
               {/* Instant Add or Remove Actions */}
               <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
                 {isPresent ? (
-                  <TouchableOpacity 
+                  <TouchableOpacity
                     style={styles.rosterRemoveBtn}
                     onPress={() => handleRemoveAttendance(student)}
                   >
                     <Text style={styles.rosterRemoveBtnText}>✕ Remove</Text>
                   </TouchableOpacity>
                 ) : (
-                  <TouchableOpacity 
+                  <TouchableOpacity
                     style={styles.rosterAddBtn}
                     onPress={() => handleManualAddStudent(student)}
                   >
@@ -3266,14 +3376,14 @@ export default function App() {
 
             {/* Action Buttons */}
             <View style={styles.summaryActionRow}>
-              <TouchableOpacity 
+              <TouchableOpacity
                 style={styles.summaryCancelBtn}
                 onPress={() => setIsSummaryModalVisible(false)}
               >
                 <Text style={styles.summaryCancelBtnText}>← Edit Roster</Text>
               </TouchableOpacity>
 
-              <TouchableOpacity 
+              <TouchableOpacity
                 style={styles.summaryConfirmBtn}
                 onPress={confirmAndSubmitFinalAttendance}
               >
@@ -3286,15 +3396,15 @@ export default function App() {
 
       {/* Bottom Actions */}
       <View style={styles.reviewFooter}>
-        <TouchableOpacity 
-          style={styles.secondaryButton} 
+        <TouchableOpacity
+          style={styles.secondaryButton}
           onPress={() => setCurrentView('scanner')}
         >
           <Text style={styles.secondaryButtonText}>← Back to Scanner</Text>
         </TouchableOpacity>
 
-        <TouchableOpacity 
-          style={styles.commitButton} 
+        <TouchableOpacity
+          style={styles.commitButton}
           onPress={handleRequestSubmit}
         >
           <Text style={styles.commitButtonText}>

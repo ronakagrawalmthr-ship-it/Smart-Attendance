@@ -3,6 +3,7 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { createPortal } from 'react-dom';
 import Link from 'next/link';
+import { useRouter } from 'next/navigation';
 import AppleSelect from '@/components/AppleSelect';
 import {
   SlidersHorizontal,
@@ -36,12 +37,14 @@ import {
   Settings,
   QrCode,
   Edit3,
-  Bot
+  Bot,
+  LogOut
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { QRCodeSVG } from 'qrcode.react';
 import AppleDeluxeShell from '@/components/AppleDeluxeShell';
 import { getApiBaseUrl, getHodPortalUrl, getPortalUrl, authFetchWithRetry, authFetch, isNetworkError } from '@/lib/api';
+import { useLiveSyncRefresh } from '@/lib/liveSync';
 
 interface Student {
   id: number;
@@ -82,6 +85,50 @@ export default function TeacherAttendancePage() {
   const [challengePinInput, setChallengePinInput] = useState('');
   const [kioskPinError, setKioskPinError] = useState<string | null>(null);
   const [kioskPinSuccess, setKioskPinSuccess] = useState<string | null>(null);
+
+  const router = useRouter();
+  const [isAuthenticated, setIsAuthenticated] = useState<boolean | null>(null);
+
+  const [currentIstDate, setCurrentIstDate] = useState<string>(() => {
+    try {
+      return new Intl.DateTimeFormat('en-IN', {
+        timeZone: 'Asia/Kolkata',
+        weekday: 'short',
+        day: 'numeric',
+        month: 'short',
+        year: 'numeric'
+      }).format(new Date());
+    } catch {
+      return '';
+    }
+  });
+  const [currentIstTime, setCurrentIstTime] = useState<string>(() => {
+    try {
+      return new Intl.DateTimeFormat('en-IN', {
+        timeZone: 'Asia/Kolkata',
+        hour: 'numeric',
+        minute: '2-digit',
+        hour12: true
+      }).format(new Date());
+    } catch {
+      return '';
+    }
+  });
+
+  useEffect(() => {
+    const timer = setInterval(() => {
+      try {
+        const now = new Date();
+        setCurrentIstTime(new Intl.DateTimeFormat('en-IN', {
+          timeZone: 'Asia/Kolkata',
+          hour: 'numeric',
+          minute: '2-digit',
+          hour12: true
+        }).format(now));
+      } catch {}
+    }, 10000);
+    return () => clearInterval(timer);
+  }, []);
 
   useEffect(() => {
     const savedPin = localStorage.getItem('teacher_kiosk_exit_pin');
@@ -168,9 +215,9 @@ export default function TeacherAttendancePage() {
   };
 
   // Form selections
-  const [selectedBranch, setSelectedBranch] = useState<string>(() => (typeof window !== 'undefined' && localStorage.getItem('teacher_department')) || 'Computer Science');
-  const [selectedSemester, setSelectedSemester] = useState<number>(3);
-  const [selectedSection, setSelectedSection] = useState<string>('C');
+  const [selectedBranch, setSelectedBranch] = useState<string>(() => (typeof window !== 'undefined' && localStorage.getItem('teacher_department')) || '');
+  const [selectedSemester, setSelectedSemester] = useState<number>(1);
+  const [selectedSection, setSelectedSection] = useState<string>('A');
   type AcademicSessionType = 'regular' | 'practical' | 'test' | 'guest' | 'proxy';
   const [sessionCategory, setSessionCategory] = useState<AcademicSessionType>('regular');
   const [defaultLectureMinutes, setDefaultLectureMinutes] = useState<number>(60);
@@ -184,6 +231,26 @@ export default function TeacherAttendancePage() {
   const [conductedByName, setConductedByName] = useState<string>('');
   const [isSecondLecture, setIsSecondLecture] = useState<boolean>(false);
   const [sessionNotes, setSessionNotes] = useState<string>('');
+
+  useEffect(() => {
+    if (typeof window !== 'undefined') {
+      const token = localStorage.getItem('teacher_token') || localStorage.getItem('token');
+      if (!token) {
+        setIsAuthenticated(false);
+        router.replace('/login');
+        return;
+      }
+      setIsAuthenticated(true);
+      const savedName = localStorage.getItem('teacher_name');
+      if (savedName) {
+        setConductedByName(savedName);
+      }
+      const savedDept = localStorage.getItem('teacher_department');
+      if (savedDept) {
+        setSelectedBranch(savedDept);
+      }
+    }
+  }, [router]);
 
   const applyDurationMinutes = (mins: number, category: AcademicSessionType = sessionCategory, isManual = true) => {
     const valid = Number.isFinite(mins) ? Math.max(10, Math.min(360, Math.round(mins))) : defaultLectureMinutes;
@@ -260,7 +327,7 @@ export default function TeacherAttendancePage() {
   const [copilotMessages, setCopilotMessages] = useState<Array<{ sender: 'user' | 'assistant'; text: string; time: string }>>([
     {
       sender: 'assistant',
-      text: "Hello Professor! I am your AI Attendance Copilot. Ask me anything like:\n• 'Aaj kitne bache absent hain unke naam kya hain?'\n• 'List low attendance defaulters below 75%'\n• 'Summary of today's conducted lectures'\n• 'Show pending grievances'",
+      text: "Hello Professor! I am your Faculty AI Copilot. Ask me queries like:\n• 'List all absent students today'\n• 'Show defaulter students below 75%'\n• 'Summary of today's conducted lectures'\n• 'Show pending grievances'",
       time: 'Just now'
     }
   ]);
@@ -279,7 +346,7 @@ export default function TeacherAttendancePage() {
     const userMsg = {
       sender: 'user' as const,
       text: query,
-      time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+      time: new Date().toLocaleTimeString('en-IN', { timeZone: 'Asia/Kolkata', hour: '2-digit', minute: '2-digit' })
     };
     setCopilotMessages(prev => [...prev, userMsg]);
     if (!customPrompt) setCopilotInput('');
@@ -307,7 +374,7 @@ export default function TeacherAttendancePage() {
           {
             sender: 'assistant',
             text: data.reply || 'No response generated.',
-            time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+            time: new Date().toLocaleTimeString('en-IN', { timeZone: 'Asia/Kolkata', hour: '2-digit', minute: '2-digit' })
           }
         ]);
       } else {
@@ -317,7 +384,7 @@ export default function TeacherAttendancePage() {
           {
             sender: 'assistant',
             text: `⚠️ Query error: ${err.detail || 'Could not process query. Please retry.'}`,
-            time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+            time: new Date().toLocaleTimeString('en-IN', { timeZone: 'Asia/Kolkata', hour: '2-digit', minute: '2-digit' })
           }
         ]);
       }
@@ -327,7 +394,7 @@ export default function TeacherAttendancePage() {
         {
           sender: 'assistant',
           text: '⚠️ Unable to connect to Copilot service. Please verify server connection.',
-          time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+          time: new Date().toLocaleTimeString('en-IN', { timeZone: 'Asia/Kolkata', hour: '2-digit', minute: '2-digit' })
         }
       ]);
     } finally {
@@ -481,6 +548,11 @@ export default function TeacherAttendancePage() {
       if (stored) setConductedByName(stored);
       const storedDept = localStorage.getItem('teacher_department');
       if (storedDept) setSelectedBranch(storedDept);
+      const storedDur = Number(localStorage.getItem('teacher_default_duration'));
+      if (Number.isFinite(storedDur) && storedDur >= 10 && storedDur <= 360) {
+        setHasCustomDurationOverride(true);
+        setSessionDurationMinutes(storedDur);
+      }
     }
     fetchMeta();
     fetchTodaySessions();
@@ -529,6 +601,10 @@ export default function TeacherAttendancePage() {
 
   // 2. Fetch Roster when Branch, Semester, or Section changes
   const fetchStudents = async () => {
+    if (typeof window !== 'undefined') {
+      const token = localStorage.getItem('teacher_token') || localStorage.getItem('token');
+      if (!token) return;
+    }
     try {
       setLoadingStudents(true);
       setRosterError(null);
@@ -559,6 +635,11 @@ export default function TeacherAttendancePage() {
         });
         setAttendanceState(initialAttendance);
       } else {
+        if (res.status === 401) {
+          setIsAuthenticated(false);
+          router.replace('/login');
+          return;
+        }
         setRosterError(`Server returned status ${res.status}. Could not fetch student roster.`);
       }
     } catch (e: any) {
@@ -572,6 +653,12 @@ export default function TeacherAttendancePage() {
   useEffect(() => {
     fetchStudents();
   }, [selectedBranch, selectedSemester, selectedSection, sessionCategory, selectedSubBatch]);
+
+  useLiveSyncRefresh(() => {
+    fetchTodaySessions();
+    fetchStudents();
+    fetchMeta();
+  }, ['attendance', 'sessions', 'timetable', 'students', 'directory', 'calendar', 'operations']);
 
   // Attendance Toggles
   const toggleAttendance = (studentId: number) => {
@@ -872,7 +959,9 @@ export default function TeacherAttendancePage() {
         credit_weight: sessionCreditWeight,
         sub_batch: sessionCategory === 'practical' ? selectedSubBatch : 'All',
         subject_id: sessionCategory === 'guest' ? null : selectedSubjectId,
-        custom_subject_name: sessionCategory === 'guest' ? (customSubjectName.trim() || 'Special Industry Guest Lecture') : (currentSubjectObj?.name || null),
+        custom_subject_name: (customSubjectName && customSubjectName.trim())
+          ? customSubjectName.trim()
+          : (sessionCategory === 'guest' ? 'Special Industry Guest Lecture' : (currentSubjectObj?.name || null)),
         conducted_by_name: conductedByName.trim() || 'Faculty Coordinator',
         notes: notesCombined || null,
         attendance: attendanceList
@@ -896,7 +985,7 @@ export default function TeacherAttendancePage() {
           window.dispatchEvent(new CustomEvent('campus-notification', {
             detail: {
               type: 'attendance_submission',
-              title: 'Attendance Finalized',
+              title: 'Attendance Submitted',
               detail: `${conductedByName.trim() || 'Faculty'} submitted attendance for ${currentSubjectObj?.name || 'Lecture'} • ${presentCount} Present`,
               time: 'Just now',
               badge: `${presentCount} Present`
@@ -914,9 +1003,20 @@ export default function TeacherAttendancePage() {
     }
   };
 
+  if (isAuthenticated === false || isAuthenticated === null) {
+    return (
+      <AppleDeluxeShell facultyName={conductedByName || 'Faculty Member'}>
+        <div className="min-h-[50vh] flex flex-col items-center justify-center p-8 space-y-3">
+          <div className="h-9 w-9 rounded-full border-2 border-stone-300 border-t-stone-800 animate-spin" />
+          <p className="text-xs font-semibold text-stone-500">Checking faculty authorization & redirecting...</p>
+        </div>
+      </AppleDeluxeShell>
+    );
+  }
+
   return (
-    <AppleDeluxeShell facultyName={conductedByName || 'Faculty Conductor'}>
-      <div className="w-full space-y-6">
+    <AppleDeluxeShell facultyName={conductedByName || 'Faculty Member'}>
+      <div className="w-full space-y-6 pt-4 sm:pt-6">
 
         {/* Floating Toast Notification */}
         <AnimatePresence>
@@ -942,11 +1042,22 @@ export default function TeacherAttendancePage() {
           )}
         </AnimatePresence>
 
-        {/* Top Operational Bar: Exit Console & Today's Sessions */}
+        {/* Top Operational Bar: Faculty Info, Live Date & Time, Today's Sessions, AI Copilot, Sign Out */}
         <div className="flex flex-wrap items-center justify-between gap-3 bg-stone-100/70 p-2.5 px-4 rounded-2xl border border-stone-200/70">
-          <div className="flex items-center space-x-2 text-xs text-stone-600 font-semibold">
+          <div className="flex flex-wrap items-center gap-2 text-xs text-stone-600 font-semibold">
             <span className="h-2 w-2 rounded-full bg-emerald-500 animate-pulse"></span>
-            <span>Faculty Attendance Console Active</span>
+            <span>Faculty Attendance Console</span>
+            <span className="text-stone-300">•</span>
+            <span className="text-stone-800 font-bold">{conductedByName || 'Faculty Member'}</span>
+            <span className="text-stone-400 font-normal">({selectedBranch})</span>
+            {currentIstDate && (
+              <>
+                <span className="text-stone-300">•</span>
+                <span className="px-2 py-0.5 rounded-full bg-white border border-stone-200/90 text-stone-700 font-mono text-[11px] font-bold shadow-2xs">
+                  {currentIstDate}{currentIstTime ? ` • ${currentIstTime}` : ''}
+                </span>
+              </>
+            )}
           </div>
           <div className="flex items-center space-x-2">
             <button
@@ -966,7 +1077,35 @@ export default function TeacherAttendancePage() {
               className="px-3 py-1.5 rounded-xl bg-white hover:bg-stone-50 border border-stone-200 text-stone-700 text-xs font-bold transition flex items-center space-x-1.5 shadow-xs cursor-pointer"
             >
               <Clock className="h-3.5 w-3.5 text-stone-500" />
-              <span>Today's Sessions ({todaySessions.length})</span>
+              <span>Today&apos;s Sessions ({todaySessions.length})</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setKioskPinError(null);
+                setKioskPinSuccess(null);
+                setIsKioskModalOpen(true);
+              }}
+              className="px-3 py-1.5 rounded-xl bg-white hover:bg-stone-50 border border-stone-200 text-stone-700 text-xs font-bold transition flex items-center space-x-1.5 shadow-xs cursor-pointer"
+              title="Set or update Kiosk Exit PIN"
+            >
+              <KeyRound className="h-3.5 w-3.5 text-stone-500" />
+              <span>{kioskExitPin ? 'PIN 🔒' : 'Kiosk PIN'}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                localStorage.removeItem('teacher_token');
+                localStorage.removeItem('token');
+                localStorage.removeItem('teacher_name');
+                localStorage.removeItem('teacher_department');
+                window.location.href = '/login';
+              }}
+              className="px-3 py-1.5 rounded-xl bg-white hover:bg-rose-50 hover:text-rose-700 border border-stone-200 text-stone-700 text-xs font-bold transition flex items-center space-x-1.5 shadow-xs cursor-pointer"
+              title="Sign Out of Faculty Console"
+            >
+              <LogOut className="h-3.5 w-3.5" />
+              <span>Sign Out</span>
             </button>
             <button
               type="button"
@@ -975,213 +1114,11 @@ export default function TeacherAttendancePage() {
               title={kioskExitPin ? "Kiosk Locked • Enter PIN to Exit" : "Return to Home"}
             >
               <Lock className={`h-3.5 w-3.5 ${kioskExitPin ? 'text-amber-400' : 'text-stone-300'}`} />
-              <span>Exit Console</span>
+              <span>Exit</span>
             </button>
           </div>
         </div>
 
-        {/* Quick QR Attendance Launch Bar (Direct Mobile Access) */}
-        <div className="rounded-3xl bg-gradient-to-r from-amber-500 via-amber-600 to-amber-700 p-4 sm:p-5 text-stone-950 shadow-md flex flex-col sm:flex-row items-center justify-between gap-3">
-          <div className="flex items-center space-x-3.5 text-center sm:text-left">
-            <div className="h-11 w-11 rounded-2xl bg-stone-950 text-amber-400 flex items-center justify-center shrink-0 shadow">
-              <QrCode className="h-6 w-6" />
-            </div>
-            <div>
-              <div className="text-sm sm:text-base font-black text-stone-950 tracking-tight flex items-center justify-center sm:justify-start space-x-2">
-                <span>Instant QR Attendance Mode</span>
-                <span className="px-2 py-0.5 rounded-full bg-stone-950/20 text-stone-950 text-[10px] font-extrabold uppercase">
-                  Direct Launch
-                </span>
-              </div>
-              <p className="text-xs text-stone-900 font-medium mt-0.5">
-                {selectedBranch} • Sem {selectedSemester} • Sec {selectedSection} • Present: {presentCount} / {totalStudentsCount}
-              </p>
-            </div>
-          </div>
-          <button
-            type="button"
-            onClick={handleStartQrBroadcast}
-            disabled={isQrStarting}
-            className="w-full sm:w-auto px-5 py-2.5 rounded-2xl bg-stone-950 hover:bg-stone-900 text-amber-400 font-black text-xs transition flex items-center justify-center space-x-2 shadow active:scale-95 cursor-pointer shrink-0"
-          >
-            <QrCode className="h-4 w-4" />
-            <span>{isQrStarting ? 'Initiating...' : '⚡ Open Live QR Code Now'}</span>
-          </button>
-        </div>
-
-        {/* 🏆 Top Section: Apple Fitness-Ring Card + 4 Colourful Pastel Squircles (Exact Reference Match) */}
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
-          {/* Left Column: Overall Attendance Card (lg:col-span-5) */}
-          <div className="lg:col-span-5 rounded-[28px] bg-white p-6 border border-stone-200/80 shadow-[0_4px_20px_rgba(0,0,0,0.03)] flex flex-col justify-between">
-            <div>
-              <div className="flex items-center justify-between">
-                <span className="text-[11px] font-bold uppercase tracking-wider text-stone-400">
-                  Classroom Attendance Overview
-                </span>
-                <span className={`text-[11px] font-bold px-2.5 py-0.5 rounded-full border ${Number(turnoutPct) >= 75 ? 'bg-emerald-50 text-emerald-700 border-emerald-200' : 'bg-rose-50 text-rose-700 border-rose-200'
-                  }`}>
-                  {Number(turnoutPct) >= 75 ? 'High Turnout' : 'Below Threshold'}
-                </span>
-              </div>
-
-              {/* Fitness Ring Gauge & Percentage Display */}
-              <div className="flex items-center space-x-6 my-5">
-                <div className="relative w-28 h-28 flex items-center justify-center shrink-0">
-                  <svg className="w-28 h-28 -rotate-90">
-                    <circle cx="56" cy="56" r="44" stroke="#F0ECE4" strokeWidth="9" fill="none" />
-                    <circle
-                      cx="56"
-                      cy="56"
-                      r="44"
-                      stroke="url(#teacherFitnessGradient)"
-                      strokeWidth="9"
-                      strokeDasharray={2 * Math.PI * 44}
-                      strokeDashoffset={2 * Math.PI * 44 * (1 - Math.min(Number(turnoutPct), 100) / 100)}
-                      strokeLinecap="round"
-                      fill="none"
-                      className="transition-all duration-1000 ease-out"
-                    />
-                    <defs>
-                      <linearGradient id="teacherFitnessGradient" x1="0%" y1="0%" x2="100%" y2="100%">
-                        <stop offset="0%" stopColor="#F59E0B" />
-                        <stop offset="100%" stopColor="#EF4444" />
-                      </linearGradient>
-                    </defs>
-                  </svg>
-                  <div className="absolute text-center">
-                    <span className="text-xl font-extrabold text-stone-900 tracking-tight block leading-none">
-                      {turnoutPct}%
-                    </span>
-                    <span className="text-[9px] font-bold text-amber-600 block mt-0.5">
-                      Turnout
-                    </span>
-                  </div>
-                </div>
-
-                <div className="space-y-1.5 min-w-0">
-                  <h3 className="text-lg font-extrabold text-stone-900 tracking-tight leading-tight">
-                    {currentSubjectObj?.name || 'Classroom Lecture Session'}
-                  </h3>
-                  <p className="text-xs text-stone-500 font-medium">
-                    Conductor: <span className="text-stone-800 font-bold">{conductedByName || 'Faculty Conductor'}</span>
-                  </p>
-                  <div className="inline-flex items-center space-x-1.5 text-[11px] font-semibold text-amber-800 bg-amber-50/80 px-2.5 py-1 rounded-xl border border-amber-200/60">
-                    <ShieldCheck className="h-3.5 w-3.5 text-amber-600 shrink-0" />
-                    <span>{presentCount} of {totalStudentsCount} Students Verified</span>
-                  </div>
-                </div>
-              </div>
-            </div>
-
-            <div className="pt-4 border-t border-stone-100 flex items-center justify-between text-xs">
-              <span className="text-stone-400 text-[11px]">Attendance System Online</span>
-              <button
-                onClick={() => {
-                  setKioskPinError(null);
-                  setKioskPinSuccess(null);
-                  setIsKioskModalOpen(true);
-                }}
-                className="inline-flex items-center space-x-1 text-amber-700 font-bold hover:text-amber-900 transition"
-              >
-                <KeyRound className="h-3 w-3" />
-                <span>{kioskExitPin ? 'Exit PIN Active 🔒' : 'Set Kiosk PIN'}</span>
-              </button>
-            </div>
-          </div>
-
-          {/* Right Column: 4 Colourful Pastel Squircle Tiles (Exact Image Match) */}
-          <div className="lg:col-span-7 grid grid-cols-2 gap-4">
-
-            {/* 🪻 Lilac Squircle: Scanned Present */}
-            <div className="rounded-[26px] bg-[#F3EFFE] border border-[#E5DCFA] p-5 flex flex-col justify-between shadow-2xs hover:shadow-xs transition duration-200">
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-bold text-[#6D42C7]">Present</span>
-                <div className="h-8 w-8 rounded-xl bg-purple-100/90 text-purple-700 flex items-center justify-center shadow-2xs">
-                  <CheckCircle2 className="h-4 w-4" />
-                </div>
-              </div>
-              <div className="my-2">
-                <span className="text-3xl font-extrabold text-stone-900 tracking-tight block">
-                  {presentCount}
-                </span>
-                <span className="text-[11px] text-stone-500 font-medium">
-                  Verified attendees
-                </span>
-              </div>
-              <div className="pt-2 border-t border-purple-200/50 flex items-center justify-between text-[11px]">
-                <span className="text-purple-700 font-semibold">Attendance Logged</span>
-                <span className="font-mono text-purple-900 font-bold">{turnoutPct}%</span>
-              </div>
-            </div>
-
-            {/* 🩵 Sky Blue Squircle: Total Class Strength */}
-            <div className="rounded-[26px] bg-[#EDF6FE] border border-[#DAECFC] p-5 flex flex-col justify-between shadow-2xs hover:shadow-xs transition duration-200">
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-bold text-[#1B66B2]">Enrolled</span>
-                <div className="h-8 w-8 rounded-xl bg-blue-100/90 text-blue-700 flex items-center justify-center shadow-2xs">
-                  <Users className="h-4 w-4" />
-                </div>
-              </div>
-              <div className="my-2">
-                <span className="text-3xl font-extrabold text-stone-900 tracking-tight block">
-                  {totalStudentsCount}
-                </span>
-                <span className="text-[11px] text-stone-500 font-medium">
-                  Total batch strength
-                </span>
-              </div>
-              <div className="pt-2 border-t border-blue-200/50 flex items-center justify-between text-[11px]">
-                <span className="text-blue-700 font-semibold">Section Roster</span>
-                <span className="font-mono text-blue-900 font-bold">Sem {selectedSemester} Sec {selectedSection}</span>
-              </div>
-            </div>
-
-            {/* 🍑 Coral Squircle: Absent Students */}
-            <div className="rounded-[26px] bg-[#FEF1F0] border border-[#FCD8D4] p-5 flex flex-col justify-between shadow-2xs hover:shadow-xs transition duration-200">
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-bold text-[#C93B2B]">Absent</span>
-                <div className="h-8 w-8 rounded-xl bg-rose-100/90 text-rose-700 flex items-center justify-center shadow-2xs">
-                  <XCircle className="h-4 w-4" />
-                </div>
-              </div>
-              <div className="my-2">
-                <span className="text-3xl font-extrabold text-stone-900 tracking-tight block">
-                  {absentCount}
-                </span>
-                <span className="text-[11px] text-stone-500 font-medium">
-                  Students missing
-                </span>
-              </div>
-              <div className="pt-2 border-t border-rose-200/50 flex items-center justify-between text-[11px]">
-                <span className="text-rose-700 font-semibold">Defaulter Risk</span>
-                <span className="font-mono text-rose-900 font-bold">{(100 - Number(turnoutPct)).toFixed(1)}%</span>
-              </div>
-            </div>
-
-            {/* Real Attendance Turnout & Roster Standing */}
-            <div className="rounded-[26px] bg-[#EFFBF5] border border-[#CEF4DE] p-5 flex flex-col justify-between shadow-2xs hover:shadow-xs transition duration-200">
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-bold text-[#1F7A4D]">Attendance Rate</span>
-                <div className="h-8 w-8 rounded-xl bg-emerald-100/90 text-emerald-700 flex items-center justify-center shadow-2xs">
-                  <Clock className="h-4 w-4" />
-                </div>
-              </div>
-              <div className="my-2">
-                <span className="text-3xl font-extrabold text-stone-900 tracking-tight block">
-                  {turnoutPct}%
-                </span>
-                <span className="text-[11px] text-stone-500 font-medium">
-                  {presentCount} of {totalStudentsCount} Enrolled Present
-                </span>
-              </div>
-              <div className="pt-2 border-t border-emerald-200/50 flex items-center justify-between text-[11px]">
-                <span className="text-emerald-700 font-semibold">Session Standing</span>
-                <span className="font-mono text-emerald-900 font-bold">{presentCount > 0 ? "Active Roster" : "Pending Records"}</span>
-              </div>
-            </div>
-
-          </div>
-        </div>
         {/* Step 1: Lecture & Class Setup Card */}
         <div className="rounded-3xl bg-white/90 border border-stone-200/80 p-6 sm:p-8 backdrop-blur-xl shadow-sm space-y-6">
           <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3 border-b border-stone-100 pb-4">
@@ -1460,6 +1397,99 @@ export default function TeacherAttendancePage() {
               </div>
             </div>
           </div>
+        </div>
+
+        {/* 🏆 Attendance Summary Stats Cards */}
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+
+          {/* 🪻 Lilac Squircle: Scanned Present */}
+          <div className="rounded-[26px] bg-[#F3EFFE] border border-[#E5DCFA] p-5 flex flex-col justify-between shadow-2xs hover:shadow-xs transition duration-200">
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-bold text-[#6D42C7]">Present</span>
+              <div className="h-8 w-8 rounded-xl bg-purple-100/90 text-purple-700 flex items-center justify-center shadow-2xs">
+                <CheckCircle2 className="h-4 w-4" />
+              </div>
+            </div>
+            <div className="my-2">
+              <span className="text-3xl font-extrabold text-stone-900 tracking-tight block">
+                {presentCount}
+              </span>
+              <span className="text-[11px] text-stone-500 font-medium">
+                Verified attendees
+              </span>
+            </div>
+            <div className="pt-2 border-t border-purple-200/50 flex items-center justify-between text-[11px]">
+              <span className="text-purple-700 font-semibold">Attendance Logged</span>
+              <span className="font-mono text-purple-900 font-bold">{turnoutPct}%</span>
+            </div>
+          </div>
+
+          {/* 🩵 Sky Blue Squircle: Total Class Strength */}
+          <div className="rounded-[26px] bg-[#EDF6FE] border border-[#DAECFC] p-5 flex flex-col justify-between shadow-2xs hover:shadow-xs transition duration-200">
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-bold text-[#1B66B2]">Enrolled</span>
+              <div className="h-8 w-8 rounded-xl bg-blue-100/90 text-blue-700 flex items-center justify-center shadow-2xs">
+                <Users className="h-4 w-4" />
+              </div>
+            </div>
+            <div className="my-2">
+              <span className="text-3xl font-extrabold text-stone-900 tracking-tight block">
+                {totalStudentsCount}
+              </span>
+              <span className="text-[11px] text-stone-500 font-medium">
+                Total batch strength
+              </span>
+            </div>
+            <div className="pt-2 border-t border-blue-200/50 flex items-center justify-between text-[11px]">
+              <span className="text-blue-700 font-semibold">Section Roster</span>
+              <span className="font-mono text-blue-900 font-bold">Sem {selectedSemester} Sec {selectedSection}</span>
+            </div>
+          </div>
+
+          {/* 🍑 Coral Squircle: Absent Students */}
+          <div className="rounded-[26px] bg-[#FEF1F0] border border-[#FCD8D4] p-5 flex flex-col justify-between shadow-2xs hover:shadow-xs transition duration-200">
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-bold text-[#C93B2B]">Absent</span>
+              <div className="h-8 w-8 rounded-xl bg-rose-100/90 text-rose-700 flex items-center justify-center shadow-2xs">
+                <XCircle className="h-4 w-4" />
+              </div>
+            </div>
+            <div className="my-2">
+              <span className="text-3xl font-extrabold text-stone-900 tracking-tight block">
+                {absentCount}
+              </span>
+              <span className="text-[11px] text-stone-500 font-medium">
+                Students missing
+              </span>
+            </div>
+            <div className="pt-2 border-t border-rose-200/50 flex items-center justify-between text-[11px]">
+              <span className="text-rose-700 font-semibold">Absent Rate</span>
+              <span className="font-mono text-rose-900 font-bold">{(100 - Number(turnoutPct)).toFixed(1)}%</span>
+            </div>
+          </div>
+
+          {/* 🟢 Emerald Squircle: Attendance Turnout */}
+          <div className="rounded-[26px] bg-[#EFFBF5] border border-[#CEF4DE] p-5 flex flex-col justify-between shadow-2xs hover:shadow-xs transition duration-200">
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-bold text-[#1F7A4D]">Attendance Rate</span>
+              <div className="h-8 w-8 rounded-xl bg-emerald-100/90 text-emerald-700 flex items-center justify-center shadow-2xs">
+                <Clock className="h-4 w-4" />
+              </div>
+            </div>
+            <div className="my-2">
+              <span className="text-3xl font-extrabold text-stone-900 tracking-tight block">
+                {turnoutPct}%
+              </span>
+              <span className="text-[11px] text-stone-500 font-medium">
+                {presentCount} of {totalStudentsCount} Enrolled Present
+              </span>
+            </div>
+            <div className="pt-2 border-t border-emerald-200/50 flex items-center justify-between text-[11px]">
+              <span className="text-emerald-700 font-semibold">Session Standing</span>
+              <span className="font-mono text-emerald-900 font-bold">{presentCount > 0 ? "Active Roster" : "Pending Records"}</span>
+            </div>
+          </div>
+
         </div>
 
         {/* Step 2: Student Attendance Marking Roster */}
@@ -2592,15 +2622,21 @@ export default function TeacherAttendancePage() {
         )}
       </AnimatePresence>
 
-      {/* Teacher AI Copilot Modal */}
+      {/* Teacher AI Copilot Slide-Over Drawer */}
       <AnimatePresence>
         {isCopilotOpen && (
-          <div className="fixed inset-0 z-[9999] flex items-center justify-center p-4 bg-stone-900/60 backdrop-blur-sm">
+          <div 
+            className="fixed inset-0 z-[9999] flex justify-end bg-black/25 backdrop-blur-xs transition-opacity"
+            onClick={(e) => {
+              if (e.target === e.currentTarget) setIsCopilotOpen(false);
+            }}
+          >
             <motion.div
-              initial={{ opacity: 0, scale: 0.95, y: 15 }}
-              animate={{ opacity: 1, scale: 1, y: 0 }}
-              exit={{ opacity: 0, scale: 0.95, y: 15 }}
-              className="bg-white rounded-3xl max-w-2xl w-full h-[640px] max-h-[92vh] border border-stone-200 shadow-2xl flex flex-col overflow-hidden"
+              initial={{ x: '100%' }}
+              animate={{ x: 0 }}
+              exit={{ x: '100%' }}
+              transition={{ type: 'spring', damping: 28, stiffness: 280 }}
+              className="bg-white w-full max-w-lg h-full border-l border-stone-200 shadow-2xl flex flex-col overflow-hidden"
             >
               {/* Header */}
               <div className="p-4 px-5 border-b border-stone-100 flex items-center justify-between bg-stone-50/70">
@@ -2617,7 +2653,7 @@ export default function TeacherAttendancePage() {
                       </span>
                     </div>
                     <p className="text-[11px] text-stone-500">
-                      Instant queries for absent students, today's turnout, defaulters & roster analytics
+                      Instant queries for absent students, today&apos;s attendance, below-75% list & class analytics
                     </p>
                   </div>
                 </div>
@@ -2634,7 +2670,7 @@ export default function TeacherAttendancePage() {
               <div className="p-2.5 px-4 bg-stone-50 border-b border-stone-100 flex items-center gap-1.5 overflow-x-auto text-[11px] no-scrollbar">
                 <span className="text-stone-400 font-bold shrink-0 text-[10px] uppercase">Quick:</span>
                 {[
-                  "Aaj kitne bacche absent hain aur unke naam kya hain?",
+                  "List all absent students in current session",
                   "List students below 75% attendance",
                   "Today's conducted sessions summary",
                   "Show pending student grievances"
@@ -2689,7 +2725,7 @@ export default function TeacherAttendancePage() {
                   type="text"
                   value={copilotInput}
                   onChange={(e) => setCopilotInput(e.target.value)}
-                  placeholder="Ask anything (e.g. Aaj kaunse students absent the unke naam batao)..."
+                  placeholder="Ask anything (e.g. List absent students, today's turnout, defaulters)..."
                   disabled={copilotLoading}
                   className="flex-1 p-2.5 px-3.5 rounded-xl bg-stone-50 border border-stone-200 text-stone-900 text-xs focus:outline-none focus:border-purple-600 focus:bg-white transition"
                 />
@@ -2709,17 +2745,6 @@ export default function TeacherAttendancePage() {
         </>,
         document.body
       )}
-
-      {/* Platform Credit Footer */}
-      <footer className="mt-12 border-t border-stone-200/80 pt-6 pb-6 text-xs text-stone-500 flex flex-col sm:flex-row items-center justify-between gap-3 max-w-7xl mx-auto px-4">
-        <p>© 2026 Smart Attendance Suite • Faculty Mobile & Web Kiosk Engine</p>
-        <div className="flex items-center space-x-2 text-stone-500 text-[11px]">
-          <span>System Architect & Lead Developer:</span>
-          <span className="font-semibold text-stone-800 bg-stone-100 border border-stone-200 px-2.5 py-0.5 rounded-full shadow-sm">
-            Created by Ronak Agrawal
-          </span>
-        </div>
-      </footer>
     </AppleDeluxeShell>
   );
 }

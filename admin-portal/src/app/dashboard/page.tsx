@@ -20,6 +20,7 @@ import {
   X
 } from 'lucide-react';
 import { API_BASE_URL, authFetch, authFetchWithRetry } from '@/lib/api';
+import { useLiveSyncRefresh } from '@/lib/liveSync';
 import AppleDeluxeShell from '@/components/AppleDeluxeShell';
 import CollegeAnalyticsCharts from '@/components/CollegeAnalyticsCharts';
 
@@ -33,7 +34,12 @@ interface StudentFeedItem {
 }
 
 const getClientGreeting = () => {
-  const hour = new Date().getHours();
+  const istHourStr = new Intl.DateTimeFormat('en-US', {
+    timeZone: 'Asia/Kolkata',
+    hour: 'numeric',
+    hour12: false,
+  }).format(new Date());
+  const hour = Number(istHourStr) % 24;
   if (hour >= 4 && hour < 12) return { greeting: 'Good morning', icon: '🌅' };
   if (hour >= 12 && hour < 17) return { greeting: 'Good afternoon', icon: '☀️' };
   if (hour >= 17 && hour < 22) return { greeting: 'Good evening', icon: '🌆' };
@@ -168,6 +174,10 @@ export default function AdminDashboard() {
     }
   };
 
+  useLiveSyncRefresh(() => {
+    fetchDashboardData();
+  }, ['attendance', 'sessions', 'grievances', 'directory', 'settings', 'calendar']);
+
   useEffect(() => {
     if (typeof window !== 'undefined') {
       const token = localStorage.getItem('admin_token');
@@ -246,20 +256,32 @@ export default function AdminDashboard() {
     const encodedUri = encodeURI(csvContent);
     const link = document.createElement("a");
     link.setAttribute("href", encodedUri);
-    link.setAttribute("download", `Attendance_Matrix_${new Date().toISOString().slice(0,10)}.csv`);
+    const istDate = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata' }).format(new Date());
+    link.setAttribute("download", `Attendance_Matrix_${istDate}.csv`);
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
   };
 
   return (
-    <AppleDeluxeShell userRole="Institutional Governance" userName={adminName}>
+    <AppleDeluxeShell userRole="College Administration" userName={adminName}>
       
       {/* ☀️ Top Contextual Smart Header */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-1">
-        <h1 className="text-xl sm:text-2xl font-bold tracking-tight text-stone-900">
-          {greeting}, {adminName} {greetingIcon} • {activeSchedule}
-        </h1>
+        <div>
+          <h1 className="text-xl sm:text-2xl font-bold tracking-tight text-stone-900 flex flex-wrap items-center gap-2.5">
+            <span>{greeting}, {adminName}</span>
+            <span>{greetingIcon}</span>
+            {activeSchedule && (
+              <span className="text-xs font-semibold px-2.5 py-0.5 rounded-full bg-stone-100 text-stone-700 border border-stone-200">
+                {activeSchedule}
+              </span>
+            )}
+          </h1>
+          <p className="text-xs text-stone-500 mt-1 font-medium">
+            Campus Operations Overview • {new Intl.DateTimeFormat('en-IN', { timeZone: 'Asia/Kolkata', weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' }).format(new Date())}
+          </p>
+        </div>
 
         <div className="flex items-center space-x-2">
           <button 
@@ -468,12 +490,12 @@ export default function AdminDashboard() {
             </div>
             <div>
               <div className="flex items-center space-x-2">
-                <h2 className="text-sm font-bold text-stone-900 tracking-tight">Institutional Attendance Champions</h2>
+                <h2 className="text-sm font-bold text-stone-900 tracking-tight">Top Students by Attendance</h2>
                 <span className="text-[10px] font-extrabold uppercase px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 border border-amber-200">
                   Top 3 College-Wide
                 </span>
               </div>
-              <p className="text-xs text-stone-500 mt-0.5">Recognizing outstanding academic consistency & zero-proxy commitment</p>
+              <p className="text-xs text-stone-500 mt-0.5">Students with the highest attendance record this semester</p>
             </div>
           </div>
 
@@ -688,11 +710,17 @@ export default function AdminDashboard() {
                     <tr key={item.roll_number} className="hover:bg-stone-50/70 transition-colors">
                       {/* Roll & Avatar */}
                       <td className="py-3 pl-2 flex items-center space-x-3">
-                        <img 
-                          src={item.avatar || 'https://images.unsplash.com/photo-1539571696357-5a69c17a67c6?w=100&auto=format&fit=crop&q=80'} 
-                          alt={item.name} 
-                          className="h-8 w-8 rounded-full object-cover border border-stone-200 shrink-0"
-                        />
+                        {item.avatar && !item.avatar.includes('unsplash.com') ? (
+                          <img 
+                            src={item.avatar} 
+                            alt={item.name} 
+                            className="h-8 w-8 rounded-full object-cover border border-stone-200 shrink-0"
+                          />
+                        ) : (
+                          <div className="h-8 w-8 rounded-full bg-stone-100 border border-stone-200 text-stone-700 font-bold text-xs flex items-center justify-center shrink-0">
+                            {(item.name || item.roll_number || 'U').slice(0, 2).toUpperCase()}
+                          </div>
+                        )}
                         <span className="font-mono font-bold text-stone-900">{item.roll_number}</span>
                       </td>
 

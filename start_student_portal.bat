@@ -4,7 +4,6 @@ color 0e
 cls
 echo ===============================================================================
 echo     SMART ATTENDANCE SYSTEM - STUDENT ACADEMIC PORTAL (PORT 3002)
-echo                        Created by Ronak Agrawal
 echo ===============================================================================
 echo.
 echo Starting Student Academic Portal on http://localhost:3002 ...

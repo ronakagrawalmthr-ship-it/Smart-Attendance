@@ -76,7 +76,7 @@ export default function GovernancePage() {
   };
 
   return (
-    <AppleDeluxeShell userRole="Institutional Governance">
+    <AppleDeluxeShell userRole="College Administration">
       <div className="space-y-6">
       {/* Back Link */}
       <div className="flex items-center justify-between">
@@ -85,19 +85,19 @@ export default function GovernancePage() {
           className="inline-flex items-center space-x-2 text-xs font-semibold text-stone-600 hover:text-stone-900 bg-white border border-stone-200 px-3.5 py-2 rounded-2xl shadow-sm transition"
         >
           <ArrowLeft className="h-4 w-4" />
-          <span>Back to Matrices</span>
+          <span>Back to Dashboard</span>
         </Link>
       </div>
 
       <header className="rounded-3xl bg-white/90 border border-stone-200/80 p-6 sm:p-8 backdrop-blur-xl shadow-sm">
         <div className="flex items-center space-x-2">
-          <h1 className="text-xl sm:text-2xl font-extrabold text-stone-900 tracking-tight">Institutional Governance & Email Automation</h1>
-          <span className="text-xs px-2.5 py-0.5 rounded-full bg-rose-50 text-rose-700 border border-rose-200 font-bold">
-            Resend Cloud Active
+          <h1 className="text-xl sm:text-2xl font-extrabold text-stone-900 tracking-tight">Holidays, Notices & Term Control</h1>
+          <span className="text-xs px-2.5 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200 font-bold">
+            Email Service Active
           </span>
         </div>
         <p className="text-xs text-stone-500 mt-1 leading-relaxed">
-          Broadcast emergency institutional holidays to all student and guardian inboxes, or freeze semester attendance logs for accreditation audit.
+          Announce college holidays to all student and parent inboxes, or lock semester attendance records when a term finishes.
         </p>
       </header>
 
@@ -159,7 +159,7 @@ export default function GovernancePage() {
               className="w-full py-3 px-4 rounded-2xl font-bold text-xs bg-stone-900 hover:bg-stone-800 text-white shadow-sm transition flex items-center justify-center space-x-2 disabled:opacity-50"
             >
               <Send className="h-4 w-4 text-stone-300" />
-              <span>{isSubmittingHoliday ? 'Broadcasting Email via Resend...' : 'Declare Holiday & Send Emails'}</span>
+              <span>{isSubmittingHoliday ? 'Broadcasting Announcement Emails...' : 'Declare Holiday & Send Emails'}</span>
             </button>
           </form>
         </div>
@@ -190,12 +190,12 @@ export default function GovernancePage() {
           <div className="p-4 rounded-2xl bg-stone-50 border border-stone-200 space-y-2 text-xs text-stone-600">
             <div className="flex items-center space-x-2 text-stone-800 font-semibold">
               <ShieldCheck className="h-4 w-4 text-emerald-600" />
-              <span>Audit Protection Protocol:</span>
+              <span>What Locking Does:</span>
             </div>
             <ul className="list-disc list-inside space-y-1 text-[11px] text-stone-500">
-              <li>Locks student logs from further biometric verification</li>
-              <li>Generates immutable semester attendance snapshots</li>
-              <li>Records timestamp and administrator IP in AuditLog table</li>
+              <li>Locks past attendance logs from further changes</li>
+              <li>Saves a permanent semester summary report</li>
+              <li>Records date, time, and admin action in security logs</li>
             </ul>
           </div>
 

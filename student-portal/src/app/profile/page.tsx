@@ -2,19 +2,19 @@
 
 import React, { useState, useEffect } from 'react';
 import Link from 'next/link';
-import { 
-  User, 
-  Lock, 
-  Mail, 
-  Phone, 
-  ShieldAlert, 
-  ShieldCheck, 
-  CheckCircle2, 
-  AlertCircle, 
-  Save, 
-  RefreshCw, 
-  KeyRound, 
-  ScanFace, 
+import {
+  User,
+  Lock,
+  Mail,
+  Phone,
+  ShieldAlert,
+  ShieldCheck,
+  CheckCircle2,
+  AlertCircle,
+  Save,
+  RefreshCw,
+  KeyRound,
+  ScanFace,
   ExternalLink,
   Info,
   GraduationCap,
@@ -29,6 +29,7 @@ import {
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { API_BASE_URL, authFetch } from '@/lib/api';
+import { useLiveSyncRefresh } from '@/lib/liveSync';
 import AppleDeluxeShell from '@/components/AppleDeluxeShell';
 
 interface SubjectAttendance {
@@ -72,7 +73,7 @@ export default function StudentProfilePage() {
     stage: '',
     section: 'A',
     subBatch: 'A1',
-    mentorName: 'Faculty Mentor',
+    mentorName: '',
     hasFaceEnrolled: false,
     photoThumbnail: ''
   });
@@ -167,7 +168,7 @@ export default function StudentProfilePage() {
           stage: data.stage || prev.stage || 'Academic Batch',
           section: data.section || prev.section || 'A',
           subBatch: data.sub_batch || prev.subBatch || 'A1',
-          mentorName: data.mentor_name || prev.mentorName || 'Faculty Mentor',
+          mentorName: data.mentor_name || prev.mentorName || '',
           hasFaceEnrolled: Boolean(data.has_face_enrolled),
           photoThumbnail: data.photo_thumbnail || prev.photoThumbnail
         }));
@@ -207,6 +208,10 @@ export default function StudentProfilePage() {
 
     return () => clearInterval(liveHeartbeat);
   }, []);
+
+  useLiveSyncRefresh(() => {
+    fetchProfile(true);
+  }, ['students', 'directory', 'attendance', 'settings']);
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -283,14 +288,14 @@ export default function StudentProfilePage() {
   };
 
   return (
-    <AppleDeluxeShell 
-      studentName={academicInfo.fullName} 
+    <AppleDeluxeShell
+      studentName={academicInfo.fullName}
       rollNumber={academicInfo.rollNumber}
       semester={`Sem ${academicInfo.semester} • Sec ${academicInfo.section} • ${academicInfo.branch}`}
       studentAvatar={academicInfo.photoThumbnail || undefined}
     >
       <div className="w-full space-y-6">
-        
+
         {/* Page Header */}
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-stone-200/80 pb-6">
           <div>
@@ -334,7 +339,7 @@ export default function StudentProfilePage() {
 
         {/* Notifications */}
         {saveSuccess && (
-          <motion.div 
+          <motion.div
             className="p-4 rounded-2xl bg-emerald-50 border border-emerald-200/80 flex items-start gap-3 shadow-xs"
           >
             <CheckCircle2 className="h-5 w-5 text-emerald-600 shrink-0 mt-0.5" />
@@ -345,7 +350,7 @@ export default function StudentProfilePage() {
         )}
 
         {saveError && (
-          <motion.div 
+          <motion.div
             className="p-4 rounded-2xl bg-rose-50 border border-rose-200/80 flex items-start gap-3 shadow-xs"
           >
             <AlertCircle className="h-5 w-5 text-rose-600 shrink-0 mt-0.5" />
@@ -359,9 +364,9 @@ export default function StudentProfilePage() {
         <div className="relative overflow-hidden rounded-3xl bg-white/80 border border-stone-200/80 p-6 sm:p-8 shadow-sm backdrop-blur-xl">
           <div className="flex flex-col sm:flex-row items-center sm:items-start gap-6">
             {academicInfo.photoThumbnail ? (
-              <img 
-                src={academicInfo.photoThumbnail} 
-                alt={academicInfo.fullName} 
+              <img
+                src={academicInfo.photoThumbnail}
+                alt={academicInfo.fullName}
                 className="h-20 w-20 rounded-2xl object-cover border border-stone-300 shadow-sm shrink-0"
               />
             ) : (
@@ -379,9 +384,6 @@ export default function StudentProfilePage() {
                 <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-semibold bg-stone-100 text-stone-800 border border-stone-200">
                   Sem {academicInfo.semester} • Sec {academicInfo.section} • Batch {academicInfo.subBatch || 'A1'}
                 </span>
-                <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-semibold bg-blue-50 text-blue-700 border border-blue-200">
-                  Mentor: {academicInfo.mentorName || 'Faculty Mentor'}
-                </span>
               </div>
 
               <p className="text-stone-500 text-xs font-mono">
@@ -398,7 +400,7 @@ export default function StudentProfilePage() {
                     <ShieldAlert className="h-3.5 w-3.5" /> Face Scan Pending
                   </span>
                 )}
-                
+
                 <Link
                   href="/enroll"
                   className="inline-flex items-center gap-1 text-stone-800 hover:text-stone-900 font-medium underline underline-offset-4"
@@ -426,11 +428,10 @@ export default function StudentProfilePage() {
             </div>
 
             <div className="flex items-center space-x-2">
-              <span className={`inline-flex items-center space-x-1 text-xs font-bold px-3 py-1 rounded-full border ${
-                attendance.isDefaulter 
-                  ? 'bg-rose-50 border-rose-200 text-rose-700' 
-                  : 'bg-emerald-50 border-emerald-200 text-emerald-700'
-              }`}>
+              <span className={`inline-flex items-center space-x-1 text-xs font-bold px-3 py-1 rounded-full border ${attendance.isDefaulter
+                ? 'bg-rose-50 border-rose-200 text-rose-700'
+                : 'bg-emerald-50 border-emerald-200 text-emerald-700'
+                }`}>
                 {attendance.isDefaulter ? <AlertTriangle className="h-3.5 w-3.5 text-rose-600" /> : <ShieldCheck className="h-3.5 w-3.5 text-emerald-600" />}
                 <span>{attendance.eligibilityStatus}</span>
               </span>
@@ -443,18 +444,16 @@ export default function StudentProfilePage() {
             <div className="rounded-2xl bg-stone-50 border border-stone-200/80 p-4 space-y-2">
               <span className="text-[11px] font-bold uppercase tracking-wider text-stone-500">Overall Turnout</span>
               <div className="flex items-baseline space-x-1.5">
-                <span className={`text-3xl font-bold font-mono ${
-                  attendance.overallPercentage >= 75 ? 'text-emerald-700' : 'text-rose-600'
-                }`}>
+                <span className={`text-3xl font-bold font-mono ${attendance.overallPercentage >= 75 ? 'text-emerald-700' : 'text-rose-600'
+                  }`}>
                   {attendance.overallPercentage}%
                 </span>
               </div>
               {/* Progress Bar */}
               <div className="w-full bg-stone-200 h-2 rounded-full overflow-hidden">
-                <div 
-                  className={`h-full transition-all duration-500 ${
-                    attendance.overallPercentage >= 75 ? 'bg-emerald-500' : 'bg-rose-500'
-                  }`}
+                <div
+                  className={`h-full transition-all duration-500 ${attendance.overallPercentage >= 75 ? 'bg-emerald-500' : 'bg-rose-500'
+                    }`}
                   style={{ width: `${Math.min(100, attendance.overallPercentage)}%` }}
                 />
               </div>
@@ -523,9 +522,8 @@ export default function StudentProfilePage() {
                           <p className="text-[10px] text-stone-500 mt-0.5">Faculty: {sub.teachers.join(', ')}</p>
                         )}
                       </div>
-                      <span className={`text-xs font-bold font-mono px-2.5 py-0.5 rounded-full ${
-                        sub.pct >= 75 ? 'bg-emerald-50 text-emerald-700 border border-emerald-200' : 'bg-rose-50 text-rose-700 border border-rose-200'
-                      }`}>
+                      <span className={`text-xs font-bold font-mono px-2.5 py-0.5 rounded-full ${sub.pct >= 75 ? 'bg-emerald-50 text-emerald-700 border border-emerald-200' : 'bg-rose-50 text-rose-700 border border-rose-200'
+                        }`}>
                         {sub.pct}%
                       </span>
                     </div>
@@ -538,7 +536,7 @@ export default function StudentProfilePage() {
                     </div>
 
                     <div className="w-full bg-stone-200 h-1.5 rounded-full overflow-hidden">
-                      <div 
+                      <div
                         className={`h-full ${sub.pct >= 75 ? 'bg-teal-500' : 'bg-rose-500'}`}
                         style={{ width: `${Math.min(100, sub.pct)}%` }}
                       />
@@ -559,7 +557,7 @@ export default function StudentProfilePage() {
                 </h4>
                 <Link href="/grievance" className="text-[11px] text-teal-700 hover:text-teal-800 font-semibold flex items-center space-x-1">
                   <FileCheck2 className="h-3 w-3" />
-                  <span>Report An Error / Grievance</span>
+                  <span>Request Attendance Correction</span>
                 </Link>
               </div>
 
@@ -567,9 +565,8 @@ export default function StudentProfilePage() {
                 {attendance.recentLogs.slice(0, 5).map((log, i) => (
                   <div key={i} className="p-3.5 bg-white flex flex-col sm:flex-row justify-between items-start sm:items-center gap-2 hover:bg-stone-50/70 transition">
                     <div className="flex items-center space-x-3">
-                      <div className={`h-7 w-7 rounded-xl flex items-center justify-center font-bold text-xs shrink-0 ${
-                        log.is_present ? 'bg-emerald-100 text-emerald-700' : 'bg-rose-100 text-rose-700'
-                      }`}>
+                      <div className={`h-7 w-7 rounded-xl flex items-center justify-center font-bold text-xs shrink-0 ${log.is_present ? 'bg-emerald-100 text-emerald-700' : 'bg-rose-100 text-rose-700'
+                        }`}>
                         {log.is_present ? <CheckCircle2 className="h-4 w-4" /> : <AlertCircle className="h-4 w-4" />}
                       </div>
                       <div>
@@ -580,9 +577,8 @@ export default function StudentProfilePage() {
 
                     <div className="flex items-center space-x-3 text-[11px]">
                       <span className="text-stone-500 font-mono">{log.date} • {log.time}</span>
-                      <span className={`px-2.5 py-0.5 rounded-full font-bold text-[10px] ${
-                        log.is_present ? 'bg-emerald-50 text-emerald-700 border border-emerald-200' : 'bg-rose-50 text-rose-700 border border-rose-200'
-                      }`}>
+                      <span className={`px-2.5 py-0.5 rounded-full font-bold text-[10px] ${log.is_present ? 'bg-emerald-50 text-emerald-700 border border-emerald-200' : 'bg-rose-50 text-rose-700 border border-rose-200'
+                        }`}>
                         {log.status}
                       </span>
                     </div>
@@ -595,7 +591,7 @@ export default function StudentProfilePage() {
 
         {/* Profile Edit Form */}
         <form onSubmit={handleSave} className="space-y-8">
-          
+
           {/* SECTION 1: Institutional & Academic Data (Locked) */}
           <div className="rounded-3xl bg-white/80 border border-stone-200/80 p-6 sm:p-7 backdrop-blur-xl shadow-sm space-y-6">
             <div className="flex items-center justify-between border-b border-stone-100 pb-4">
@@ -663,15 +659,6 @@ export default function StudentProfilePage() {
                   Batch {academicInfo.subBatch || 'A1'}
                 </div>
               </div>
-
-              <div className="p-3.5 rounded-2xl bg-stone-50 border border-stone-200/70">
-                <label className="text-[10px] font-bold uppercase tracking-wider text-stone-400 flex items-center gap-1 mb-1">
-                  Faculty Mentor
-                </label>
-                <div className="text-xs font-semibold text-stone-900 truncate">
-                  {academicInfo.mentorName || 'Faculty Mentor'}
-                </div>
-              </div>
             </div>
 
             <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 p-4 rounded-2xl bg-[#FAF7F2] border border-stone-200/80 text-xs text-stone-600">
@@ -685,7 +672,7 @@ export default function StudentProfilePage() {
                 href="/grievance"
                 className="inline-flex items-center gap-1 font-semibold text-stone-800 hover:text-stone-900 whitespace-nowrap underline"
               >
-                <span>Submit Grievance</span>
+                <span>Request Correction</span>
                 <ExternalLink className="h-3 w-3" />
               </Link>
             </div>

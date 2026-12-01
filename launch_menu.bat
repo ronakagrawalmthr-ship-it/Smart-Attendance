@@ -6,7 +6,6 @@ color 0b
 cls
 echo ===============================================================================
 echo            SMART ATTENDANCE SYSTEM - INTERACTIVE LAUNCH CONTROL
-echo                        Created by Ronak Agrawal
 echo ===============================================================================
 echo.
 echo  Choose which service you want to start, or launch everything:

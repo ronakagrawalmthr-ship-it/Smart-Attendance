@@ -30,6 +30,7 @@ import {
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { API_BASE_URL, authFetch, authFetchWithRetry } from '@/lib/api';
+import { useLiveSyncRefresh } from '@/lib/liveSync';
 import AppleDeluxeShell from '@/components/AppleDeluxeShell';
 import AppleSelect from '@/components/AppleSelect';
 
@@ -184,7 +185,8 @@ export default function DirectoryManagementPage() {
       const url = window.URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
-      a.download = `attendance_master_register_${new Date().toISOString().slice(0,10)}.csv`;
+      const istDate = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata' }).format(new Date());
+      a.download = `attendance_master_register_${istDate}.csv`;
       document.body.appendChild(a);
       a.click();
       a.remove();
@@ -337,6 +339,10 @@ export default function DirectoryManagementPage() {
     fetchAllData();
   }, []);
 
+  useLiveSyncRefresh(() => {
+    fetchAllData();
+  }, ['directory', 'students', 'faculty', 'timetable']);
+
   const generateSecurePassword = (prefix = 'Pass') => {
     const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789!@#$%';
     let res = prefix + '@';
@@ -465,7 +471,7 @@ export default function DirectoryManagementPage() {
   }, [activeTab, searchQuery, hods, teachers, students, subjects, studentDeptFilter, studentSemFilter, studentSecFilter]);
 
   return (
-    <AppleDeluxeShell userRole="Institutional Governance">
+    <AppleDeluxeShell userRole="College Administration">
       <div className="space-y-8">
       {/* Toast Notification */}
       <AnimatePresence>

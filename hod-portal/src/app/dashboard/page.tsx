@@ -2,21 +2,22 @@
 
 import React, { useState, useEffect } from 'react';
 import Link from 'next/link';
-import { 
-  Laptop, 
-  Users, 
-  GraduationCap, 
-  AlertTriangle, 
-  Clock, 
-  Search, 
-  RefreshCw, 
-  Download, 
+import {
+  Laptop,
+  Users,
+  GraduationCap,
+  AlertTriangle,
+  Clock,
+  Search,
+  RefreshCw,
+  Download,
   ChevronRight,
   ShieldCheck,
   Calendar,
   BookOpen
 } from 'lucide-react';
 import { API_BASE_URL, authFetch, authFetchWithRetry } from '@/lib/api';
+import { useLiveSyncRefresh } from '@/lib/liveSync';
 import AppleDeluxeShell from '@/components/AppleDeluxeShell';
 import AttendanceTrendsChart from '@/components/AttendanceTrendsChart';
 
@@ -30,7 +31,12 @@ interface StudentFeedItem {
 }
 
 const getClientGreeting = () => {
-  const hour = new Date().getHours();
+  const istHourStr = new Intl.DateTimeFormat('en-US', {
+    timeZone: 'Asia/Kolkata',
+    hour: 'numeric',
+    hour12: false,
+  }).format(new Date());
+  const hour = Number(istHourStr) % 24;
   if (hour >= 4 && hour < 12) return { greeting: 'Good morning', icon: '🌅' };
   if (hour >= 12 && hour < 17) return { greeting: 'Good afternoon', icon: '☀️' };
   if (hour >= 17 && hour < 22) return { greeting: 'Good evening', icon: '🌆' };
@@ -142,6 +148,10 @@ export default function HODDashboard() {
     }
   };
 
+  useLiveSyncRefresh(() => {
+    fetchDepartmentData();
+  }, ['attendance', 'sessions', 'grievances', 'directory', 'settings', 'calendar', 'operations']);
+
   useEffect(() => {
     if (typeof window !== 'undefined') {
       const token = localStorage.getItem('hod_token');
@@ -204,13 +214,14 @@ export default function HODDashboard() {
   const turnoutFloat = parseFloat(stats.turnout.replace('%', '')) || 0.0;
 
   const exportDepartmentReport = () => {
-    const csvContent = "data:text/csv;charset=utf-8," 
+    const csvContent = "data:text/csv;charset=utf-8,"
       + "Department,Semester,Sections,Enrolled,Present Today,Turnout,Coordinator\n"
       + semesterStats.map(s => `${departmentName},${s.semester},${s.section},${s.enrolled},${s.present},${s.turnout}%,${s.coordinator}`).join("\n");
     const encodedUri = encodeURI(csvContent);
     const link = document.createElement("a");
     link.setAttribute("href", encodedUri);
-    link.setAttribute("download", `${(departmentName || 'Department').replace(/\s+/g, '_')}_Attendance_${new Date().toISOString().slice(0,10)}.csv`);
+    const istDate = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata' }).format(new Date());
+    link.setAttribute("download", `${(departmentName || 'Department').replace(/\s+/g, '_')}_Attendance_${istDate}.csv`);
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
@@ -218,22 +229,33 @@ export default function HODDashboard() {
 
   return (
     <AppleDeluxeShell userRole={`Head of Department, ${departmentName || 'Academic'}`} userName={hodName}>
-      
+
       {/* ☀️ Top Contextual Smart Header */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-1">
-        <h1 className="text-xl sm:text-2xl font-bold tracking-tight text-stone-900">
-          {greeting}, {hodName} {greetingIcon} • {activeSchedule}
-        </h1>
+        <div>
+          <h1 className="text-xl sm:text-2xl font-bold tracking-tight text-stone-900 flex flex-wrap items-center gap-2.5">
+            <span>{greeting}, {hodName}</span>
+            <span>{greetingIcon}</span>
+            {activeSchedule && (
+              <span className="text-xs font-semibold px-2.5 py-0.5 rounded-full bg-stone-100 text-stone-700 border border-stone-200">
+                {activeSchedule}
+              </span>
+            )}
+          </h1>
+          <p className="text-xs text-stone-500 mt-1 font-medium">
+            Department Operations Overview • {new Intl.DateTimeFormat('en-IN', { timeZone: 'Asia/Kolkata', weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' }).format(new Date())}
+          </p>
+        </div>
 
         <div className="flex items-center space-x-2">
-          <button 
-            onClick={() => fetchDepartmentData()} 
+          <button
+            onClick={() => fetchDepartmentData()}
             className="p-2.5 rounded-2xl bg-stone-100 hover:bg-stone-200 text-stone-600 transition shadow-2xs"
             title="Refresh Matrices"
           >
             <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin text-teal-600' : ''}`} />
           </button>
-          <button 
+          <button
             onClick={exportDepartmentReport}
             className="px-3.5 py-2 rounded-2xl bg-white border border-stone-200 hover:bg-stone-50 text-xs font-semibold text-stone-700 shadow-2xs transition flex items-center space-x-1.5"
           >
@@ -267,7 +289,7 @@ export default function HODDashboard() {
       )}
 
       {/* 🔍 Inline Spotlight Quick-Search Trigger Pill */}
-      <div 
+      <div
         onClick={() => {
           if (typeof window !== 'undefined') {
             window.dispatchEvent(new CustomEvent('open-spotlight-search'));
@@ -305,255 +327,254 @@ export default function HODDashboard() {
         </div>
       ) : (
         <>
-      {/* ⭕ Top Widgets Deck: Overall Attendance + 4 Tinted Pastel Squircle Tiles */}
-      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-5 gap-4.5">
-        
-        {/* Widget 1: Overall Attendance Card */}
-        <div className="rounded-3xl bg-white border border-stone-200/80 p-5 shadow-xs flex flex-col justify-between items-center text-center relative overflow-hidden group">
-          <div className="w-full flex justify-between items-center mb-1">
-            <span className="text-xs font-bold text-stone-800">Overall Attendance</span>
-            <span className="h-2 w-2 rounded-full bg-teal-500 animate-pulse"></span>
+          {/* ⭕ Top Widgets Deck: Overall Attendance + 4 Tinted Pastel Squircle Tiles */}
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-5 gap-4.5">
+
+            {/* Widget 1: Overall Attendance Card */}
+            <div className="rounded-3xl bg-white border border-stone-200/80 p-5 shadow-xs flex flex-col justify-between items-center text-center relative overflow-hidden group">
+              <div className="w-full flex justify-between items-center mb-1">
+                <span className="text-xs font-bold text-stone-800">Overall Attendance</span>
+                <span className="h-2 w-2 rounded-full bg-teal-500 animate-pulse"></span>
+              </div>
+
+              <div className="relative w-36 h-36 flex items-center justify-center my-1">
+                {/* SVG Activity Ring with Sunset Coral to Violet gradient */}
+                <svg className="w-full h-full transform -rotate-90" viewBox="0 0 100 100">
+                  <circle
+                    cx="50"
+                    cy="50"
+                    r="38"
+                    className="text-stone-100 stroke-current"
+                    strokeWidth="10"
+                    fill="transparent"
+                  />
+                  <circle
+                    cx="50"
+                    cy="50"
+                    r="38"
+                    className="stroke-current"
+                    strokeWidth="10"
+                    strokeDasharray="238.7"
+                    strokeDashoffset={238.7 * (1 - Math.min(Math.max(turnoutFloat / 100, 0), 1))}
+                    strokeLinecap="round"
+                    fill="transparent"
+                    stroke="url(#deluxeSunsetGradientHOD)"
+                  />
+                  <defs>
+                    <linearGradient id="deluxeSunsetGradientHOD" x1="0%" y1="0%" x2="100%" y2="100%">
+                      <stop offset="0%" stopColor="#f97316" />
+                      <stop offset="50%" stopColor="#14b8a6" />
+                      <stop offset="100%" stopColor="#8b5cf6" />
+                    </linearGradient>
+                  </defs>
+                </svg>
+                <div className="absolute flex flex-col items-center justify-center">
+                  <span className="text-2xl font-extrabold text-stone-900 tracking-tight">
+                    {stats.turnout}
+                  </span>
+                  <span className="text-[11px] font-semibold text-teal-700 mt-0.5">
+                    On Track
+                  </span>
+                </div>
+              </div>
+
+              <div className="w-full text-center text-[10px] text-stone-400 font-medium">
+                {departmentName || 'Academic'} Minimum Required: 75.0%
+              </div>
+            </div>
+
+            {/* Widget 2: 🪻 Enrolled Students (Pastel Lilac Card) */}
+            <div className="rounded-3xl bg-[#F3EFFE] border border-purple-200/60 p-5 shadow-xs flex flex-col justify-between transition-all hover:scale-[1.01]">
+              <div className="h-9 w-9 rounded-2xl bg-purple-100/90 text-purple-600 flex items-center justify-center mb-4">
+                <GraduationCap className="h-5 w-5" />
+              </div>
+              <div>
+                <div className="text-2xl sm:text-3xl font-extrabold text-stone-900 tracking-tight">
+                  {stats.enrolled.toLocaleString()}
+                </div>
+                <div className="text-xs font-semibold text-stone-600 mt-0.5">
+                  {departmentName || 'Dept'} Enrolled
+                </div>
+              </div>
+            </div>
+
+            {/* Widget 3: 🩵 Faculty (Pastel Sky Blue Card) */}
+            <div className="rounded-3xl bg-[#EDF6FE] border border-blue-200/60 p-5 shadow-xs flex flex-col justify-between transition-all hover:scale-[1.01]">
+              <div className="h-9 w-9 rounded-2xl bg-blue-100/90 text-blue-600 flex items-center justify-center mb-4">
+                <Users className="h-5 w-5" />
+              </div>
+              <div>
+                <div className="text-2xl sm:text-3xl font-extrabold text-stone-900 tracking-tight">
+                  {stats.faculty}
+                </div>
+                <div className="text-xs font-semibold text-stone-600 mt-0.5">
+                  {departmentName || 'Dept'} Faculty
+                </div>
+              </div>
+            </div>
+
+            {/* Widget 4: 🍑 Defaulters (Pastel Coral Peach Card) */}
+            <div className="rounded-3xl bg-[#FEF1F0] border border-rose-200/60 p-5 shadow-xs flex flex-col justify-between transition-all hover:scale-[1.01]">
+              <div className="h-9 w-9 rounded-2xl bg-rose-100/90 text-rose-600 flex items-center justify-center mb-4">
+                <AlertTriangle className="h-5 w-5" />
+              </div>
+              <div>
+                <div className="text-2xl sm:text-3xl font-extrabold text-stone-900 tracking-tight">
+                  {stats.defaulters}
+                </div>
+                <div className="text-xs font-semibold text-stone-600 mt-0.5">
+                  Defaulters (&lt;75%)
+                </div>
+              </div>
+            </div>
+
+            {/* Widget 5: 🍃 On-Time Punctuality (Pastel Mint Green Card) */}
+            <div className="rounded-3xl bg-[#EFFBF5] border border-emerald-200/60 p-5 shadow-xs flex flex-col justify-between transition-all hover:scale-[1.01]">
+              <div className="h-9 w-9 rounded-2xl bg-emerald-100/90 text-emerald-600 flex items-center justify-center mb-4">
+                <Clock className="h-5 w-5" />
+              </div>
+              <div>
+                <div className="text-2xl sm:text-3xl font-extrabold text-stone-900 tracking-tight">
+                  {stats.onTime}
+                </div>
+                <div className="text-xs font-semibold text-stone-600 mt-0.5">
+                  Lab Turnout
+                </div>
+              </div>
+            </div>
+
           </div>
 
-          <div className="relative w-36 h-36 flex items-center justify-center my-1">
-            {/* SVG Activity Ring with Sunset Coral to Violet gradient */}
-            <svg className="w-full h-full transform -rotate-90" viewBox="0 0 100 100">
-              <circle
-                cx="50"
-                cy="50"
-                r="38"
-                className="text-stone-100 stroke-current"
-                strokeWidth="10"
-                fill="transparent"
-              />
-              <circle
-                cx="50"
-                cy="50"
-                r="38"
-                className="stroke-current"
-                strokeWidth="10"
-                strokeDasharray="238.7"
-                strokeDashoffset={238.7 * (1 - Math.min(Math.max(turnoutFloat / 100, 0), 1))}
-                strokeLinecap="round"
-                fill="transparent"
-                stroke="url(#deluxeSunsetGradientHOD)"
-              />
-              <defs>
-                <linearGradient id="deluxeSunsetGradientHOD" x1="0%" y1="0%" x2="100%" y2="100%">
-                  <stop offset="0%" stopColor="#f97316" />
-                  <stop offset="50%" stopColor="#14b8a6" />
-                  <stop offset="100%" stopColor="#8b5cf6" />
-                </linearGradient>
-              </defs>
-            </svg>
-            <div className="absolute flex flex-col items-center justify-center">
-              <span className="text-2xl font-extrabold text-stone-900 tracking-tight">
-                {stats.turnout}
+          {/* 📋 Student Live-Feed Table Card (Exact match to Reference Image) */}
+          <div className="rounded-3xl bg-white border border-stone-200/80 p-6 shadow-xs space-y-4">
+            <div className="flex items-center justify-between">
+              <div>
+                <h2 className="text-sm font-bold text-stone-900">Recent Attendance Activity</h2>
+                <p className="text-[11px] text-stone-400">Recent student check-ins and attendance records for {departmentName || 'department'} classes</p>
+              </div>
+              <span className="text-[11px] font-semibold text-teal-800 bg-teal-50 px-2.5 py-0.5 rounded-full border border-teal-200/60">
+                {departmentName || 'Department'} • Active
               </span>
-              <span className="text-[11px] font-semibold text-teal-700 mt-0.5">
-                On Track
-              </span>
             </div>
-          </div>
 
-          <div className="w-full text-center text-[10px] text-stone-400 font-medium">
-            {departmentName || 'Academic'} Statutory Cutoff: 75.0%
-          </div>
-        </div>
-
-        {/* Widget 2: 🪻 Enrolled Students (Pastel Lilac Card) */}
-        <div className="rounded-3xl bg-[#F3EFFE] border border-purple-200/60 p-5 shadow-xs flex flex-col justify-between transition-all hover:scale-[1.01]">
-          <div className="h-9 w-9 rounded-2xl bg-purple-100/90 text-purple-600 flex items-center justify-center mb-4">
-            <GraduationCap className="h-5 w-5" />
-          </div>
-          <div>
-            <div className="text-2xl sm:text-3xl font-extrabold text-stone-900 tracking-tight">
-              {stats.enrolled.toLocaleString()}
-            </div>
-            <div className="text-xs font-semibold text-stone-600 mt-0.5">
-              {departmentName || 'Dept'} Enrolled
-            </div>
-          </div>
-        </div>
-
-        {/* Widget 3: 🩵 Faculty (Pastel Sky Blue Card) */}
-        <div className="rounded-3xl bg-[#EDF6FE] border border-blue-200/60 p-5 shadow-xs flex flex-col justify-between transition-all hover:scale-[1.01]">
-          <div className="h-9 w-9 rounded-2xl bg-blue-100/90 text-blue-600 flex items-center justify-center mb-4">
-            <Users className="h-5 w-5" />
-          </div>
-          <div>
-            <div className="text-2xl sm:text-3xl font-extrabold text-stone-900 tracking-tight">
-              {stats.faculty}
-            </div>
-            <div className="text-xs font-semibold text-stone-600 mt-0.5">
-              {departmentName || 'Dept'} Faculty
-            </div>
-          </div>
-        </div>
-
-        {/* Widget 4: 🍑 Defaulters (Pastel Coral Peach Card) */}
-        <div className="rounded-3xl bg-[#FEF1F0] border border-rose-200/60 p-5 shadow-xs flex flex-col justify-between transition-all hover:scale-[1.01]">
-          <div className="h-9 w-9 rounded-2xl bg-rose-100/90 text-rose-600 flex items-center justify-center mb-4">
-            <AlertTriangle className="h-5 w-5" />
-          </div>
-          <div>
-            <div className="text-2xl sm:text-3xl font-extrabold text-stone-900 tracking-tight">
-              {stats.defaulters}
-            </div>
-            <div className="text-xs font-semibold text-stone-600 mt-0.5">
-              Defaulters (&lt;75%)
-            </div>
-          </div>
-        </div>
-
-        {/* Widget 5: 🍃 On-Time Punctuality (Pastel Mint Green Card) */}
-        <div className="rounded-3xl bg-[#EFFBF5] border border-emerald-200/60 p-5 shadow-xs flex flex-col justify-between transition-all hover:scale-[1.01]">
-          <div className="h-9 w-9 rounded-2xl bg-emerald-100/90 text-emerald-600 flex items-center justify-center mb-4">
-            <Clock className="h-5 w-5" />
-          </div>
-          <div>
-            <div className="text-2xl sm:text-3xl font-extrabold text-stone-900 tracking-tight">
-              {stats.onTime}
-            </div>
-            <div className="text-xs font-semibold text-stone-600 mt-0.5">
-              Lab Turnout
-            </div>
-          </div>
-        </div>
-
-      </div>
-
-      {/* 📋 Student Live-Feed Table Card (Exact match to Reference Image) */}
-      <div className="rounded-3xl bg-white border border-stone-200/80 p-6 shadow-xs space-y-4">
-        <div className="flex items-center justify-between">
-          <div>
-            <h2 className="text-sm font-bold text-stone-900">Recent Attendance Activity</h2>
-            <p className="text-[11px] text-stone-400">Recent student check-ins and attendance records for {departmentName || 'department'} classes</p>
-          </div>
-          <span className="text-[11px] font-semibold text-teal-800 bg-teal-50 px-2.5 py-0.5 rounded-full border border-teal-200/60">
-            {departmentName || 'Department'} • Active
-          </span>
-        </div>
-
-        <div className="overflow-x-auto">
-          <table className="w-full text-left border-collapse text-xs">
-            <thead>
-              <tr className="border-b border-stone-100 text-stone-400 font-semibold text-[11px]">
-                <th className="pb-3 pl-2">Roll Number</th>
-                <th className="pb-3">Student Name</th>
-                <th className="pb-3 text-right pr-4">Status</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-stone-100/70 font-medium">
-              {studentFeed.length === 0 ? (
-                <tr>
-                  <td colSpan={3} className="py-8 text-center text-stone-400 text-xs">
-                    No active student scans recorded today.
-                  </td>
-                </tr>
-              ) : (
-                studentFeed.map((item) => {
-                  let badgeClass = 'bg-[#DCFCE7] text-[#166534]';
-                  if (item.status === 'Late') badgeClass = 'bg-[#FEE2E2] text-[#991B1B]';
-                  if (item.status === 'Excused') badgeClass = 'bg-[#FEF3C7] text-[#92400E]';
-
-                  return (
-                    <tr key={item.roll_number} className="hover:bg-stone-50/70 transition-colors">
-                      {/* Roll & Avatar */}
-                      <td className="py-3 pl-2 flex items-center space-x-3">
-                        <img 
-                          src={item.avatar} 
-                          alt={item.name} 
-                          className="h-8 w-8 rounded-full object-cover border border-stone-200 shrink-0"
-                        />
-                        <span className="font-mono font-bold text-stone-900">{item.roll_number}</span>
-                      </td>
-
-                      {/* Name & Section */}
-                      <td className="py-3">
-                        <div className="text-stone-900 font-semibold">{item.name}</div>
-                        <div className="text-[10px] text-stone-400">{item.section}</div>
-                      </td>
-
-                      {/* Pill Status */}
-                      <td className="py-3 text-right pr-4">
-                        <span className={`px-3 py-1 rounded-full text-xs font-bold inline-flex items-center ${badgeClass}`}>
-                          {item.status}
-                        </span>
+            <div className="overflow-x-auto">
+              <table className="w-full text-left border-collapse text-xs">
+                <thead>
+                  <tr className="border-b border-stone-100 text-stone-400 font-semibold text-[11px]">
+                    <th className="pb-3 pl-2">Roll Number</th>
+                    <th className="pb-3">Student Name</th>
+                    <th className="pb-3 text-right pr-4">Status</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-stone-100/70 font-medium">
+                  {studentFeed.length === 0 ? (
+                    <tr>
+                      <td colSpan={3} className="py-8 text-center text-stone-400 text-xs">
+                        No active student scans recorded today.
                       </td>
                     </tr>
+                  ) : (
+                    studentFeed.map((item) => {
+                      let badgeClass = 'bg-[#DCFCE7] text-[#166534]';
+                      if (item.status === 'Late') badgeClass = 'bg-[#FEE2E2] text-[#991B1B]';
+                      if (item.status === 'Excused') badgeClass = 'bg-[#FEF3C7] text-[#92400E]';
+
+                      return (
+                        <tr key={item.roll_number} className="hover:bg-stone-50/70 transition-colors">
+                          {/* Roll & Avatar */}
+                          <td className="py-3 pl-2 flex items-center space-x-3">
+                            <img
+                              src={item.avatar}
+                              alt={item.name}
+                              className="h-8 w-8 rounded-full object-cover border border-stone-200 shrink-0"
+                            />
+                            <span className="font-mono font-bold text-stone-900">{item.roll_number}</span>
+                          </td>
+
+                          {/* Name & Section */}
+                          <td className="py-3">
+                            <div className="text-stone-900 font-semibold">{item.name}</div>
+                            <div className="text-[10px] text-stone-400">{item.section}</div>
+                          </td>
+
+                          {/* Pill Status */}
+                          <td className="py-3 text-right pr-4">
+                            <span className={`px-3 py-1 rounded-full text-xs font-bold inline-flex items-center ${badgeClass}`}>
+                              {item.status}
+                            </span>
+                          </td>
+                        </tr>
+                      );
+                    })
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          {/* 📊 Semester Breakdown & Weekly Trends Chart */}
+          <div className="rounded-3xl bg-white border border-stone-200/80 p-6 shadow-xs space-y-5">
+            <div className="flex items-center justify-between">
+              <div>
+                <h2 className="text-sm font-bold text-stone-900">{departmentName || 'Department'} Semester Turnout Breakdown</h2>
+                <p className="text-xs text-stone-400 mt-0.5">Classroom & Lab performance by batch coordinator</p>
+              </div>
+              <div className="flex items-center space-x-3">
+                <Link
+                  href="/timetable"
+                  className="text-xs font-semibold text-teal-700 hover:text-teal-900 bg-teal-50 border border-teal-200/80 px-3 py-1 rounded-full transition"
+                >
+                  Timetable & Duration
+                </Link>
+                <Link
+                  href="/classes"
+                  className="text-xs font-semibold text-teal-700 hover:text-teal-900 flex items-center space-x-1"
+                >
+                  <span>View All Classes</span>
+                  <ChevronRight className="h-3.5 w-3.5" />
+                </Link>
+              </div>
+            </div>
+
+            {semesterStats.length === 0 ? (
+              <div className="p-8 text-center bg-stone-50 rounded-2xl border border-stone-200/70 text-stone-400 text-xs">
+                No semester cohorts currently active. Classes will display here once academic terms commence.
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+                {semesterStats.map((sem: any, idx: number) => {
+                  const pct = sem.turnout ?? 0.0;
+                  return (
+                    <div key={idx} className="p-4 rounded-2xl bg-stone-50 border border-stone-200/70 space-y-2">
+                      <div className="flex items-center justify-between">
+                        <span className="text-xs font-bold text-stone-800">{sem.semester}</span>
+                        <span className={`text-xs font-bold px-2 py-0.5 rounded-full ${pct >= 75 ? 'bg-emerald-100 text-emerald-800' : 'bg-rose-100 text-rose-800'
+                          }`}>
+                          {pct}%
+                        </span>
+                      </div>
+                      <div className="w-full bg-stone-200 rounded-full h-1.5 overflow-hidden">
+                        <div
+                          className={`h-full rounded-full ${pct >= 75 ? 'bg-teal-600' : 'bg-rose-500'}`}
+                          style={{ width: `${Math.min(pct, 100)}%` }}
+                        />
+                      </div>
+                      <div className="flex justify-between text-[10px] text-stone-400">
+                        <span>{sem.section}</span>
+                        <span>Coord: {sem.coordinator}</span>
+                      </div>
+                    </div>
                   );
-                })
-              )}
-            </tbody>
-          </table>
-        </div>
-      </div>
+                })}
+              </div>
+            )}
 
-      {/* 📊 Semester Breakdown & Weekly Trends Chart */}
-      <div className="rounded-3xl bg-white border border-stone-200/80 p-6 shadow-xs space-y-5">
-        <div className="flex items-center justify-between">
-          <div>
-            <h2 className="text-sm font-bold text-stone-900">{departmentName || 'Department'} Semester Turnout Breakdown</h2>
-            <p className="text-xs text-stone-400 mt-0.5">Classroom & Lab performance by batch coordinator</p>
+            {/* Trends Chart */}
+            <div className="pt-4 border-t border-stone-100">
+              <AttendanceTrendsChart />
+            </div>
           </div>
-          <div className="flex items-center space-x-3">
-            <Link
-              href="/timetable"
-              className="text-xs font-semibold text-teal-700 hover:text-teal-900 bg-teal-50 border border-teal-200/80 px-3 py-1 rounded-full transition"
-            >
-              Timetable & Duration
-            </Link>
-            <Link
-              href="/classes"
-              className="text-xs font-semibold text-teal-700 hover:text-teal-900 flex items-center space-x-1"
-            >
-              <span>View All Classes</span>
-              <ChevronRight className="h-3.5 w-3.5" />
-            </Link>
-          </div>
-        </div>
-
-        {semesterStats.length === 0 ? (
-          <div className="p-8 text-center bg-stone-50 rounded-2xl border border-stone-200/70 text-stone-400 text-xs">
-            No semester cohorts currently active. Classes will display here once academic terms commence.
-          </div>
-        ) : (
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-            {semesterStats.map((sem: any, idx: number) => {
-              const pct = sem.turnout ?? 0.0;
-              return (
-                <div key={idx} className="p-4 rounded-2xl bg-stone-50 border border-stone-200/70 space-y-2">
-                  <div className="flex items-center justify-between">
-                    <span className="text-xs font-bold text-stone-800">{sem.semester}</span>
-                    <span className={`text-xs font-bold px-2 py-0.5 rounded-full ${
-                      pct >= 75 ? 'bg-emerald-100 text-emerald-800' : 'bg-rose-100 text-rose-800'
-                    }`}>
-                      {pct}%
-                    </span>
-                  </div>
-                  <div className="w-full bg-stone-200 rounded-full h-1.5 overflow-hidden">
-                    <div 
-                      className={`h-full rounded-full ${pct >= 75 ? 'bg-teal-600' : 'bg-rose-500'}`}
-                      style={{ width: `${Math.min(pct, 100)}%` }}
-                    />
-                  </div>
-                  <div className="flex justify-between text-[10px] text-stone-400">
-                    <span>{sem.section}</span>
-                    <span>Coord: {sem.coordinator}</span>
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-        )}
-
-        {/* Trends Chart */}
-        <div className="pt-4 border-t border-stone-100">
-          <AttendanceTrendsChart />
-        </div>
-      </div>
-      </>
+        </>
       )}
 
     </AppleDeluxeShell>

@@ -128,3 +128,72 @@ async def websocket_session_roster_endpoint(
         pass
     finally:
         ws_manager.disconnect_session(session_id, websocket)
+
+
+@router.get("/live/version")
+def get_live_sync_version():
+    """Lightweight monotonic version counter for instant live-sync reconciliation."""
+    return {
+        "version": ws_manager.global_version,
+        "domains": ws_manager.last_changed_domains,
+        "ts": ws_manager.last_changed_ts,
+    }
+
+
+@router.websocket("/ws/live")
+async def websocket_global_live_sync(
+    websocket: WebSocket,
+    token: Optional[str] = Query(None),
+):
+    """
+    Global authenticated WebSocket stream for instant cross-portal and mobile live updates.
+    Receives DATA_CHANGED events whenever attendance, schedules, grievances, holidays, or profiles update.
+    """
+    import time
+
+    auth_token = token
+    if not auth_token:
+        auth_header = websocket.headers.get("authorization")
+        if auth_header and auth_header.startswith("Bearer "):
+            auth_token = auth_header.split(" ")[1]
+
+    if not auth_token:
+        await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
+        return
+
+    payload = security.decode_access_token(auth_token)
+    if not payload or not payload.get("sub"):
+        await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
+        return
+
+    await ws_manager.connect_global(websocket)
+    try:
+        await websocket.send_text(json.dumps({
+            "type": "LIVE_CONNECTED",
+            "version": ws_manager.global_version,
+            "data": {
+                "domains": ws_manager.last_changed_domains,
+                "ts": time.time(),
+            },
+        }))
+        while True:
+            raw_msg = await websocket.receive_text()
+            if not raw_msg:
+                break
+            try:
+                msg_data = json.loads(raw_msg)
+                if msg_data.get("type") == "PING":
+                    await websocket.send_text(json.dumps({
+                        "type": "PONG",
+                        "version": ws_manager.global_version,
+                    }))
+                elif msg_data.get("type") == "DISCONNECT":
+                    break
+            except Exception:
+                pass
+    except WebSocketDisconnect:
+        pass
+    except Exception:
+        pass
+    finally:
+        ws_manager.disconnect_global(websocket)

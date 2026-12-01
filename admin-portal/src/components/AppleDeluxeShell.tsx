@@ -128,12 +128,34 @@ const getNotificationStyle = (type: string) => {
 
 export default function AppleDeluxeShell({
   children,
-  userRole = 'Chief Institutional Administrator',
-  userName = 'Institutional Administrator',
-  userAvatar = 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=150&auto=format&fit=crop&q=80'
+  userRole = 'Administrator',
+  userName = 'Administrator',
+  userAvatar = ''
 }: AppleDeluxeShellProps) {
   const pathname = usePathname();
   const [displayName, setDisplayName] = useState(userName);
+  const [isSidebarCollapsed, setIsSidebarCollapsed] = useState(false);
+  const [showSignOutConfirm, setShowSignOutConfirm] = useState(false);
+
+  const toggleFullscreen = () => {
+    if (typeof document === 'undefined') return;
+    if (!document.fullscreenElement) {
+      document.documentElement.requestFullscreen().catch(() => {});
+    } else {
+      if (document.exitFullscreen) {
+        document.exitFullscreen().catch(() => {});
+      }
+    }
+  };
+
+  const handleSignOut = () => {
+    if (typeof window !== 'undefined') {
+      localStorage.removeItem('admin_token');
+      localStorage.removeItem('token');
+      localStorage.removeItem('admin_name');
+      window.location.href = '/';
+    }
+  };
 
   useEffect(() => {
     if (userName) setDisplayName(userName);
@@ -144,8 +166,8 @@ export default function AppleDeluxeShell({
   const [currentAlert, setCurrentAlert] = useState<CampusAlert>({
     id: 'init-admin',
     type: 'attendance_submission',
-    title: 'Institutional Network Synchronized',
-    detail: 'Administrative monitoring active across all departments',
+    title: 'Smart Attendance',
+    detail: 'Loading today’s campus update…',
     time: 'Live',
     badge: 'Active'
   });
@@ -155,6 +177,21 @@ export default function AppleDeluxeShell({
   const isFirstFetch = useRef<boolean>(true);
   const eventIndexRef = useRef<number>(0);
   const [progressKey, setProgressKey] = useState(0);
+
+  // Last-7-days notification history (real data, no mocks)
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const [historyItems, setHistoryItems] = useState<any[]>([]);
+  const [historyLoading, setHistoryLoading] = useState(false);
+  const loadHistory = async () => {
+    setHistoryLoading(true);
+    try {
+      const res = await authFetch(`${API_BASE_URL}/notifications/recent?days=7`);
+      setHistoryItems(res.ok ? await res.json() : []);
+    } catch (e) {
+      setHistoryItems([]);
+    }
+    setHistoryLoading(false);
+  };
 
   const triggerNotification = (alert: CampusAlert) => {
     setCurrentAlert(alert);
@@ -177,6 +214,31 @@ export default function AppleDeluxeShell({
     }
 
     // Poll live telemetry events for admin-portal (Genuine real-time institutional events)
+
+    // Real, date-driven special-day / festival feed (no mock data).
+    const fetchSpecialDay = async () => {
+      try {
+        const res = await authFetch(`${API_BASE_URL}/calendar/special-day`);
+        if (res.ok) {
+          const sd = await res.json();
+          if (sd && sd.headline) {
+            setCurrentAlert({
+              id: `special-${sd.date}`,
+              type: 'holiday_alert',
+              title: sd.tag === 'NATIONAL' ? 'National Day' : 'Campus Calendar',
+              detail: sd.headline,
+              time: sd.weekday || 'Today',
+              badge: sd.tag || 'Today'
+            });
+          }
+        }
+      } catch (err) {
+        // Keep the last real alert if the calendar feed is unreachable.
+      }
+    };
+
+    fetchSpecialDay();
+    const specialDayInterval = setInterval(fetchSpecialDay, 1800000);
 
     const fetchLiveEvents = async () => {
       try {
@@ -212,9 +274,21 @@ export default function AppleDeluxeShell({
       }
     };
     window.addEventListener('campus-notification', handleCustomNotification);
+    const handleLiveUpdate = (e: Event) => {
+      const domains: string[] = (e as CustomEvent<{ domains?: string[] }>).detail?.domains || ['*'];
+      if (domains.includes('*') || domains.includes('calendar') || domains.includes('settings')) {
+        fetchSpecialDay();
+      }
+      if (domains.includes('*') || domains.some(d => ['notifications', 'grievances', 'operations', 'attendance', 'sessions', 'calendar'].includes(d))) {
+        fetchLiveEvents();
+      }
+    };
+    window.addEventListener('campus-live-update', handleLiveUpdate);
     return () => {
       clearInterval(interval);
+      clearInterval(specialDayInterval);
       window.removeEventListener('campus-notification', handleCustomNotification);
+      window.removeEventListener('campus-live-update', handleLiveUpdate);
       if (timerRef.current) clearTimeout(timerRef.current);
     };
   }, []);
@@ -226,7 +300,7 @@ export default function AppleDeluxeShell({
     { label: 'Students', href: '/directory', icon: Users },
     { label: 'Faculty', href: '/directory?tab=faculty', icon: GraduationCap },
     { label: 'Reports', href: '/defaulters', icon: AlertTriangle },
-    { label: 'Governance', href: '/governance', icon: Mail },
+    { label: 'Notices & Emails', href: '/governance', icon: Mail },
     { label: 'Settings', href: '/settings', icon: Settings },
   ];
 
@@ -236,17 +310,17 @@ export default function AppleDeluxeShell({
   return (
     <div className="min-h-screen bg-[#FAF7F2] text-stone-900 flex flex-col items-center py-6 px-3 sm:px-6 relative">
       
-      {/* 🏝️ Apple Dynamic Island Notification Capsule */}
-      <div className="fixed top-3.5 z-50 pointer-events-none flex justify-center w-full px-4">
+      {/* 🏝️ Apple Dynamic Island Top Shield Bar (Protects page titles from overlapping on scroll) */}
+      <div className="fixed top-0 left-0 right-0 h-14 bg-[#FAF7F2]/90 backdrop-blur-xl border-b border-stone-200/50 z-50 flex items-center justify-center px-4 pointer-events-none transition-all">
         <motion.div
           layout
           initial={{ scale: 0.95, opacity: 0 }}
           animate={{ scale: 1, opacity: 1 }}
           transition={{ type: 'spring', stiffness: 450, damping: 32 }}
-          onClick={() => setIsExpanded(prev => !prev)}
-          className={`pointer-events-auto bg-[#0B0C0E]/95 text-white backdrop-blur-2xl shadow-[0_12px_36px_rgba(0,0,0,0.35)] border border-white/12 flex items-center justify-between cursor-pointer select-none transition-all duration-300 relative overflow-hidden ${
+          onClick={() => { setIsExpanded(prev => !prev); setHistoryOpen(prev => !prev); if (!historyOpen) loadHistory(); }}
+          className={`pointer-events-auto bg-[#0B0C0E]/95 text-white backdrop-blur-2xl shadow-[0_8px_24px_rgba(0,0,0,0.25)] border border-white/12 flex items-center justify-between cursor-pointer select-none transition-all duration-300 relative overflow-hidden ${
             isExpanded 
-              ? 'px-4 py-2.5 rounded-[24px] min-w-[340px] sm:min-w-[440px] max-w-lg' 
+              ? 'px-4 py-2.5 rounded-[22px] min-w-[340px] sm:min-w-[440px] max-w-lg' 
               : 'px-3.5 py-1.5 rounded-full w-auto hover:scale-105'
           }`}
         >
@@ -260,7 +334,7 @@ export default function AppleDeluxeShell({
                 exit={{ opacity: 0, scale: 0.8 }}
                 transition={{ duration: 0.2 }}
                 className="flex items-center space-x-2.5 py-0.5"
-                title="Campus Alert Capsule • Click to preview latest notification"
+                title="Latest campus update • Click to preview"
               >
                 <div className="relative flex items-center justify-center">
                   <span className="w-2 h-2 rounded-full bg-emerald-400"></span>
@@ -329,8 +403,34 @@ export default function AppleDeluxeShell({
         </motion.div>
       </div>
 
+      {historyOpen && (
+        <div className="fixed top-14 left-1/2 -translate-x-1/2 z-50 w-[92vw] max-w-md max-h-[70vh] overflow-y-auto bg-white/95 backdrop-blur-xl border border-stone-200 rounded-2xl shadow-2xl p-3">
+          <div className="flex items-center justify-between px-1 pb-2 sticky top-0 bg-white/95">
+            <span className="text-xs font-bold text-stone-700 uppercase tracking-wide">Last 7 days</span>
+            <button onClick={() => setHistoryOpen(false)} className="text-xs text-stone-400 hover:text-stone-700 font-semibold">Close</button>
+          </div>
+          {historyLoading ? (
+            <p className="text-xs text-stone-400 px-1 py-3">Loading…</p>
+          ) : historyItems.length === 0 ? (
+            <p className="text-xs text-stone-400 px-1 py-3">No notifications in the last 7 days.</p>
+          ) : (
+            <ul className="space-y-2">
+              {historyItems.map((n: any) => (
+                <li key={n.id} className="rounded-xl bg-stone-50 border border-stone-200/70 px-3 py-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[11px] font-bold text-stone-800 truncate">{n.title}</span>
+                    <span className="text-[10px] text-stone-400 shrink-0">{n.date}</span>
+                  </div>
+                  <p className="text-[11px] text-stone-500 leading-snug mt-0.5">{n.detail}</p>
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      )}
+
       {/* 💻 macOS Floating Deluxe Window Container */}
-      <div className="w-full max-w-7xl mt-10 md:mt-12 mb-20 md:mb-6 bg-white/95 rounded-[24px] sm:rounded-[32px] border border-stone-200/80 shadow-[0_25px_60px_-15px_rgba(0,0,0,0.08)] overflow-hidden flex flex-col md:flex-row min-h-[calc(100dvh-5rem)] md:min-h-[calc(100dvh-6rem)] backdrop-blur-xl transition-all duration-300 ease-[cubic-bezier(0.16,1,0.3,1)]">
+      <div className="w-full max-w-7xl mt-16 sm:mt-20 md:mt-20 mb-20 md:mb-6 bg-white/95 rounded-[24px] sm:rounded-[32px] border border-stone-200/80 shadow-[0_25px_60px_-15px_rgba(0,0,0,0.08)] overflow-hidden flex flex-col md:flex-row min-h-[calc(100dvh-5rem)] md:min-h-[calc(100dvh-6rem)] backdrop-blur-xl transition-all duration-300 ease-[cubic-bezier(0.16,1,0.3,1)]">
         
         {/* Mobile / Cover Screen Glass Header (< md) */}
         <header className="md:hidden w-full flex items-center justify-between px-4 py-3 bg-[#FAF7F2]/80 border-b border-stone-200/70 backdrop-blur-md">
@@ -359,23 +459,53 @@ export default function AppleDeluxeShell({
               <Search className="h-3.5 w-3.5" />
               <span className="text-[10px] font-semibold text-stone-500">⌘K</span>
             </button>
-            <img 
-              src={userAvatar} 
-              alt={displayName} 
-              className="h-7 w-7 rounded-full object-cover border border-stone-300 shadow-2xs"
-            />
+            {userAvatar && !userAvatar.includes('unsplash.com') ? (
+              <img 
+                src={userAvatar} 
+                alt={displayName} 
+                className="h-7 w-7 rounded-full object-cover border border-stone-300 shadow-2xs"
+              />
+            ) : (
+              <div className="h-7 w-7 rounded-full bg-stone-800 text-white font-bold text-[10px] flex items-center justify-center shrink-0 border border-stone-300 shadow-2xs">
+                {(displayName || 'AD').split(' ').filter(Boolean).map(n => n[0]).slice(0, 2).join('').toUpperCase()}
+              </div>
+            )}
           </div>
         </header>
 
-        {/* Adaptive macOS Rail Sidebar (Hidden on mobile/cover, w-20 on Fold Unfolded / Tablets, w-60 on Desktop) */}
-        <aside className="hidden md:flex md:w-20 lg:w-60 bg-[#FAF7F2]/60 border-b md:border-b-0 md:border-r border-stone-200/70 p-3 lg:p-5 flex-col justify-between shrink-0 transition-all duration-300 ease-[cubic-bezier(0.16,1,0.3,1)]">
+        {/* Adaptive macOS Rail Sidebar */}
+        <aside className={`hidden md:flex ${isSidebarCollapsed ? 'md:w-16 lg:w-16' : 'md:w-20 lg:w-60'} bg-[#FAF7F2]/60 border-b md:border-b-0 md:border-r border-stone-200/70 p-3 lg:p-5 flex-col justify-between shrink-0 transition-all duration-300 ease-[cubic-bezier(0.16,1,0.3,1)]`}>
           
           <div>
-            {/* macOS Window Traffic Light Controls */}
-            <div className="flex items-center justify-center lg:justify-start space-x-2 mb-8 pt-1 lg:pl-1">
-              <span className="h-3 w-3 rounded-full bg-[#FF5F56] border border-[#E0443E] shadow-2xs inline-block"></span>
-              <span className="h-3 w-3 rounded-full bg-[#FFBD2E] border border-[#DEA123] shadow-2xs inline-block"></span>
-              <span className="h-3 w-3 rounded-full bg-[#27C93F] border border-[#1AAB29] shadow-2xs inline-block"></span>
+            {/* Functional macOS Window Traffic Light Controls */}
+            <div className="flex items-center justify-center lg:justify-start space-x-2 mb-8 pt-1 lg:pl-1 group/traffic">
+              {/* Red: Sign Out */}
+              <button
+                type="button"
+                onClick={() => setShowSignOutConfirm(true)}
+                title="Sign Out / Exit"
+                className="h-3 w-3 rounded-full bg-[#FF5F56] border border-[#E0443E] shadow-2xs flex items-center justify-center text-[8px] font-bold text-stone-900 opacity-90 hover:opacity-100 transition cursor-pointer"
+              >
+                <span className="opacity-0 group-hover/traffic:opacity-100 transition-opacity">✕</span>
+              </button>
+              {/* Yellow: Toggle Sidebar Collapse */}
+              <button
+                type="button"
+                onClick={() => setIsSidebarCollapsed(prev => !prev)}
+                title={isSidebarCollapsed ? "Expand Sidebar" : "Collapse Sidebar (Focus Mode)"}
+                className="h-3 w-3 rounded-full bg-[#FFBD2E] border border-[#DEA123] shadow-2xs flex items-center justify-center text-[8px] font-bold text-stone-900 opacity-90 hover:opacity-100 transition cursor-pointer"
+              >
+                <span className="opacity-0 group-hover/traffic:opacity-100 transition-opacity">−</span>
+              </button>
+              {/* Green: Fullscreen Toggle */}
+              <button
+                type="button"
+                onClick={toggleFullscreen}
+                title="Toggle Fullscreen"
+                className="h-3 w-3 rounded-full bg-[#27C93F] border border-[#1AAB29] shadow-2xs flex items-center justify-center text-[7px] font-bold text-stone-900 opacity-90 hover:opacity-100 transition cursor-pointer"
+              >
+                <span className="opacity-0 group-hover/traffic:opacity-100 transition-opacity">⤢</span>
+              </button>
             </div>
 
             {/* Sidebar Navigation Items */}
@@ -405,11 +535,17 @@ export default function AppleDeluxeShell({
           {/* Bottom User Profile Chip */}
           <div className="pt-4 lg:pt-6 border-t border-stone-200/60 mt-6 flex items-center justify-center lg:justify-between transition-all duration-200">
             <div className="flex items-center space-x-3 min-w-0">
-              <img 
-                src={userAvatar} 
-                alt={displayName} 
-                className="h-8 w-8 rounded-full object-cover border border-stone-200 shrink-0 shadow-2xs"
-              />
+              {userAvatar && !userAvatar.includes('unsplash.com') ? (
+                <img 
+                  src={userAvatar} 
+                  alt={displayName} 
+                  className="h-8 w-8 rounded-full object-cover border border-stone-200 shrink-0 shadow-2xs"
+                />
+              ) : (
+                <div className="h-8 w-8 rounded-full bg-stone-800 text-white font-bold text-xs flex items-center justify-center shrink-0 border border-stone-300 shadow-2xs">
+                  {(displayName || 'AD').split(' ').filter(Boolean).map(n => n[0]).slice(0, 2).join('').toUpperCase()}
+                </div>
+              )}
               <div className="min-w-0 flex-1 hidden lg:block">
                 <p className="text-xs font-bold text-stone-900 truncate">{displayName}</p>
                 <p className="text-[10px] text-teal-700 font-medium truncate">{userRole}</p>
@@ -435,7 +571,7 @@ export default function AppleDeluxeShell({
           { label: 'Dashboard', href: '/dashboard', icon: LayoutDashboard },
           { label: 'Depts', href: '/departments', icon: Building2 },
           { label: 'Students', href: '/directory', icon: Users },
-          { label: 'Reports', href: '/defaulters', icon: AlertTriangle },
+    { label: 'Defaulters', href: '/defaulters', icon: AlertTriangle },
           { label: 'Settings', href: '/settings', icon: Settings },
         ].map((item) => {
           const Icon = item.icon;
@@ -464,6 +600,39 @@ export default function AppleDeluxeShell({
 
       {/* Global Spotlight Search Modal */}
       <SpotlightSearch />
+
+      {/* Sign Out Confirmation Modal */}
+      {showSignOutConfirm && (
+        <div className="fixed inset-0 z-[9999] flex items-center justify-center p-4 bg-stone-900/60 backdrop-blur-xs">
+          <div className="bg-white rounded-3xl max-w-sm w-full p-6 border border-stone-200 shadow-2xl space-y-4">
+            <div className="flex items-center space-x-3">
+              <div className="h-10 w-10 rounded-2xl bg-rose-50 text-rose-600 flex items-center justify-center font-bold">
+                ✕
+              </div>
+              <div>
+                <h3 className="font-bold text-stone-900 text-sm">Sign Out Confirmation</h3>
+                <p className="text-xs text-stone-500">Are you sure you want to end your administrative session?</p>
+              </div>
+            </div>
+            <div className="flex items-center justify-end space-x-2 pt-2 border-t border-stone-100">
+              <button
+                type="button"
+                onClick={() => setShowSignOutConfirm(false)}
+                className="px-4 py-2 rounded-xl border border-stone-200 text-xs font-semibold text-stone-700 hover:bg-stone-50 transition cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={handleSignOut}
+                className="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold transition shadow-xs cursor-pointer"
+              >
+                Sign Out Now
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Footer Info */}
       <footer className="mt-4 md:mt-8 pb-16 md:pb-0 text-center text-xs text-stone-400 font-medium transition-all">

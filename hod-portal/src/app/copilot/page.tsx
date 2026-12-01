@@ -39,8 +39,8 @@ export default function HODCopilotPage() {
     {
       id: 'init-1',
       role: 'model',
-      content: 'Hello HOD! I am your **Department AI Copilot** powered by live academic database telemetry.\n\nI can instantly tell you:\n- **Today\'s absentees** with student names, roll numbers, and lecture timings\n- **Defaulter students (< 75%)** across all departmental batches\n- **Real-time class turnouts** and lecture status\n- **Pending student grievances** awaiting review\n\nAsk me anything or choose a quick query below!',
-      source: 'Executive AI Copilot',
+      content: 'Hello! I am your **Department Assistant**, connected to your live attendance records.\n\nI can help you check:\n- **Today’s absentees** with student names, roll numbers, and class timings\n- **Students below 75%** across batches\n- **Live class turnouts** and session updates\n- **Pending student grievances** awaiting review\n\nAsk me anything or choose a quick question below!',
+      source: 'Department Assistant',
       timestamp: 'Just now'
     }
   ]);
@@ -92,7 +92,7 @@ export default function HODCopilotPage() {
       id: `u-${Date.now()}`,
       role: 'user',
       content: query,
-      timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+      timestamp: new Date().toLocaleTimeString('en-IN', { timeZone: 'Asia/Kolkata', hour: '2-digit', minute: '2-digit' })
     };
 
     setMessages(prev => [...prev, userMsg]);
@@ -120,8 +120,8 @@ export default function HODCopilotPage() {
           id: `b-${Date.now()}`,
           role: 'model',
           content: data.reply || 'Data retrieved successfully.',
-          source: data.source || 'Executive AI Engine',
-          timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+          source: data.source || 'Department AI',
+          timestamp: new Date().toLocaleTimeString('en-IN', { timeZone: 'Asia/Kolkata', hour: '2-digit', minute: '2-digit' })
         };
         setMessages(prev => [...prev, botMsg]);
       } else {
@@ -132,8 +132,8 @@ export default function HODCopilotPage() {
         id: `fb-${Date.now()}`,
         role: 'model',
         content: `Could not retrieve live response. Please ensure you are connected to the network.\n\nYour department **${deptInfo.department}** currently has **${deptInfo.enrolled}** students enrolled with a verified turnout of **${deptInfo.turnout}**.`,
-        source: 'Executive Copilot Fallback',
-        timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+        source: 'Department AI',
+        timestamp: new Date().toLocaleTimeString('en-IN', { timeZone: 'Asia/Kolkata', hour: '2-digit', minute: '2-digit' }),
         isError: true
       };
       setMessages(prev => [...prev, fallbackMsg]);
@@ -143,7 +143,7 @@ export default function HODCopilotPage() {
   };
 
   const quickQuestions = [
-    'Aaj kitne students absent hain aur unke naam kya hain?',
+    'List all absent students today with roll numbers and subjects',
     'Show me all defaulters below 75% attendance',
     'What is today\'s turnout and session summary?',
     'Are there any pending grievances to resolve?'

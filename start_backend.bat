@@ -4,7 +4,6 @@ color 0a
 cls
 echo ===============================================================================
 echo       SMART ATTENDANCE SYSTEM - FASTAPI BACKEND & BIOMETRICS ENGINE
-echo                        Created by Ronak Agrawal
 echo ===============================================================================
 echo.
 echo Starting FastAPI Backend Server on http://localhost:8000 ...

@@ -17,7 +17,7 @@ import {
   Loader2,
   CornerDownLeft
 } from 'lucide-react';
-import { API_BASE_URL, authFetch } from '@/lib/api';
+import { API_BASE_URL, authFetch, getPortalUrl } from '@/lib/api';
 
 interface SearchItem {
   type: 'page' | 'student' | 'faculty' | 'subject';
@@ -29,12 +29,12 @@ interface SearchItem {
 }
 
 const DEFAULT_COMMANDS: SearchItem[] = [
-  { type: 'page', title: 'Dashboard Overview', subtitle: 'Live campus turnout & aggregate metrics', url: '/dashboard', category: 'Quick Navigation' },
-  { type: 'page', title: 'Student & Faculty Directory', subtitle: 'Full CRUD across students, faculty & HOD accounts', url: '/directory', category: 'Quick Navigation' },
+  { type: 'page', title: 'Dashboard Overview', subtitle: 'Live attendance overview', url: '/dashboard', category: 'Quick Navigation' },
+  { type: 'page', title: 'Student & Faculty Directory', subtitle: 'Manage students, faculty & HOD accounts', url: '/directory', category: 'Quick Navigation' },
   { type: 'page', title: 'Engineering Departments', subtitle: 'CSE, IT, ECE & Mechanical departmental data', url: '/departments', category: 'Quick Navigation' },
   { type: 'page', title: 'Defaulter Action Roster (<75%)', subtitle: 'Students below 75% attendance threshold', url: '/defaulters', category: 'Quick Navigation' },
-  { type: 'page', title: 'Institutional Governance', subtitle: 'Official notices, alerts and term management', url: '/governance', category: 'Quick Navigation' },
-  { type: 'page', title: 'Master Console Settings', subtitle: 'Institutional thresholds & admin credentials', url: '/settings', category: 'Quick Navigation' },
+  { type: 'page', title: 'Holidays & Notices', subtitle: 'Official holidays, notices and term control', url: '/governance', category: 'Quick Navigation' },
+  { type: 'page', title: 'Settings', subtitle: 'Attendance thresholds & account settings', url: '/settings', category: 'Quick Navigation' },
 ];
 
 export interface SpotlightSearchProps {
@@ -145,9 +145,26 @@ export default function SpotlightSearch({ isOpen: propIsOpen, onClose: propOnClo
     return () => clearTimeout(timer);
   }, [query]);
 
+  const resolveAdminUrl = (rawUrl: string): string => {
+    if (!rawUrl || rawUrl.startsWith('http')) return rawUrl;
+    if (rawUrl === '/teacher/register' || rawUrl === '/register') return getPortalUrl(3000, '/register');
+    if (rawUrl === '/teacher') return getPortalUrl(3000, '/teacher');
+    if (rawUrl === '/student') return getPortalUrl(3002);
+    if (rawUrl === '/hod') return getPortalUrl(3003);
+    if (rawUrl === '/teacher/settings') return '/settings';
+    if (rawUrl === '/admin/defaulters') return '/defaulters';
+    if (rawUrl.startsWith('/admin/directory')) return rawUrl.replace('/admin', '');
+    return rawUrl;
+  };
+
   const handleSelect = (url: string) => {
     onClose();
-    router.push(url);
+    const target = resolveAdminUrl(url);
+    if (target.startsWith('http')) {
+      window.open(target, '_blank');
+    } else {
+      router.push(target);
+    }
   };
 
   // Keyboard navigation up / down / enter

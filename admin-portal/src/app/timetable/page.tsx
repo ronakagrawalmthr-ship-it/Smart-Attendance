@@ -23,6 +23,7 @@ import {
   ArrowLeft,
 } from 'lucide-react';
 import { API_BASE_URL, authFetchWithRetry } from '@/lib/api';
+import { useLiveSyncRefresh } from '@/lib/liveSync';
 import AppleDeluxeShell from '@/components/AppleDeluxeShell';
 
 const DAYS_ORDER = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
@@ -217,6 +218,10 @@ export default function AdminTimetablePage() {
   useEffect(() => {
     fetchConfigAndTimetable();
   }, [selectedBranch, selectedSemester, selectedSection, applyInstitutionWide]);
+
+  useLiveSyncRefresh(() => {
+    fetchConfigAndTimetable();
+  }, ['timetable', 'operations', 'calendar']);
 
   const handleSaveConfig = async (applyToExisting: boolean) => {
     if (!selectedBranch && !applyInstitutionWide) return;

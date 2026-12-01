@@ -267,16 +267,18 @@ export default function StudentEnrollment() {
       // Auto-authenticate student so they can navigate directly to the dashboard
       try {
         const loginIdentifier = formData.email?.trim().toLowerCase() || formData.rollNumber.trim().toUpperCase();
-        const loginPwd = formData.password?.trim() || genPassword || `student1845`;
-        const loginRes = await fetch(`${API_BASE_URL}/api/auth/login`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ email: loginIdentifier, password: loginPwd })
-        });
-        if (loginRes.ok) {
-          const loginData = await loginRes.json();
-          if (typeof window !== 'undefined') {
-            localStorage.setItem('student_token', loginData.access_token);
+        const loginPwd = formData.password?.trim() || genPassword || '';
+        if (loginPwd) {
+          const loginRes = await fetch(`${API_BASE_URL}/api/auth/login`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ email: loginIdentifier, password: loginPwd })
+          });
+          if (loginRes.ok) {
+            const loginData = await loginRes.json();
+            if (typeof window !== 'undefined') {
+              localStorage.setItem('student_token', loginData.access_token);
+            }
           }
         }
       } catch {
@@ -297,19 +299,19 @@ export default function StudentEnrollment() {
       }
     } catch (err: any) {
       setStatus('error');
-      setErrorMessage(err.message || 'An error occurred during facial vector extraction.');
+      setErrorMessage(err.message || 'Could not process your face photo. Please try again in good light.');
     } finally {
       setIsSubmitting(false);
     }
   };
 
   return (
-    <AppleDeluxeShell studentName={formData.fullName || 'Student'} rollNumber={formData.rollNumber || 'ROLL-NEW'}>
+    <AppleDeluxeShell studentName={formData.fullName || 'Student'} rollNumber={formData.rollNumber || ''}>
       <div className="w-full space-y-6">
         <div className="text-center space-y-2">
           <div className="inline-flex items-center space-x-2 px-3 py-1 rounded-full bg-stone-200/70 border border-stone-300/60 text-stone-800 text-xs font-semibold">
             <ScanFace className="h-3.5 w-3.5 text-stone-700" />
-            <span>Biometric Self-Onboarding</span>
+            <span>Face Registration</span>
           </div>
           <h1 className="text-3xl font-bold text-stone-900 tracking-tight">Student Face Enrollment</h1>
           <p className="text-xs text-stone-500 max-w-xl mx-auto">
@@ -349,7 +351,7 @@ export default function StudentEnrollment() {
               <div className="flex justify-between items-center text-xs text-stone-600">
                 <span>Account Login Password:</span>
                 <span className="font-mono font-bold text-amber-900 bg-amber-50 px-2.5 py-0.5 rounded-lg border border-amber-200">
-                  {generatedPassword || formData.password || 'student1845'}
+                  {generatedPassword || formData.password || 'Set on login'}
                 </span>
               </div>
               {generatedPassword && (

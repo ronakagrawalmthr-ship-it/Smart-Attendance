@@ -280,11 +280,13 @@ def get_today_timetable(
     branch: Optional[str] = None,
     semester: Optional[int] = None,
     section: Optional[str] = None,
+    day: Optional[str] = None,
     db: Session = Depends(database.get_db),
     current_user: Optional[models.User] = Depends(get_current_user_optional)
 ):
     """
     Returns today's active schedule for student or teacher, with live ongoing indicators.
+    Supports previewing a specific day via `?day=Monday`.
     """
     # Auto-resolve from student profile if not provided
     if (not branch or not semester) and current_user and current_user.student_profile:
@@ -305,8 +307,15 @@ def get_today_timetable(
             section = "A"
 
     today_name = today_ist_day_name()
-    # If today is Sunday, show Monday as next preview
-    effective_day = today_name if today_name in DAYS_ORDER else "Monday"
+    # Resolve requested day or fallback to today (or Monday if Sunday)
+    if day and day.capitalize() in DAYS_ORDER:
+        effective_day = day.capitalize()
+    elif today_name in DAYS_ORDER:
+        effective_day = today_name
+    else:
+        effective_day = "Monday"
+
+    is_preview = (effective_day != today_name)
 
     slots = db.query(models.TimetableSlot).filter(
         models.TimetableSlot.branch == branch,
@@ -331,9 +340,15 @@ def get_today_timetable(
         s_min = parse_time_str_to_minutes(s.start_time) or 0
         e_min = parse_time_str_to_minutes(s.end_time) or (s_min + 60)
 
-        is_ongoing = s_min <= now_mins <= e_min
-        is_past = now_mins > e_min
-        is_upcoming = now_mins < s_min
+        if is_preview:
+            # Future/preview days have not happened yet - never mark them concluded
+            is_ongoing = False
+            is_past = False
+            is_upcoming = True
+        else:
+            is_ongoing = s_min <= now_mins <= e_min
+            is_past = now_mins > e_min
+            is_upcoming = now_mins < s_min
 
         items.append({
             "id": s.id,
@@ -365,8 +380,9 @@ def get_today_timetable(
         "success": True,
         "current_date": today_ist_formatted(),
         "current_time": format_time_ist(now),
+        "today_day": today_name,
         "day_of_week": effective_day,
-        "is_preview_day": effective_day != today_name,
+        "is_preview_day": is_preview,
         "is_sunday": today_name == "Sunday",
         "is_saturday": today_name == "Saturday",
         "is_holiday": bool(holiday_today),
@@ -803,44 +819,44 @@ Respond ONLY in valid raw JSON with no markdown backticks, with these exact keys
     # Resilient Deterministic Fallback
     if holiday_title:
         return {
-            "headline": f"Official Holiday Notice: {holiday_title} - College Closed Today.",
+            "headline": f"Official Holiday Notice: {holiday_title} - Campus Closed Today.",
             "status_badge": "Holiday Recess",
-            "executive_summary": f"Aaj university me {holiday_title} ki official chhutti hai. Aapka current attendance record {pct}% par safely maintained hai.",
-            "today_gameplan": "Aaj koi regular lectures schedule nahi hain. Self-study karein aur upcoming practical slots ke liye prepare karein.",
-            "recovery_step": f"Aapka standing {pct}% hai ({safe_bunks} safe bunks available). Chhutti ke baad classes normally resume hongi.",
+            "executive_summary": f"The institution is observing {holiday_title} today. Your current attendance record is securely maintained at {pct}%.",
+            "today_gameplan": "No regular lectures are scheduled today. Utilize this time for self-directed study and coursework preparation.",
+            "recovery_step": f"Current attendance standing: {pct}% ({safe_bunks} safe absence margin). Standard academic schedule resumes on the next working day.",
             "quick_tips": [
-                f"Official Holiday: {holiday_title}.",
-                "Next working day ka timetable check karein.",
-                "Upcoming assignments complete karein."
+                f"Official Institutional Holiday: {holiday_title}.",
+                "Check the upcoming timetable schedule for next working day.",
+                "Review academic assignments and lab preparation."
             ],
             "source": "Institutional Academic Advisor Engine"
         }
 
     if pct >= 75.0:
         return {
-            "headline": f"Great Job {student_name}! Your Academic Standing is in the Safe Zone.",
-            "status_badge": "Rest Eligible" if safe_bunks > 0 else "Safe Standing",
-            "executive_summary": f"Aapka attendance record {pct}% par strong hai. Aap bina kisi exam debarment risk ke aage badh rahe hain.",
-            "today_gameplan": f"Aaj ke timetable me se primary core lecture zaroor attend karein taaki aapka buffer margin bana rahe.",
-            "recovery_step": f"Aap safe zone me hain aur zaroorat padne par {safe_bunks} lecture miss kar sakte hain bina cutoff (<75%) gire.",
+            "headline": f"Commendable Attendance {student_name}: Academic Standing in Safe Zone.",
+            "status_badge": "Eligible" if safe_bunks > 0 else "Safe Standing",
+            "executive_summary": f"Your attendance is maintained at {pct}%, well clear of the mandatory 75% examination threshold with zero debarment risk.",
+            "today_gameplan": "Attend all scheduled core lectures and practical labs to maintain your safe margin.",
+            "recovery_step": f"You are in the safe zone with an absence cushion of {safe_bunks} lecture(s) without dropping below 75%.",
             "quick_tips": [
-                "Aaj ke dynamic QR ko class shuru hote hi scan kar lein.",
-                "Upcoming practicals aur lab slots ko priority dein.",
-                "Current momentum maintain rakhein final exam clearance ke liye."
+                "Scan the dynamic attendance QR promptly at the start of each lecture.",
+                "Prioritize departmental lab sessions and practical demonstrations.",
+                "Maintain consistent attendance to maximize internal assessment scores."
             ],
             "source": "Institutional Academic Advisor Engine"
         }
     else:
         return {
-            "headline": f"Priority Alert {student_name}: Attendance Recovery Required ({pct}%).",
+            "headline": f"Attendance Advisory for {student_name}: Recovery Required ({pct}%).",
             "status_badge": "Debarment Risk",
-            "executive_summary": f"Aapki current attendance {pct}% cutoff se thodi kam hai. Agle kuch din focus karke aap ise 75% ke upar la sakte hain.",
-            "today_gameplan": f"Aaj ki sabhi scheduled classes attend karein taaki score turant improve hona shuru ho sake.",
-            "recovery_step": f"Aapko agle {needed_classes} consecutive lectures bina kisi absence ke attend karne honge eligibility restore karne ke liye.",
+            "executive_summary": f"Your current attendance of {pct}% is below the mandatory 75% institutional requirement. Immediate recovery is advised.",
+            "today_gameplan": "Attend all scheduled lectures and practical sessions today to immediately begin boosting your percentage.",
+            "recovery_step": f"You need to attend the next {needed_classes} consecutive lectures without absence to restore 75% eligibility.",
             "quick_tips": [
-                "Class me faculty ka dynamic QR turant scan karein.",
-                "Agar medical leave valid hai toh HOD desk par apply karein.",
-                "Har class ke baad student portal me apna live rest margin check karein."
+                "Scan the faculty dynamic QR promptly in every class.",
+                "Submit official medical or duty documentation via the Grievance portal if applicable.",
+                "Track your recovery progress daily on the student academic portal."
             ],
             "source": "Institutional Academic Advisor Engine"
         }
@@ -1083,46 +1099,45 @@ GUIDELINES:
         if pct >= 75:
             new_pct = round(((attended) / (total + 1)) * 100, 1) if total > 0 else 80.0
             return (
-                f"**Rest Allowance Analysis for {student_name}:**\n\n"
-                f"Aapki current attendance **{pct}%** ({attended}/{total} classes) hai. "
-                f"Aapke paas abhi **{safe_bunks} classes ka safe bunk buffer** available hai.\n\n"
-                f"- Agar aap aaj 1 class skip karte hain, toh aapki attendance **{new_pct}%** ho jayegi (jo ki 75% cutoff se safe hai).\n"
-                f"- **Recommendation:** Core subjects aur practical labs miss na karein, but emergency me aap 1 lecture bina kisi risk ke skip kar sakte hain!",
+                f"**Attendance Standing Analysis for {student_name}:**\n\n"
+                f"Your verified attendance is currently **{pct}%** ({attended}/{total} classes attended). "
+                f"You have a **safe absence cushion of {safe_bunks} lecture(s)** above the mandatory 75% threshold.\n\n"
+                f"- If you miss 1 class, your projected attendance will adjust to **{new_pct}%** (which remains safely above 75%).\n"
+                f"- **Recommendation:** Maintain attendance across all practical labs and core subjects to protect your margin.",
                 "Campus Copilot Engine (Local AI)"
             )
         else:
             return (
-                f"**Debarment Risk Alert for {student_name}:**\n\n"
-                f"Aapki attendance abhi **{pct}%** hai jo ki 75% requirement se kam hai! "
-                f"Aapko kisi bhi halat me classes bunk nahi karni chahiye.\n\n"
-                f"Aapko eligibility restore karne ke liye agle **{needed_classes} lectures continuously attend** karne honge.",
+                f"**Attendance Debarment Advisory for {student_name}:**\n\n"
+                f"Your verified attendance is currently **{pct}%**, which is below the mandatory 75% examination threshold.\n\n"
+                f"You need to attend the next **{needed_classes} consecutive lectures without absence** to restore 75% eligibility.",
                 "Campus Copilot Engine (Local AI)"
             )
     elif any(w in msg_lower for w in ["schedule", "timetable", "class", "today", "aaj", "routine", "lecture"]):
         return (
             f"**Today's Academic Schedule ({today_name}) for {branch} (Sem {semester}-{section}):**\n\n"
             f"{today_schedule_text}\n\n"
-            f"**Tip:** Scan the teacher kiosk dynamic QR within 10 seconds when you reach class!",
+            f"**Tip:** Scan the faculty dynamic QR code within 10 seconds of lecture start.",
             "Campus Copilot Engine (Local AI)"
         )
     elif any(w in msg_lower for w in ["attendance", "percent", "score", "status"]):
         return (
-            f"**Attendance Snapshot for {student_name}:**\n\n"
+            f"**Attendance Summary for {student_name}:**\n\n"
             f"- **Overall Percentage:** **{pct}%**\n"
             f"- **Attended:** {attended} of {total} conducted classes\n"
-            f"- **Status:** {'Safe Standing (Exam Cleared)' if pct >= 75 else 'Debarment Alert (< 75%)'}\n"
-            f"- **Safe Bunk Cushion:** {safe_bunks} lecture(s)\n\n"
-            f"Discipline maintain rakhein internal assessment marks maximize karne ke liye!",
+            f"- **Status:** {'Safe Standing (Eligible)' if pct >= 75 else 'Debarment Advisory (< 75%)'}\n"
+            f"- **Safe Absence Cushion:** {safe_bunks} lecture(s)\n\n"
+            f"Consistent attendance supports internal assessment marks and exam clearance.",
             "Campus Copilot Engine (Local AI)"
         )
     else:
         return (
-            f"Hello {student_name}! Main aapka **Campus AI Copilot** hoon.\n\n"
-            f"Main aapki **attendance ({pct}%)**, **aaj ke timetable**, aur **safe bunk calculations** par live guidance de sakta hoon.\n\n"
-            f"Aap mujhse pooch sakte hain:\n"
-            f"- *'Kya mai aaj ki last class bunk kar sakta hoon?'*\n"
-            f"- *'Aaj meri classes ka schedule kya hai?'*\n"
-            f"- *'85% attendance ke liye kitni classes chahiye?'*",
+            f"Hello {student_name}! I am your **Campus Academic Copilot**.\n\n"
+            f"I can assist you with your **live attendance ({pct}%)**, **today's timetable schedule**, and **safe absence calculations**.\n\n"
+            f"You can ask me questions like:\n"
+            f"- *'Can I miss today's last lecture and stay above 75%?'*\n"
+            f"- *'What is my class schedule today?'*\n"
+            f"- *'How many classes do I need to reach 85% attendance?'*",
             "Campus Copilot Engine (Local AI)"
         )
 

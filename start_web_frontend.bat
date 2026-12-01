@@ -4,7 +4,6 @@ color 0b
 cls
 echo ===============================================================================
 echo     SMART ATTENDANCE SYSTEM - WEB SHOWCASE & TEACHER CONSOLE (PORT 3000)
-echo                        Created by Ronak Agrawal
 echo ===============================================================================
 echo.
 echo Starting Web Frontend & Teacher Console on http://localhost:3000 ...

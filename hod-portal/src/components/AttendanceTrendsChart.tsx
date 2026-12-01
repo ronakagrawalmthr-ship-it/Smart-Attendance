@@ -64,7 +64,7 @@ const CustomTooltip = ({ active, payload, label }: any) => {
           ) : (
             <div className="mt-1 flex items-center space-x-1 text-[10px] font-bold text-rose-600">
               <AlertTriangle className="h-3 w-3" />
-              <span>Defaulter Warning Zone</span>
+              <span>Low Attendance Zone (&lt;75%)</span>
             </div>
           )}
         </div>

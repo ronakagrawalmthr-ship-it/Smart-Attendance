@@ -34,6 +34,7 @@ import {
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { API_BASE_URL, authFetch, authFetchWithRetry, getTodayISTString } from '@/lib/api';
+import { useLiveSyncRefresh } from '@/lib/liveSync';
 import AppleDeluxeShell from '@/components/AppleDeluxeShell';
 
 interface SessionLogItem {
@@ -384,6 +385,10 @@ export default function ClassAttendancePage() {
     fetchAttendanceData();
   }, [selectedBranch, selectedSemester, selectedSection, selectedSubject, selectedTeacher, selectedDate, customDate]);
 
+  useLiveSyncRefresh(() => {
+    fetchAttendanceData();
+  }, ['attendance', 'sessions', 'timetable', 'operations']);
+
   // Client Search Filtering on Sessions Log
   const filteredSessions = useMemo(() => {
     if (!searchQuery.trim()) return sessionsLog;
@@ -554,9 +559,9 @@ export default function ClassAttendancePage() {
           </div>
 
           <div className="rounded-3xl bg-rose-50/70 border border-rose-200/80 p-4 shadow-sm col-span-2 md:col-span-1">
-            <div className="text-[10px] uppercase font-bold text-rose-800">Defaulters (&lt;75%)</div>
+            <div className="text-[10px] uppercase font-bold text-rose-800">Below 75% Attendance</div>
             <div className="text-2xl font-extrabold text-rose-600 mt-1">{summaryStats.defaulters_count || 0}</div>
-            <div className="text-[10px] text-rose-700 mt-0.5 font-medium">Require HOD warning</div>
+            <div className="text-[10px] text-rose-700 mt-0.5 font-medium">Needs HOD follow-up</div>
           </div>
         </div>
 

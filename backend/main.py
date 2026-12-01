@@ -7,7 +7,7 @@ if user_env.exists():
 load_dotenv()
 
 from fastapi import FastAPI, Request
-from routers import auth, students, attendance, management, portal, setup, timetable, websockets, notifications
+from routers import auth, students, attendance, management, portal, setup, timetable, websockets, notifications, calendar
 from slowapi import _rate_limit_exceeded_handler
 from slowapi.errors import RateLimitExceeded
 from limiter import limiter
@@ -34,6 +34,12 @@ logger = logging.getLogger("smart_attendance.startup")
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    # Register active event loop on ws_manager so sync routes and DB hooks can broadcast immediately
+    try:
+        from services.websocket_manager import ws_manager
+        ws_manager.set_event_loop(asyncio.get_running_loop())
+    except Exception:
+        pass
     # Startup
     if os.getenv("ENVIRONMENT") != "test":
         # Safe model creation after full metadata registration
@@ -147,6 +153,8 @@ app.include_router(websockets.router)
 app.include_router(websockets.router, prefix="/api")
 app.include_router(notifications.router)
 app.include_router(notifications.router, prefix="/api")
+app.include_router(calendar.router)
+app.include_router(calendar.router, prefix="/api")
 
 
 @app.get("/")
@@ -160,7 +168,7 @@ def read_root():
         "status": "healthy",
         "service": "Smart Attendance API",
         "version": "1.0.0",
-        "email_service": "Resend Active" if has_email else "Configured (System Ready)"
+        "email_service": "Active" if has_email else "Configured (System Ready)"
     }
 
 if __name__ == "__main__":

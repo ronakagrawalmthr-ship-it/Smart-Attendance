@@ -72,7 +72,7 @@ export default function AdminSettingsPage() {
   }, [showWipeModal, showResetModal]);
 
   // System Infrastructure Health (from backend)
-  const [resendStatus, setResendStatus] = useState('Operational');
+  const [emailServiceStatus, setEmailServiceStatus] = useState('Operational');
   const [dbEngine, setDbEngine] = useState('SQLite Relational Storage');
 
   const fetchSettings = async () => {
@@ -121,7 +121,7 @@ export default function AdminSettingsPage() {
         setCurrentTerm(data.current_term || 'Spring 2026 Academic Term');
         setGlobalThreshold(data.global_attendance_threshold !== undefined ? data.global_attendance_threshold : 75.0);
         setConsecutiveAbsentAlert(data.consecutive_absent_alert !== undefined ? data.consecutive_absent_alert : 3);
-        setResendStatus(data.resend_status || 'Operational');
+        setEmailServiceStatus(data.email_service_status || data.resend_status || 'Operational');
         setDbEngine(data.database_engine || 'SQLite Relational Storage');
       }
     } catch (err) {
@@ -289,7 +289,7 @@ export default function AdminSettingsPage() {
   };
 
   return (
-    <AppleDeluxeShell userRole="Institutional Governance">
+    <AppleDeluxeShell userRole="College Administration">
       <div className="space-y-6">
       {/* Breadcrumb & Navigation */}
       <div className="mb-6 flex items-center justify-between">
@@ -509,8 +509,8 @@ export default function AdminSettingsPage() {
                   </div>
                   <div className="grid grid-cols-2 gap-2 text-xs">
                     <div className="flex items-center space-x-2 text-stone-600">
-                      <Zap className="h-3.5 w-3.5 text-amber-500" />
-                      <span>Resend: <strong className="text-emerald-600">{resendStatus}</strong></span>
+                      <Mail className="h-3.5 w-3.5 text-emerald-600" />
+                      <span>Email Service: <strong className="text-emerald-600">{emailServiceStatus}</strong></span>
                     </div>
                     <div className="flex items-center space-x-2 text-stone-600">
                       <Database className="h-3.5 w-3.5 text-blue-500" />
@@ -584,11 +584,11 @@ export default function AdminSettingsPage() {
               </div>
               <div>
                 <h3 className="text-sm font-bold text-stone-900 flex items-center space-x-2">
-                  <span>Database Governance & Data Lifecycle</span>
-                  <span className="px-2 py-0.5 rounded-full bg-rose-100 text-rose-700 text-[10px] font-bold">Admin Authority</span>
+                  <span>Data Cleanup & Database Reset</span>
+                  <span className="px-2 py-0.5 rounded-full bg-rose-100 text-rose-700 text-[10px] font-bold">Admin Only</span>
                 </h3>
                 <p className="text-xs text-stone-500">
-                  Manage database cleanups, demo data purging, and institutional resets.
+                  Options to clear sample records or reset system data.
                 </p>
               </div>
             </div>
@@ -598,34 +598,34 @@ export default function AdminSettingsPage() {
             {/* Purge Demo Data Box */}
             <div className="p-5 rounded-2xl bg-stone-50 border border-stone-200/80 space-y-3 flex flex-col justify-between">
               <div className="space-y-1.5">
-                <span className="text-xs font-bold text-stone-900 block">🧹 Clean / Purge Demo Records</span>
+                <span className="text-xs font-bold text-stone-900 block">Clear Sample Records</span>
                 <p className="text-[11px] text-stone-500 leading-relaxed">
-                  Deletes all pre-seeded sample students, demo attendance logs, grievances, and test sessions. Retains the Master Admin account and prepares the platform for university students.
+                  Removes pre-seeded demo students, sample attendance logs, and test sessions. Keeps your Admin account, teachers, and departments safe.
                 </p>
               </div>
               <button
                 type="button"
                 onClick={() => setShowWipeModal(true)}
-                className="w-full py-2.5 px-4 rounded-xl bg-amber-500 hover:bg-amber-600 text-white text-xs font-bold transition shadow-xs flex items-center justify-center space-x-2"
+                className="w-full py-2.5 px-4 rounded-xl bg-amber-500 hover:bg-amber-600 text-white text-xs font-bold transition shadow-xs flex items-center justify-center space-x-2 cursor-pointer"
               >
-                <span>Wipe All Demo Records</span>
+                <span>Clear Sample Data</span>
               </button>
             </div>
 
             {/* Factory Reset Box */}
             <div className="p-5 rounded-2xl bg-rose-50/50 border border-rose-200/80 space-y-3 flex flex-col justify-between">
               <div className="space-y-1.5">
-                <span className="text-xs font-bold text-rose-950 block">⚠️ Factory Reset Entire Database</span>
+                <span className="text-xs font-bold text-rose-950 block">Full System Reset</span>
                 <p className="text-[11px] text-rose-700 leading-relaxed">
-                  Permanently deletes all data and unlocks the Day-0 Setup Wizard. Only use this when migrating this installation to an entirely different college or university.
+                  Permanently deletes all data and resets the installation back to the initial setup screen. Use only when re-installing the system.
                 </p>
               </div>
               <button
                 type="button"
                 onClick={() => setShowResetModal(true)}
-                className="w-full py-2.5 px-4 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold transition shadow-xs flex items-center justify-center space-x-2"
+                className="w-full py-2.5 px-4 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold transition shadow-xs flex items-center justify-center space-x-2 cursor-pointer"
               >
-                <span>Factory Reset to Day-0</span>
+                <span>Reset All System Data</span>
               </button>
             </div>
           </div>

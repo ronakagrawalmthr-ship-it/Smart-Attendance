@@ -100,6 +100,64 @@ else:
 
 SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
 
+from sqlalchemy import event as _sa_event
+from sqlalchemy.orm import Session as _SASession
+import time as _time
+
+_TABLE_TO_DOMAINS = {
+    "attendance_logs": ("attendance", "notifications"),
+    "academic_sessions": ("sessions", "attendance"),
+    "timetable_slots": ("timetable",),
+    "subjects": ("timetable", "directory"),
+    "grievances": ("grievances", "notifications", "attendance"),
+    "holidays": ("calendar", "notifications", "operations"),
+    "proxy_assignments": ("operations", "timetable", "notifications"),
+    "parent_notification_logs": ("notifications", "attendance"),
+    "departments": ("directory", "settings"),
+    "student_profiles": ("directory", "students"),
+    "teacher_profiles": ("directory", "faculty"),
+    "users": ("directory", "settings"),
+    "system_settings": ("settings", "calendar"),
+}
+
+
+@_sa_event.listens_for(_SASession, "after_flush")
+def _track_changed_tables_on_flush(session, flush_context):
+    changed = session.info.setdefault("_live_changed_tables", set())
+    for obj in list(session.new) + list(session.dirty) + list(session.deleted):
+        tbl = getattr(obj, "__tablename__", None)
+        if tbl and tbl in _TABLE_TO_DOMAINS:
+            changed.add(tbl)
+
+
+@_sa_event.listens_for(_SASession, "after_commit")
+def _broadcast_changed_domains_on_commit(session):
+    changed_tables = session.info.pop("_live_changed_tables", None)
+    if not changed_tables:
+        return
+    domains = set()
+    for tbl in changed_tables:
+        domains.update(_TABLE_TO_DOMAINS.get(tbl, ()))
+    if not domains:
+        return
+    try:
+        try:
+            from .services.websocket_manager import ws_manager
+        except (ImportError, ValueError):
+            from services.websocket_manager import ws_manager
+        ws_manager.emit_global_sync("DATA_CHANGED", {
+            "domains": sorted(domains),
+            "tables": sorted(changed_tables),
+            "ts": _time.time(),
+        })
+    except Exception:
+        pass
+
+
+@_sa_event.listens_for(_SASession, "after_rollback")
+def _clear_changed_tables_on_rollback(session):
+    session.info.pop("_live_changed_tables", None)
+
 try:
     from sqlalchemy.orm import declarative_base as _declarative_base
 except Exception:  # pragma: no cover

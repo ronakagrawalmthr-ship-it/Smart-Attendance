@@ -4,7 +4,6 @@ color 0d
 cls
 echo ===============================================================================
 echo     SMART ATTENDANCE SYSTEM - EXECUTIVE ADMIN PORTAL (PORT 3001)
-echo                        Created by Ronak Agrawal
 echo ===============================================================================
 echo.
 echo Starting Institutional Admin Portal on http://localhost:3001 ...

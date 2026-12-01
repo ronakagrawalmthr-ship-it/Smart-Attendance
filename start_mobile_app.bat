@@ -4,7 +4,6 @@ color 09
 cls
 echo ===============================================================================
 echo     SMART ATTENDANCE SYSTEM - FACULTY & STUDENT MOBILE APP (EXPO METRO)
-echo                        Created by Ronak Agrawal
 echo ===============================================================================
 echo.
 echo Starting Expo Metro Bundler for Smart Attendance Mobile App...

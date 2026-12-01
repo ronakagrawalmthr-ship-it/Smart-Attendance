@@ -1,7 +1,7 @@
 import pytest
 import json
 from starlette.websockets import WebSocketDisconnect
-from models import User, RoleEnum, AcademicSession, StudentProfile, DevicePushToken
+from models import User, RoleEnum, AcademicSession, StudentProfile, DevicePushToken, Holiday
 from security import get_password_hash, create_access_token
 
 def test_push_token_registration_and_unregister(client, db_session):
@@ -95,3 +95,42 @@ def test_websocket_session_roster_stream(client, db_session):
 
         # Graceful disconnect
         websocket.send_text(json.dumps({"type": "DISCONNECT"}))
+
+
+def test_websocket_global_live_sync_and_version(client, db_session):
+    v_res = client.get("/live/version")
+    assert v_res.status_code == 200
+    initial_version = v_res.json()["version"]
+    assert isinstance(initial_version, int)
+
+    # 1. Reject unauthenticated /ws/live connection
+    with pytest.raises(WebSocketDisconnect) as exc_info:
+        with client.websocket_connect("/ws/live"):
+            pass
+    assert exc_info.value.code == 1008
+
+    # 2. Connect authenticated listener and verify automatic DB commit broadcast
+    auth_token = create_access_token({"sub": "live_observer@campus.edu", "role": "hod"})
+    with client.websocket_connect(f"/ws/live?token={auth_token}") as websocket:
+        hello = json.loads(websocket.receive_text())
+        assert hello["type"] == "LIVE_CONNECTED"
+        assert hello["version"] >= initial_version
+
+        websocket.send_text(json.dumps({"type": "PING"}))
+        pong = json.loads(websocket.receive_text())
+        assert pong["type"] == "PONG"
+
+        # Commit a calendar holiday change and assert automatic live broadcast
+        hol = Holiday(date="2026-12-25", title="Live Sync Verification Holiday", event_type="HOLIDAY")
+        db_session.add(hol)
+        db_session.commit()
+
+        changed = json.loads(websocket.receive_text())
+        assert changed["type"] == "DATA_CHANGED"
+        assert "calendar" in changed["data"]["domains"]
+        assert changed["version"] > initial_version
+
+        websocket.send_text(json.dumps({"type": "DISCONNECT"}))
+
+    v_after = client.get("/live/version").json()["version"]
+    assert v_after > initial_version

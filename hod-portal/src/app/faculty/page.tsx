@@ -13,6 +13,7 @@ import {
   Eye
 } from 'lucide-react';
 import { API_BASE_URL, authFetch } from '@/lib/api';
+import { useLiveSyncRefresh } from '@/lib/liveSync';
 import AppleDeluxeShell from '@/components/AppleDeluxeShell';
 
 export default function FacultyLecturesPage() {
@@ -43,6 +44,10 @@ export default function FacultyLecturesPage() {
   useEffect(() => {
     fetchLectures();
   }, []);
+
+  useLiveSyncRefresh(() => {
+    fetchLectures();
+  }, ['timetable', 'sessions', 'faculty', 'operations']);
 
   const liveCount = sessions.filter(s => s.status && s.status.includes('In Progress')).length;
 

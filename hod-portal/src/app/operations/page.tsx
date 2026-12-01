@@ -21,6 +21,7 @@ import {
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { API_BASE_URL, authFetch, getTodayISTString } from '@/lib/api';
+import { useLiveSyncRefresh } from '@/lib/liveSync';
 import AppleDeluxeShell from '@/components/AppleDeluxeShell';
 
 type TabType = 'dutyleave' | 'holidays' | 'proxy' | 'classtests';
@@ -42,8 +43,8 @@ export default function AcademicOperationsPage() {
   // Form states
   const [odStudentRoll, setOdStudentRoll] = useState('');
   const [odDate, setOdDate] = useState(() => getTodayISTString());
-  const [odEvent, setOdEvent] = useState('Smart India Hackathon Finalist');
-  const [odRemarks, setOdRemarks] = useState('Official College Representation Duty Leave');
+  const [odEvent, setOdEvent] = useState('');
+  const [odRemarks, setOdRemarks] = useState('');
 
   const [holidayTitle, setHolidayTitle] = useState('');
   const [holidayDate, setHolidayDate] = useState(() => getTodayISTString());
@@ -55,7 +56,7 @@ export default function AcademicOperationsPage() {
   const [proxySubTeacher, setProxySubTeacher] = useState<number | null>(null);
   const [proxySubject, setProxySubject] = useState<number | null>(null);
   const [proxyDate, setProxyDate] = useState(() => getTodayISTString());
-  const [proxyReason, setProxyReason] = useState('Attending National Conference / FDP');
+  const [proxyReason, setProxyReason] = useState('');
 
   const showToast = (msg: string) => {
     setToastMessage(msg);
@@ -98,6 +99,10 @@ export default function AcademicOperationsPage() {
   useEffect(() => {
     fetchAllData();
   }, []);
+
+  useLiveSyncRefresh(() => {
+    fetchAllData();
+  }, ['operations', 'calendar', 'timetable', 'attendance']);
 
   // 1. Grant Duty Leave Handler
   const handleGrantDutyLeave = async (e: React.FormEvent) => {

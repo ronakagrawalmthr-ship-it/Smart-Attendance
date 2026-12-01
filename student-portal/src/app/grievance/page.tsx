@@ -6,6 +6,7 @@ import Link from 'next/link';
 import { MessageSquare, CheckCircle2, AlertCircle, ArrowLeft, Send, Clock, ShieldCheck, Paperclip, Upload, FileText, X } from 'lucide-react';
 import { motion } from 'framer-motion';
 import { API_BASE_URL, authFetch, getTodayISTString } from '@/lib/api';
+import { useLiveSyncRefresh } from '@/lib/liveSync';
 import AppleDeluxeShell from '@/components/AppleDeluxeShell';
 
 export default function GrievanceDesk() {
@@ -83,7 +84,7 @@ export default function GrievanceDesk() {
           setPastGrievances(data.map((g: any) => ({
             id: g.id || g.ticket_id,
             ticket_id: g.ticket_id,
-            date: g.date || (g.created_at ? new Date(g.created_at).toLocaleDateString() : 'Recent'),
+            date: g.date || (g.created_at ? new Date(g.created_at).toLocaleDateString('en-IN', { timeZone: 'Asia/Kolkata', day: '2-digit', month: 'short', year: 'numeric' }) : 'Recent'),
             subject: g.subject || g.subject_name,
             reason: g.reason,
             status: g.status,
@@ -106,6 +107,11 @@ export default function GrievanceDesk() {
     fetchStudentContext();
     fetchPastGrievances();
   }, []);
+
+  useLiveSyncRefresh(() => {
+    fetchStudentContext();
+    fetchPastGrievances();
+  }, ['grievances', 'attendance']);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -181,13 +187,13 @@ export default function GrievanceDesk() {
         <div className="text-center space-y-2">
           <div className="inline-flex items-center space-x-2 px-3.5 py-1 rounded-full bg-stone-200/70 border border-stone-300/60 text-stone-800 text-xs font-semibold">
             <MessageSquare className="h-3.5 w-3.5 text-stone-700" />
-            <span>Student Redressal Desk</span>
+            <span>Attendance Help Desk</span>
           </div>
           <h1 className="text-3xl font-bold text-stone-900 tracking-tight">
-            Attendance Grievance & Dispute Center
+            Attendance Correction Request
           </h1>
           <p className="text-xs text-stone-500 max-w-lg mx-auto">
-            Challenge marked absences due to on-duty leaves, technical scanner issues, or medical emergencies with full audit transparency.
+            Report a marked absence caused by official duty, scanner glitches, or medical reasons and track review status clearly.
           </p>
         </div>
 
@@ -196,7 +202,7 @@ export default function GrievanceDesk() {
           <div className="rounded-3xl bg-white/80 border border-stone-200/80 p-8 backdrop-blur-xl shadow-sm space-y-6">
             <h2 className="text-base font-bold text-stone-900 flex items-center space-x-2">
               <Send className="h-4 w-4 text-stone-700" />
-              <span>File New Dispute</span>
+              <span>Submit Attendance Request</span>
             </h2>
 
             {status === 'success' && (
@@ -312,7 +318,7 @@ export default function GrievanceDesk() {
                 className="w-full py-3 px-4 rounded-2xl font-semibold text-xs bg-stone-900 hover:bg-stone-800 text-white shadow-sm transition duration-200 flex items-center justify-center space-x-2 disabled:opacity-50"
               >
                 <Send className="h-3.5 w-3.5" />
-                <span>{isSubmitting ? 'Lodging Grievance...' : 'Submit Grievance to Faculty'}</span>
+                <span>{isSubmitting ? 'Submitting Request...' : 'Send Request to Faculty'}</span>
               </button>
             </form>
           </div>
@@ -321,12 +327,12 @@ export default function GrievanceDesk() {
           <div className="rounded-3xl bg-white/80 border border-stone-200/80 p-8 backdrop-blur-xl space-y-6 shadow-sm">
             <h2 className="text-base font-bold text-stone-900 flex items-center space-x-2">
               <Clock className="h-4 w-4 text-stone-700" />
-              <span>Grievance History & Status</span>
+              <span>Request History & Status</span>
             </h2>
 
             <div className="space-y-4">
               {pastGrievances.length === 0 ? (
-                <p className="text-xs text-stone-400 text-center py-6">No previous grievances lodged.</p>
+                <p className="text-xs text-stone-400 text-center py-6">No previous requests submitted yet.</p>
               ) : (
                 pastGrievances.map((item) => (
                   <div key={item.id} className="p-4 rounded-2xl bg-stone-50/80 border border-stone-200/70 space-y-2">

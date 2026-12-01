@@ -142,7 +142,7 @@ export default function CollegeAnalyticsCharts({
             </span>
           </div>
           <p className="text-xs text-stone-500 mt-1">
-            Real-time departmental attendance rates, 30-day institutional trajectory, and statutory risk distributions.
+            Department attendance rates, 30-day trends, and attendance risk distribution.
           </p>
         </div>
 
@@ -245,7 +245,7 @@ export default function CollegeAnalyticsCharts({
                 unit="%"
               />
               <Tooltip content={<AdminCustomTooltip />} />
-              <ReferenceLine y={75} stroke="#f43f5e" strokeDasharray="4 4" label={{ value: '75% Statutory', fill: '#f43f5e', fontSize: 10, position: 'insideTopLeft' }} />
+              <ReferenceLine y={75} stroke="#f43f5e" strokeDasharray="4 4" label={{ value: '75% Required', fill: '#f43f5e', fontSize: 10, position: 'insideTopLeft' }} />
               <Area 
                 type="monotone" 
                 dataKey="turnout" 

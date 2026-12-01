@@ -4,7 +4,6 @@ color 0b
 cls
 echo ===============================================================================
 echo            SMART ATTENDANCE SYSTEM - 1-CLICK MASTER LAUNCHER
-echo                        Created by Ronak Agrawal
 echo ===============================================================================
 echo.
 echo Starting all backend, frontend, ngrok tunnel, and mobile services...
@@ -33,8 +32,8 @@ start "Smart Attendance - Admin Portal (3001)" cmd /k "cd /d "%~dp0admin-portal"
 echo [5/7] Booting Student Academic Portal (Port 3002)...
 start "Smart Attendance - Student Portal (3002)" cmd /k "cd /d "%~dp0student-portal" && npm run dev -- -H 0.0.0.0 -p 3002"
 
-:: 6. Start HOD Command Hub (Port 3003)
-echo [6/7] Booting HOD Departmental Command Deck (Port 3003)...
+:: 6. Start HOD Portal (Port 3003)
+echo [6/7] Booting HOD Department Portal (Port 3003)...
 start "Smart Attendance - HOD Portal (3003)" cmd /k "cd /d "%~dp0hod-portal" && npm run dev -- -H 0.0.0.0 -p 3003"
 
 :: 7. Start Mobile App (Expo Metro Server & QR Code in Terminal)
@@ -53,13 +52,13 @@ echo  LIVE CLOUD PRODUCTION PORTALS (Vercel):
 echo  - Main Showcase:     https://web-frontend-five-gray.vercel.app
 echo  - Admin Portal:      https://admin-portal-eta-lilac.vercel.app
 echo  - Student Portal:    https://student-portal-one-ruby.vercel.app
-echo  - HOD Command Hub:   https://hod-portal.vercel.app
+echo  - HOD Portal:        https://hod-portal.vercel.app
 echo.
 echo  LOCAL DEVELOPMENT PORTALS:
 echo  - Main Showcase:     http://localhost:3000
 echo  - Admin Portal:      http://localhost:3001
 echo  - Student Portal:    http://localhost:3002
-echo  - HOD Command Hub:   http://localhost:3003
+echo  - HOD Portal:        http://localhost:3003
 echo  - Mobile App:        Expo Terminal is OPEN! Scan the QR Code with Expo Go!
 echo.
 echo  To safely close all services anytime, run: stop_all.bat
