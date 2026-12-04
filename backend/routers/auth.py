@@ -62,6 +62,9 @@ def get_current_user(token: str = Depends(oauth2_scheme), db: Session = Depends(
     except JWTError:
         raise credentials_exception
 
+    if payload.get("type") not in (None, "access"):
+        raise credentials_exception
+
     email: str = payload.get("sub")
     if email is None:
         raise credentials_exception
@@ -80,6 +83,8 @@ def get_current_user_optional(request: Request, db: Session = Depends(database.g
         return None
     try:
         payload = jwt.decode(token, security.SECRET_KEY, algorithms=[security.ALGORITHM])
+        if payload.get("type") not in (None, "access"):
+            return None
         email = payload.get("sub")
         if email:
             return db.query(models.User).filter(models.User.email == email, models.User.is_active == True).first()
@@ -153,6 +158,11 @@ def login_for_access_token(request: Request, form_data: OAuth2PasswordRequestFor
             detail="Incorrect username or password",
             headers={"WWW-Authenticate": "Bearer"},
         )
+    if not user.is_active:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="This account has been deactivated. Contact your institution administrator.",
+        )
     
     access_token_expires = timedelta(minutes=security.ACCESS_TOKEN_EXPIRE_MINUTES)
     access_token = security.create_access_token(
@@ -215,6 +225,11 @@ async def login_json(request: Request, db: Session = Depends(database.get_db)):
             detail="Incorrect password. Please verify your credentials or use Forgot Password.",
             headers={"WWW-Authenticate": "Bearer"},
         )
+    if not user.is_active:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="This account has been deactivated. Contact your institution administrator.",
+        )
         
     access_token_expires = timedelta(minutes=security.ACCESS_TOKEN_EXPIRE_MINUTES)
     access_token = security.create_access_token(
@@ -276,7 +291,7 @@ def refresh_access_token(request: Request, payload: RefreshTokenRequest, db: Ses
             headers={"WWW-Authenticate": "Bearer"},
         )
     email = decoded.get("sub")
-    user = resolve_user(email, db)
+    user = resolve_user(email, db) if email else None
     if not user or not user.is_active:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
@@ -499,15 +514,22 @@ def update_users_me(
         current_user.email = new_email
         
     if payload.full_name:
+        clean_name = payload.full_name.strip()
+        if current_user.role == models.RoleEnum.admin:
+            adm_setting = db.query(models.SystemSetting).filter(models.SystemSetting.key == "admin_name").first()
+            if adm_setting:
+                adm_setting.value = clean_name
+            else:
+                db.add(models.SystemSetting(key="admin_name", value=clean_name))
         if current_user.teacher_profile:
-            current_user.teacher_profile.full_name = payload.full_name.strip()
+            current_user.teacher_profile.full_name = clean_name
         elif current_user.student_profile:
-            current_user.student_profile.full_name = payload.full_name.strip()
-        else:
+            current_user.student_profile.full_name = clean_name
+        elif current_user.role == models.RoleEnum.admin:
             # Create or update teacher profile for admin
             tp = models.TeacherProfile(
                 user_id=current_user.id,
-                full_name=payload.full_name.strip(),
+                full_name=clean_name,
                 department="Institutional Administration"
             )
             db.add(tp)

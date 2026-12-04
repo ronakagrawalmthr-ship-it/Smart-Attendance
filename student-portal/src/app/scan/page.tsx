@@ -194,6 +194,14 @@ export default function StudentQrScannerPage() {
 
     const startScanner = async () => {
       setCameraError(null);
+      if (typeof window !== 'undefined' && !window.isSecureContext) {
+        setCameraError('Live browser camera requires HTTPS or localhost. On HTTP LAN, tap "Manual QR Token" below to paste/enter the session code.');
+        return;
+      }
+      if (typeof navigator === 'undefined' || !navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+        setCameraError('Camera API is unavailable in this browser context. Use HTTPS/localhost or "Manual QR Token" below.');
+        return;
+      }
       try {
         if (html5QrCodeRef.current) {
           try {
@@ -242,6 +250,8 @@ export default function StudentQrScannerPage() {
             isScanningRef.current = true;
             setScannerActive(true);
             setCameraError(null);
+          } else {
+            html5QrCode.stop().then(() => html5QrCode.clear()).catch(() => {});
           }
         } catch (errBack) {
           // If back camera not found (e.g. laptop webcam), try default camera
@@ -256,6 +266,8 @@ export default function StudentQrScannerPage() {
               isScanningRef.current = true;
               setScannerActive(true);
               setCameraError(null);
+            } else {
+              html5QrCode.stop().then(() => html5QrCode.clear()).catch(() => {});
             }
           } catch (errFront: any) {
             if (isMounted) {

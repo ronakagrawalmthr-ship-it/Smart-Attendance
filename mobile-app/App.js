@@ -35,12 +35,11 @@ LogBox.ignoreLogs([
 // 4. Android Emulator: 10.0.2.2 (standard Android SDK virtual router loopback to host PC)
 // 5. iOS Simulator / Web: localhost
 const getInitialHost = () => {
-  // 1. Configured environment variables (Production / CI / Custom Expo Build)
+  // 1. Explicit env override
   try {
     const envApiUrl = (typeof process !== 'undefined' && process.env) ? (process.env.EXPO_PUBLIC_API_URL || process.env.REACT_APP_API_URL) : null;
     if (envApiUrl) {
-      const cleanHost = envApiUrl.replace(/^https?:\/\//, '').split(':')[0].split('/')[0];
-      if (cleanHost) return cleanHost;
+      return envApiUrl.trim().replace(/\/+$/, '');
     }
   } catch (e) { }
 
@@ -49,14 +48,9 @@ const getInitialHost = () => {
     return window.location.hostname;
   }
 
-  // 3. Expo Constants hostUri (dynamically extracts PC LAN IP across Wi-Fi / Hotspot)
+  // 3. Expo Dev hostUri (dynamically extracts PC LAN IP across Wi-Fi / Hotspot)
   try {
     const Constants = require('expo-constants')?.default || require('expo-constants');
-    const extraApiUrl = Constants?.expoConfig?.extra?.apiUrl || Constants?.manifest?.extra?.apiUrl;
-    if (extraApiUrl) {
-      const clean = extraApiUrl.replace(/^https?:\/\//, '').split(':')[0].split('/')[0];
-      if (clean) return clean;
-    }
     const hostUri = Constants?.expoConfig?.hostUri || Constants?.manifest2?.extra?.expoGo?.debuggerHost || Constants?.manifest?.debuggerHost;
     if (hostUri) {
       const host = hostUri.split(':')[0];
@@ -77,33 +71,47 @@ const getInitialHost = () => {
     }
   } catch (e) { }
 
-  // 5. Context-aware virtual router / development emulator fallbacks
-  //    Uses EXPO_PUBLIC_API_HOST env var to override emulator defaults for production builds
+  // 5. Emulator / Simulator / configured cloud fallback
   if (typeof process !== 'undefined' && process.env && process.env.EXPO_PUBLIC_API_HOST) {
-    const cleanHost = process.env.EXPO_PUBLIC_API_HOST.replace(/^https?:\/\//, '').split(':')[0].split('/')[0];
-    if (cleanHost) return cleanHost;
+    return process.env.EXPO_PUBLIC_API_HOST.trim().replace(/\/+$/, '');
   }
   if (Platform.OS === 'android') {
     return '10.0.2.2';
   }
-  if (Platform.OS === 'ios') {
-    return 'localhost';
-  }
+  try {
+    const Constants = require('expo-constants')?.default || require('expo-constants');
+    const extraApiUrl = Constants?.expoConfig?.extra?.apiUrl || Constants?.manifest?.extra?.apiUrl;
+    if (extraApiUrl) {
+      return extraApiUrl.trim().replace(/\/+$/, '');
+    }
+  } catch (e) { }
   return 'localhost';
 };
 
-const getInitialScheme = (host) => {
-  if (typeof window !== 'undefined' && window.location?.protocol === 'https:') {
-    return 'https';
+const isLanOrLoopbackHost = (host) => {
+  if (!host) return true;
+  const h = host.toLowerCase();
+  return (
+    h === 'localhost' ||
+    h === '127.0.0.1' ||
+    h === '10.0.2.2' ||
+    h.endsWith('.local') ||
+    h.startsWith('192.168.') ||
+    h.startsWith('10.') ||
+    h.startsWith('100.') ||
+    /^172\.(1[6-9]|2\d|3[0-1])\./.test(h)
+  );
+};
+
+const formatBackendUrl = (hostOrUrl, port = '8000') => {
+  const raw = (hostOrUrl || 'localhost').trim().replace(/\/+$/, '');
+  if (raw.startsWith('http://') || raw.startsWith('https://')) {
+    return raw;
   }
-  if (!host || host === 'localhost' || host === '127.0.0.1' || host === '10.0.2.2') {
-    return 'http';
+  if (!isLanOrLoopbackHost(raw) && raw.includes('.')) {
+    return `https://${raw}`;
   }
-  // Public FQDN, ngrok, Render, or cloud tunnel
-  if (host.includes('.') && !host.startsWith('192.168.') && !host.startsWith('10.') && !host.startsWith('172.')) {
-    return 'https';
-  }
-  return 'http';
+  return `http://${raw}:${port}`;
 };
 
 // Pure JavaScript RFC 6234 Compliant SHA-256 Digest Engine
@@ -577,17 +585,25 @@ export default function App() {
 
   const checkSavedAuth = async () => {
     try {
+      const savedPrefs = await AsyncStorage.getItem('@mobile_prefs');
+      if (savedPrefs) {
+        try {
+          const prefs = JSON.parse(savedPrefs);
+          if (prefs.camera === 'front' || prefs.camera === 'back') {
+            setPrefCamera(prefs.camera);
+            setFacing(prefs.camera);
+          }
+          if (typeof prefs.haptics === 'boolean') setPrefHaptics(prefs.haptics);
+          if (typeof prefs.autoSync === 'boolean') setPrefAutoSync(prefs.autoSync);
+        } catch { }
+      }
+
       const savedHost = await AsyncStorage.getItem('@custom_server_host');
       if (savedHost && savedHost.trim()) {
-        const cleanSaved = savedHost.trim().replace(/\/+$/, '');
-        if (cleanSaved.startsWith('http://') || cleanSaved.startsWith('https://')) {
-          currentServerHost = cleanSaved;
-          API_BASE_URL = cleanSaved;
-        } else {
-          currentServerHost = cleanSaved;
-          API_BASE_URL = `http://${currentServerHost}:8000`;
-        }
-        setServerHostInput(cleanSaved);
+        const resolvedUrl = formatBackendUrl(savedHost.trim());
+        currentServerHost = resolvedUrl;
+        API_BASE_URL = resolvedUrl;
+        setServerHostInput(resolvedUrl);
       }
       const saved = await AsyncStorage.getItem('@teacher_user');
       if (saved) {
@@ -602,12 +618,16 @@ export default function App() {
             const controller = new AbortController();
             const timeoutId = setTimeout(() => controller.abort(), 2500);
             const res = await fetch(`${API_BASE_URL}/management/teacher/profile`, {
-              headers: { 'Authorization': `Bearer ${parsed.token}` },
+              headers: {
+                'Authorization': `Bearer ${parsed.token}`,
+                'ngrok-skip-browser-warning': 'true',
+              },
               signal: controller.signal
             }).catch(() => null);
             clearTimeout(timeoutId);
 
-            if (res && res.ok) {
+            const contentType = res?.headers?.get?.('content-type') || '';
+            if (res && res.ok && contentType.includes('application/json')) {
               const liveProfile = await res.json();
               const refreshed = {
                 ...parsed,
@@ -620,7 +640,7 @@ export default function App() {
               await AsyncStorage.removeItem('@teacher_user');
               setTeacher(null);
             } else {
-              // Server unreachable: preserve offline session if valid token exists
+              // Server unreachable or non-JSON proxy page: preserve offline session if valid token exists
               if (parsed.email && parsed.token) {
                 setTeacher(parsed);
               } else {
@@ -679,15 +699,16 @@ export default function App() {
 
   const handlePingServer = async () => {
     setPingStatus('testing');
-    let target = serverHostInput.trim().replace(/\/+$/, '');
-    if (!target.startsWith('http://') && !target.startsWith('https://')) {
-      target = `http://${target}:${serverPortInput.trim()}`;
-    }
+    const port = serverPortInput.trim() || '8000';
+    const target = formatBackendUrl(serverHostInput, port);
     setPingMessage(`Pinging backend at ${target}...`);
     try {
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), 4500);
-      const res = await fetch(`${target}/health`, { signal: controller.signal });
+      const res = await fetch(`${target}/health`, {
+        headers: { 'ngrok-skip-browser-warning': 'true' },
+        signal: controller.signal,
+      });
       clearTimeout(timer);
       if (res.ok) {
         setPingStatus('success');
@@ -703,10 +724,8 @@ export default function App() {
   };
 
   const handleSaveServerConfig = async () => {
-    let cleanHost = serverHostInput.trim().replace(/\/+$/, '');
-    if (!cleanHost.startsWith('http://') && !cleanHost.startsWith('https://')) {
-      cleanHost = `http://${cleanHost}:${serverPortInput.trim()}`;
-    }
+    const port = serverPortInput.trim() || '8000';
+    const cleanHost = formatBackendUrl(serverHostInput, port);
     currentServerHost = cleanHost;
     API_BASE_URL = cleanHost;
     await AsyncStorage.setItem('@custom_server_host', cleanHost);
@@ -831,7 +850,8 @@ export default function App() {
             method: 'POST',
             headers: {
               'Content-Type': 'application/json',
-              'Authorization': `Bearer ${teacher?.token || ''}`
+              'Authorization': `Bearer ${teacher?.token || ''}`,
+              'ngrok-skip-browser-warning': 'true',
             },
             body: JSON.stringify(item)
           }).catch(() => null);
@@ -841,7 +861,8 @@ export default function App() {
               method: 'POST',
               headers: {
                 'Content-Type': 'application/json',
-                'Authorization': `Bearer ${teacher?.token || ''}`
+                'Authorization': `Bearer ${teacher?.token || ''}`,
+                'ngrok-skip-browser-warning': 'true',
               },
               body: JSON.stringify(item)
             }).catch(() => null);
@@ -873,16 +894,24 @@ export default function App() {
 
   // Initialize Network & Cached Session
   useEffect(() => {
-    checkSavedAuth();
-    updateOfflineCount();
-    fetchLiveRoster();
+    let mounted = true;
+    const init = async () => {
+      await checkSavedAuth();
+      if (!mounted) return;
+      await updateOfflineCount();
+      await fetchLiveRoster();
+    };
+    init();
 
     const unsubscribe = NetInfo.addEventListener(state => {
       const offline = !state.isConnected;
       setIsOffline(offline);
-      if (!offline) syncOfflineQueue();
+      if (!offline && prefAutoSync) syncOfflineQueue();
     });
-    return () => unsubscribe();
+    return () => {
+      mounted = false;
+      unsubscribe();
+    };
   }, []);
 
   // Re-fetch live classes and schedule when faculty profile is authenticated
@@ -963,7 +992,7 @@ export default function App() {
       ws.onerror = () => {
         try {
           ws?.close();
-        } catch {}
+        } catch { }
       };
     };
 
@@ -985,10 +1014,10 @@ export default function App() {
       if (refreshDebounce) clearTimeout(refreshDebounce);
       try {
         appStateSub?.remove();
-      } catch {}
+      } catch { }
       try {
         ws?.close();
-      } catch {}
+      } catch { }
     };
   }, [teacher?.token]);
 
@@ -1145,6 +1174,10 @@ export default function App() {
       Alert.alert("Required Fields Missing", "Please enter your Full Name, Roll Number, and Password.");
       return;
     }
+    if (cleanPwd.length < 8) {
+      Alert.alert("Weak Password", "Password must be at least 8 characters long.");
+      return;
+    }
     if (cleanPwd !== regConfirmPassword.trim()) {
       Alert.alert("Password Mismatch", "Passwords do not match. Please verify.");
       return;
@@ -1160,9 +1193,11 @@ export default function App() {
       formData.append('section', cleanSec);
       if (cleanEmail) formData.append('email', cleanEmail);
       formData.append('password', cleanPwd);
+      formData.append('biometric_consent', 'true');
 
       const res = await fetch(`${API_BASE_URL}/students/register`, {
         method: 'POST',
+        headers: { 'ngrok-skip-browser-warning': 'true' },
         body: formData
       });
 
@@ -1242,12 +1277,19 @@ export default function App() {
     try {
       if (!teacher?.token) return;
       const res = await fetch(`${API_BASE_URL}/management/teacher/profile`, {
-        headers: { 'Authorization': `Bearer ${teacher.token}` }
+        headers: {
+          'Authorization': `Bearer ${teacher.token}`,
+          'ngrok-skip-browser-warning': 'true',
+        }
       });
       if (res.ok) {
         const data = await res.json();
         setProfileDetails(data);
         if (data.phone) setProfilePhone(data.phone);
+        if (data.preferred_camera === 'front' || data.preferred_camera === 'back') {
+          setPrefCamera(data.preferred_camera);
+          setFacing(data.preferred_camera);
+        }
         if (data.full_name) {
           setTeacher(prev => ({ ...prev, name: data.full_name }));
         }
@@ -1272,8 +1314,8 @@ export default function App() {
         setProfileErrorMsg("New password and confirmation do not match.");
         return;
       }
-      if (profNewPass.length < 6) {
-        setProfileErrorMsg("New password must be at least 6 characters.");
+      if (profNewPass.length < 8) {
+        setProfileErrorMsg("New password must be at least 8 characters.");
         return;
       }
     }
@@ -1281,7 +1323,8 @@ export default function App() {
     setProfileSaving(true);
     try {
       const payload = {
-        phone: profilePhone
+        phone: profilePhone,
+        preferred_camera: prefCamera,
       };
       if (profNewPass) {
         payload.current_password = profCurrentPass;
@@ -1292,16 +1335,22 @@ export default function App() {
         method: 'PUT',
         headers: {
           'Content-Type': 'application/json',
-          'Authorization': `Bearer ${teacher?.token}`
+          'Authorization': `Bearer ${teacher?.token}`,
+          'ngrok-skip-browser-warning': 'true',
         },
         body: JSON.stringify(payload)
       });
 
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       if (!res.ok) {
         throw new Error(data.detail || "Failed to update profile.");
       }
 
+      await AsyncStorage.setItem('@mobile_prefs', JSON.stringify({
+        camera: prefCamera,
+        haptics: prefHaptics,
+        autoSync: prefAutoSync,
+      }));
       setFacing(prefCamera);
       setProfileSuccessMsg("Profile & preferences updated successfully!");
       setProfCurrentPass('');
@@ -1464,22 +1513,25 @@ export default function App() {
       Alert.alert("Error", "Passwords do not match.");
       return;
     }
-    if (forgotNewPassword.length < 4) {
-      Alert.alert("Error", "Password must be at least 4 characters.");
+    if (forgotNewPassword.length < 8) {
+      Alert.alert("Error", "Password must be at least 8 characters.");
       return;
     }
     setIsForgotSubmitting(true);
     try {
       const res = await fetch(`${API_BASE_URL}/api/auth/reset-password`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          'ngrok-skip-browser-warning': 'true',
+        },
         body: JSON.stringify({
           identifier: forgotEmail,
           otp: forgotOtp,
           new_password: forgotNewPassword
         })
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data.detail || 'Reset failed');
       setAuthPassword(forgotNewPassword);
       await Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
@@ -1547,11 +1599,16 @@ export default function App() {
       }
 
       const formData = new FormData();
-      formData.append('image', {
-        uri: photo.uri,
-        name: 'scan.jpg',
-        type: 'image/jpeg',
-      });
+      if (Platform.OS === 'web') {
+        const imgBlob = await (await fetch(photo.uri)).blob();
+        formData.append('image', imgBlob, 'scan.jpg');
+      } else {
+        formData.append('image', {
+          uri: photo.uri,
+          name: 'scan.jpg',
+          type: 'image/jpeg',
+        });
+      }
 
       // Try LOCAL_API_URL first, then fallback to CLOUD_API_URL
       if (!activeSession?.id) {
@@ -1560,27 +1617,29 @@ export default function App() {
         return;
       }
       let response = null;
+      const scanHeaders = {
+        'Accept': 'application/json',
+        'Authorization': `Bearer ${teacher?.token || ''}`,
+        'ngrok-skip-browser-warning': 'true',
+      };
       try {
         response = await fetch(`${API_BASE_URL}/attendance/verify_single/${activeSession.id}`, {
           method: 'POST',
           body: formData,
-          headers: {
-            'Accept': 'application/json',
-            'Authorization': `Bearer ${teacher?.token || ''}`,
-          },
+          headers: scanHeaders,
         });
       } catch (err) {
         response = await fetch(`${CLOUD_API_URL}/attendance/verify_single/${activeSession.id}`, {
           method: 'POST',
           body: formData,
-          headers: {
-            'Accept': 'application/json',
-            'Authorization': `Bearer ${teacher?.token || ''}`,
-          },
+          headers: scanHeaders,
         });
       }
 
-      const result = await response.json();
+      const result = await response.json().catch(() => ({
+        success: false,
+        detail: `Server returned HTTP ${response?.status || 'error'}`
+      }));
 
       if (result.success && result.student) {
         const matched = result.student;
@@ -1995,7 +2054,7 @@ export default function App() {
                     onChangeText={setStudentIdentifier}
                     placeholder="e.g. CS2023001 or roll@student.edu"
                     placeholderTextColor="#64748b"
-                    autoCapitalize="characters"
+                    autoCapitalize="none"
                   />
                 </View>
 

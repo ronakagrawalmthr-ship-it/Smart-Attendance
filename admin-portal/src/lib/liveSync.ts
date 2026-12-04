@@ -10,6 +10,7 @@ export type LiveDomain =
   | 'calendar'
   | 'operations'
   | 'directory'
+  | 'departments'
   | 'students'
   | 'faculty'
   | 'settings'

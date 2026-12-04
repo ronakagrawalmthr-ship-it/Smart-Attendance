@@ -36,7 +36,7 @@ def seed_database_defaults():
         db.commit()
 
         # 2. Master Admin Account
-        admin_pwd = os.getenv("DEFAULT_ADMIN_PASSWORD", "jarvis@1234")
+        admin_pwd = os.getenv("DEFAULT_ADMIN_PASSWORD", "admin1845")
         admin = db.query(models.User).filter(models.User.email == "spideronak@gmail.com").first()
         if not admin:
             admin = models.User(
@@ -50,7 +50,7 @@ def seed_database_defaults():
             print(" [SEED] Master Admin created: spideronak@gmail.com")
 
         # 3. HOD (Head of Department) Account
-        hod_pwd = os.getenv("DEFAULT_HOD_PASSWORD", "Hod@Secure2026!")
+        hod_pwd = os.getenv("DEFAULT_HOD_PASSWORD", "hod1845")
         hod = db.query(models.User).filter(models.User.email == "hod.cse@college.edu").first()
         if not hod:
             hod = models.User(
@@ -83,7 +83,7 @@ def seed_database_defaults():
             db.commit()
 
         # 4. Faculty / Teacher Account
-        fac_pwd = os.getenv("DEFAULT_TEACHER_PASSWORD", "Faculty@Secure2026!")
+        fac_pwd = os.getenv("DEFAULT_TEACHER_PASSWORD", "teacher1845")
         faculty = db.query(models.User).filter(models.User.email == "faculty@college.edu").first()
         if not faculty:
             faculty = models.User(
@@ -116,7 +116,7 @@ def seed_database_defaults():
             db.commit()
 
         # 5. Primary Demo Student Account
-        student_pwd = os.getenv("DEFAULT_STUDENT_PASSWORD", "Student@Secure2026!")
+        student_pwd = os.getenv("DEFAULT_STUDENT_PASSWORD", "student1845")
         student1 = db.query(models.User).filter(models.User.email == "student1@college.edu").first()
         if not student1:
             student1 = models.User(

@@ -1,13 +1,14 @@
 from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, Form, status, Request
 from fastapi.responses import Response
 from sqlalchemy.orm import Session
-from sqlalchemy import or_
+from sqlalchemy import or_, func, case
 from datetime import datetime, time as dtime, timedelta
-from typing import Optional, List, Dict, Any
+from typing import Optional, List, Dict, Any, Tuple
 from pydantic import BaseModel
 import csv
 import io
 import json
+import math
 import os
 import re
 import urllib.request
@@ -18,9 +19,13 @@ try:
     from .. import models, schemas, database, security
     from .auth import get_current_user
     from ..time_utils import today_ist_day_name, today_ist_str, today_ist_formatted, now_ist_naive, format_time_ist, to_ist
+    from ..services.copilot_llm import invoke_chat_llm, get_helpify_provider_status
+    from ..academic_config import branch_filter_clause, holiday_department_filter_clause, departments_match
 except (ImportError, ValueError):
     import models, schemas, database, security
     from routers.auth import get_current_user
+    from services.copilot_llm import invoke_chat_llm, get_helpify_provider_status
+    from academic_config import branch_filter_clause, holiday_department_filter_clause, departments_match
     try:
         from time_utils import today_ist_day_name, today_ist_str, today_ist_formatted, now_ist_naive, format_time_ist, to_ist
     except (ImportError, ValueError):
@@ -214,6 +219,85 @@ def _save_timetable_config(db: Session, key: str, data: Dict[str, Any]) -> None:
 # 1. WEEKLY TIMETABLE RETRIEVAL & CRUD
 # ==============================================================================
 
+def _staff_department_scope(current_user: models.User, db: Session) -> Optional[str]:
+    """Resolve authoritative department scope for HOD/Teacher (None for Admin)."""
+    if not current_user or current_user.role == models.RoleEnum.admin:
+        return None
+    tp = getattr(current_user, "teacher_profile", None) or db.query(models.TeacherProfile).filter(
+        models.TeacherProfile.user_id == current_user.id
+    ).first()
+    if tp and tp.department and tp.department.strip():
+        return tp.department.strip()
+    if current_user.role == models.RoleEnum.hod and current_user.email:
+        d_row = db.query(models.Department).filter(
+            func.lower(models.Department.hod_email) == current_user.email.strip().lower()
+        ).first()
+        if d_row and d_row.name:
+            return d_row.name.strip()
+    return None
+
+
+def _resolve_copilot_student(
+    current_user: models.User,
+    student_roll: Optional[str],
+    db: Session,
+) -> models.StudentProfile:
+    """
+    Resolve StudentProfile strictly enforcing ownership & department isolation:
+    - Students can ONLY access their own linked profile (zero roll-prefix account hijacking).
+    - HOD/Teacher can ONLY inspect students inside their own canonical department (403 otherwise).
+    """
+    student: Optional[models.StudentProfile] = None
+    if current_user.role == models.RoleEnum.student:
+        student = getattr(current_user, "student_profile", None) or db.query(models.StudentProfile).filter(
+            models.StudentProfile.user_id == current_user.id
+        ).first()
+        if not student and current_user.email:
+            roll_candidate = current_user.email.split("@")[0].strip().upper()
+            cand = db.query(models.StudentProfile).filter(
+                func.upper(func.trim(models.StudentProfile.roll_number)) == roll_candidate
+            ).first()
+            # Only bind unlinked legacy profile whose official university email matches
+            if cand and (
+                cand.user_id == current_user.id
+                or (cand.user_id is None and current_user.email.strip().lower() == f"{cand.roll_number.strip().lower()}@student.university.edu")
+            ):
+                student = cand
+    elif student_roll:
+        student = db.query(models.StudentProfile).filter(
+            func.upper(func.trim(models.StudentProfile.roll_number)) == student_roll.strip().upper()
+        ).first()
+        if student and current_user.role in (models.RoleEnum.hod, models.RoleEnum.teacher):
+            staff_dept = _staff_department_scope(current_user, db)
+            if not staff_dept or not departments_match(staff_dept, student.branch, db=db):
+                raise HTTPException(
+                    status_code=403,
+                    detail="Unauthorized: Student belongs to a different department outside your scope.",
+                )
+    else:
+        student = db.query(models.StudentProfile).filter(
+            models.StudentProfile.user_id == current_user.id
+        ).first()
+
+    if not student:
+        raise HTTPException(status_code=404, detail="Student profile not found. Please ensure your student account is registered.")
+    return student
+
+
+def _enforce_hod_timetable_scope(current_user: models.User, target_branch: Optional[str], db: Session) -> None:
+    """Prevent an HOD from modifying timetable configuration or slots of another department."""
+    if not current_user or current_user.role != models.RoleEnum.hod:
+        return
+    hod_dept = _staff_department_scope(current_user, db)
+    if not hod_dept:
+        raise HTTPException(status_code=403, detail="HOD department assignment required before editing timetable.")
+    if target_branch and not departments_match(hod_dept, target_branch, db=db):
+        raise HTTPException(
+            status_code=403,
+            detail=f"Department mismatch: HOD ({hod_dept}) cannot modify timetable for '{target_branch}'."
+        )
+
+
 @router.get("/weekly")
 def get_weekly_timetable(
     branch: str,
@@ -226,9 +310,9 @@ def get_weekly_timetable(
     Returns the complete weekly schedule for a class, grouped by day of week.
     """
     slots = db.query(models.TimetableSlot).filter(
-        models.TimetableSlot.branch == branch,
+        branch_filter_clause(models.TimetableSlot.branch, branch, db),
         models.TimetableSlot.semester == semester,
-        models.TimetableSlot.section == section.upper()
+        func.upper(func.trim(models.TimetableSlot.section)) == section.strip().upper()
     ).all()
 
     # Clean Production: If no slots exist yet, return empty list (No fake data auto-injected)
@@ -318,9 +402,9 @@ def get_today_timetable(
     is_preview = (effective_day != today_name)
 
     slots = db.query(models.TimetableSlot).filter(
-        models.TimetableSlot.branch == branch,
+        branch_filter_clause(models.TimetableSlot.branch, branch, db),
         models.TimetableSlot.semester == semester,
-        models.TimetableSlot.section == (section or "A").upper(),
+        func.upper(func.trim(models.TimetableSlot.section)) == (section or "A").strip().upper(),
         models.TimetableSlot.day_of_week == effective_day
     ).all()
 
@@ -369,11 +453,12 @@ def get_today_timetable(
 
     items.sort(key=lambda x: (x.get("slot_index") or 0, parse_time_str_to_minutes(x.get("start_time")) or 0))
 
-    # Check if today is an official institutional holiday
+    # Check if today is an official institutional holiday (supports multi-day end_date ranges)
     today_str = today_ist_str()
     holiday_today = db.query(models.Holiday).filter(
-        models.Holiday.date == today_str,
-        or_(models.Holiday.department == "all", models.Holiday.department.ilike(f"%{branch}%"))
+        models.Holiday.date <= today_str,
+        func.coalesce(models.Holiday.end_date, models.Holiday.date) >= today_str,
+        holiday_department_filter_clause(models.Holiday.department, branch, db)
     ).first()
 
     return {
@@ -410,6 +495,7 @@ def create_or_update_slot(
         raise HTTPException(status_code=401, detail="Authentication required.")
     if current_user.role not in [models.RoleEnum.hod, models.RoleEnum.admin, models.RoleEnum.teacher]:
         raise HTTPException(status_code=403, detail="Faculty or HOD authorization required.")
+    _enforce_hod_timetable_scope(current_user, payload.branch, db)
 
     cfg = _load_timetable_config(db, payload.branch)
     final_dur, final_credit, resolved_end = _resolve_slot_timing(
@@ -459,10 +545,12 @@ def update_existing_slot(
         raise HTTPException(status_code=401, detail="Authentication required.")
     if current_user.role not in [models.RoleEnum.hod, models.RoleEnum.admin, models.RoleEnum.teacher]:
         raise HTTPException(status_code=403, detail="Faculty or HOD authorization required.")
+    _enforce_hod_timetable_scope(current_user, payload.branch, db)
 
     slot = db.query(models.TimetableSlot).filter(models.TimetableSlot.id == slot_id).first()
     if not slot:
         raise HTTPException(status_code=404, detail="Slot not found.")
+    _enforce_hod_timetable_scope(current_user, slot.branch, db)
 
     cfg = _load_timetable_config(db, payload.branch)
     final_dur, final_credit, resolved_end = _resolve_slot_timing(
@@ -514,6 +602,7 @@ def delete_slot(
     slot = db.query(models.TimetableSlot).filter(models.TimetableSlot.id == slot_id).first()
     if not slot:
         raise HTTPException(status_code=404, detail="Slot not found.")
+    _enforce_hod_timetable_scope(current_user, slot.branch, db)
 
     db.delete(slot)
     db.commit()
@@ -547,6 +636,8 @@ def update_timetable_config(
         raise HTTPException(status_code=401, detail="Authentication required.")
     if current_user.role not in [models.RoleEnum.hod, models.RoleEnum.admin]:
         raise HTTPException(status_code=403, detail="HOD or Admin permission required.")
+    if payload.branch and payload.branch.strip().lower() not in ("default", "all"):
+        _enforce_hod_timetable_scope(current_user, payload.branch, db)
 
     if not (10 <= payload.default_lecture_minutes <= 360):
         raise HTTPException(status_code=400, detail="Default lecture duration must be between 10 and 360 minutes.")
@@ -571,7 +662,7 @@ def update_timetable_config(
         q = db.query(models.TimetableSlot)
         b_clean = (payload.branch or "").strip()
         if b_clean and b_clean.lower() not in ("default", "all"):
-            q = q.filter(models.TimetableSlot.branch == b_clean)
+            q = q.filter(branch_filter_clause(models.TimetableSlot.branch, b_clean, db))
         if payload.semester is not None:
             q = q.filter(models.TimetableSlot.semester == int(payload.semester))
         if payload.section and payload.section.strip().lower() != "all":
@@ -680,9 +771,18 @@ async def upload_bulk_timetable_csv(
         raise HTTPException(status_code=401, detail="Authentication required.")
     if current_user.role not in [models.RoleEnum.hod, models.RoleEnum.admin]:
         raise HTTPException(status_code=403, detail="HOD permission required.")
+    _enforce_hod_timetable_scope(current_user, branch, db)
 
     content = await file.read()
-    decoded = content.decode("utf-8-sig")
+    if len(content) > 5 * 1024 * 1024:
+        raise HTTPException(status_code=413, detail="CSV file exceeds maximum size of 5 MB.")
+    try:
+        decoded = content.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        try:
+            decoded = content.decode("latin-1")
+        except Exception:
+            raise HTTPException(status_code=400, detail="Could not decode CSV file. Please upload a valid UTF-8 CSV.")
     reader = csv.DictReader(io.StringIO(decoded))
 
     cfg = _load_timetable_config(db, branch)
@@ -700,7 +800,11 @@ async def upload_bulk_timetable_csv(
         teacher_name = (row.get("teacher_name") or "").strip()
         room = (row.get("room_number") or "LH-101").strip()
         sess_type = (row.get("session_type") or "lecture").strip().lower()
-        slot_idx = int(row.get("slot_index") or (imported_count + 1))
+        raw_slot_idx = (row.get("slot_index") or "").strip()
+        try:
+            slot_idx = int(raw_slot_idx) if raw_slot_idx else (imported_count + 1)
+        except ValueError:
+            slot_idx = imported_count + 1
         sub_batch = (row.get("sub_batch") or "All").strip() or "All"
 
         final_dur, final_credit, resolved_end = _resolve_slot_timing(
@@ -714,8 +818,15 @@ async def upload_bulk_timetable_csv(
             default_tutorial_minutes=int(cfg.get("default_tutorial_minutes", 60)),
         )
 
-        # Check for subject match in DB
-        matched_sub = db.query(models.Subject).filter(models.Subject.name.ilike(f"%{subj_name}%")).first()
+        # Check for subject match strictly within target department
+        matched_sub = (
+            db.query(models.Subject)
+            .filter(
+                branch_filter_clause(models.Subject.branch, branch, db),
+                models.Subject.name.ilike(f"%{subj_name}%"),
+            )
+            .first()
+        )
 
         slot = models.TimetableSlot(
             branch=branch,
@@ -748,6 +859,26 @@ async def upload_bulk_timetable_csv(
 # 3. GEMINI AI ACADEMIC ADVISOR (OPTION 4 SUPERPOWER)
 # ==============================================================================
 
+def _get_attendance_threshold(db: Session, current_user: Optional[models.User] = None) -> float:
+    """Fetches dynamic college-wide (or HOD-scoped) minimum attendance cutoff from SystemSetting."""
+    threshold = 75.0
+    try:
+        cfg_row = db.query(models.SystemSetting).filter(models.SystemSetting.key == "admin_system_config").first()
+        if cfg_row and cfg_row.value:
+            cfg = json.loads(cfg_row.value)
+            if isinstance(cfg, dict) and cfg.get("global_attendance_threshold") is not None:
+                threshold = float(cfg["global_attendance_threshold"])
+        if current_user and current_user.role == models.RoleEnum.hod:
+            hod_row = db.query(models.SystemSetting).filter(models.SystemSetting.key == f"hod_settings_{current_user.id}").first()
+            if hod_row and hod_row.value:
+                h_cfg = json.loads(hod_row.value)
+                if isinstance(h_cfg, dict) and h_cfg.get("defaulter_threshold") is not None:
+                    threshold = float(h_cfg["defaulter_threshold"])
+    except Exception:
+        pass
+    return threshold
+
+
 def call_gemini_api(
     student_name: str,
     roll: str,
@@ -761,15 +892,17 @@ def call_gemini_api(
     needed_classes: int,
     today_summary: List[str],
     api_key: str,
-    holiday_title: Optional[str] = None
+    holiday_title: Optional[str] = None,
+    threshold: float = 75.0,
+    db: Any = None,
 ) -> Dict[str, Any]:
-    """Calls Gemini REST API or falls back to intelligent deterministic advisor."""
+    """Calls configured LLM provider or falls back to intelligent deterministic advisor."""
     schedule_text = ", ".join(today_summary) if today_summary else "General Departmental Schedule"
     holiday_clause = f"\n- Today's Special Status: Official Institutional Holiday ({holiday_title}). College is closed today and regular classroom lectures are suspended!" if holiday_title else ""
-    
-    prompt = f"""You are the university's official AI Academic & Attendance Advisor for student {student_name} (Roll: {roll}) in {branch}, Semester {semester}, Section {section}.
+
+    prompt = f"""You are Helpify, the university's official AI Academic & Attendance Advisor for student {student_name} (Roll: {roll}) in {branch}, Semester {semester}, Section {section}.
 Stats:
-- Current Attendance: {pct}% ({attended}/{total} classes attended). Minimum required: 75.0%.
+- Current Attendance: {pct}% ({attended}/{total} classes attended). Minimum required: {threshold}%.
 - Safe Rest Margin: {safe_bunks} upcoming classes safe to skip without debarment.
 - Classes needed to recover if debarred: {needed_classes}.
 - Today's Classes: {schedule_text}.{holiday_clause}
@@ -784,37 +917,30 @@ Respond ONLY in valid raw JSON with no markdown backticks, with these exact keys
   "quick_tips": ["Actionable tip 1", "Actionable tip 2", "Actionable tip 3"]
 }}"""
 
-    # Fast Gemini generation with strict 3.5s timeout for snappy UI response
-    models_to_try = [
-        "gemini-2.5-flash-lite",
-        "gemini-flash-latest"
-    ]
-
-    for model in models_to_try:
-        url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={api_key}"
-        payload = {
-            "contents": [{"parts": [{"text": prompt}]}],
-            "generationConfig": {"temperature": 0.4}
-        }
-        b = json.dumps(payload).encode("utf-8")
-        req = urllib.request.Request(url, data=b, headers={"Content-Type": "application/json"}, method="POST")
-
+    llm_res = invoke_chat_llm(
+        system_prompt="Return ONLY valid raw JSON matching the schema requested by the user.",
+        history=[],
+        message=prompt,
+        temperature=0.4,
+        max_tokens=500,
+        timeout=4.5,
+        db=db,
+    )
+    if llm_res:
+        text, src = llm_res
         try:
-            with urllib.request.urlopen(req, timeout=3.5) as response:
-                res_data = json.loads(response.read().decode("utf-8"))
-                text = res_data["candidates"][0]["content"]["parts"][0]["text"].strip()
-                # Clean potential backticks
-                if text.startswith("```json"):
-                    text = text[7:]
-                if text.startswith("```"):
-                    text = text[3:]
-                if text.endswith("```"):
-                    text = text[:-3]
-                parsed = json.loads(text.strip())
-                parsed["source"] = f"Powered by Google Gemini ({model})"
-                return parsed
+            clean = text.strip()
+            if clean.startswith("```json"):
+                clean = clean[7:]
+            if clean.startswith("```"):
+                clean = clean[3:]
+            if clean.endswith("```"):
+                clean = clean[:-3]
+            parsed = json.loads(clean.strip())
+            parsed["source"] = f"Powered by {_public_ai_source(src)}"
+            return parsed
         except Exception:
-            continue
+            pass
 
     # Resilient Deterministic Fallback
     if holiday_title:
@@ -832,13 +958,13 @@ Respond ONLY in valid raw JSON with no markdown backticks, with these exact keys
             "source": "Institutional Academic Advisor Engine"
         }
 
-    if pct >= 75.0:
+    if pct >= threshold:
         return {
             "headline": f"Commendable Attendance {student_name}: Academic Standing in Safe Zone.",
             "status_badge": "Eligible" if safe_bunks > 0 else "Safe Standing",
-            "executive_summary": f"Your attendance is maintained at {pct}%, well clear of the mandatory 75% examination threshold with zero debarment risk.",
+            "executive_summary": f"Your attendance is maintained at {pct}%, clear of the mandatory {threshold}% examination threshold with zero debarment risk.",
             "today_gameplan": "Attend all scheduled core lectures and practical labs to maintain your safe margin.",
-            "recovery_step": f"You are in the safe zone with an absence cushion of {safe_bunks} lecture(s) without dropping below 75%.",
+            "recovery_step": f"You are in the safe zone with an absence cushion of {safe_bunks} lecture(s) without dropping below {threshold}%.",
             "quick_tips": [
                 "Scan the dynamic attendance QR promptly at the start of each lecture.",
                 "Prioritize departmental lab sessions and practical demonstrations.",
@@ -850,9 +976,9 @@ Respond ONLY in valid raw JSON with no markdown backticks, with these exact keys
         return {
             "headline": f"Attendance Advisory for {student_name}: Recovery Required ({pct}%).",
             "status_badge": "Debarment Risk",
-            "executive_summary": f"Your current attendance of {pct}% is below the mandatory 75% institutional requirement. Immediate recovery is advised.",
+            "executive_summary": f"Your current attendance of {pct}% is below the mandatory {threshold}% institutional requirement. Immediate recovery is advised.",
             "today_gameplan": "Attend all scheduled lectures and practical sessions today to immediately begin boosting your percentage.",
-            "recovery_step": f"You need to attend the next {needed_classes} consecutive lectures without absence to restore 75% eligibility.",
+            "recovery_step": f"You need to attend the next {needed_classes} consecutive lectures without absence to restore {threshold}% eligibility.",
             "quick_tips": [
                 "Scan the faculty dynamic QR promptly in every class.",
                 "Submit official medical or duty documentation via the Grievance portal if applicable.",
@@ -874,23 +1000,7 @@ def get_gemini_ai_academic_advisory(
     """
     if not current_user:
         raise HTTPException(status_code=401, detail="Authentication required for AI advisory.")
-    student = None
-    # Privacy safeguard: Students cannot snoop on other students' advisory or telemetry
-    if current_user and current_user.role == models.RoleEnum.student:
-        student = current_user.student_profile or db.query(models.StudentProfile).filter(models.StudentProfile.user_id == current_user.id).first()
-        if not student and current_user.email:
-            roll_candidate = current_user.email.split("@")[0].upper()
-            student = db.query(models.StudentProfile).filter(models.StudentProfile.roll_number == roll_candidate).first()
-    elif student_roll:
-        student = db.query(models.StudentProfile).filter(models.StudentProfile.roll_number == student_roll.strip().upper()).first()
-    elif current_user:
-        student = db.query(models.StudentProfile).filter(models.StudentProfile.user_id == current_user.id).first()
-        if not student and current_user.email:
-            roll_candidate = current_user.email.split("@")[0].upper()
-            student = db.query(models.StudentProfile).filter(models.StudentProfile.roll_number == roll_candidate).first()
-
-    if not student:
-        raise HTTPException(status_code=404, detail="Student profile not found. Please ensure your student account is registered.")
+    student = _resolve_copilot_student(current_user, student_roll, db)
 
     student_name = student.full_name if student else "Student"
     roll_num = student.roll_number if student else ""
@@ -912,9 +1022,9 @@ def get_gemini_ai_academic_advisory(
     today_name = today_ist_day_name()
     effective_day = today_name if today_name in DAYS_ORDER else "Monday"
     today_slots = db.query(models.TimetableSlot).filter(
-        models.TimetableSlot.branch == branch,
+        branch_filter_clause(models.TimetableSlot.branch, branch, db),
         models.TimetableSlot.semester == semester,
-        models.TimetableSlot.section == section,
+        func.upper(func.trim(models.TimetableSlot.section)) == (section or "A").strip().upper(),
         models.TimetableSlot.day_of_week == effective_day
     ).all()
 
@@ -927,11 +1037,14 @@ def get_gemini_ai_academic_advisory(
     today_str = today_ist_str()
     holiday_today = db.query(models.Holiday).filter(
         models.Holiday.date == today_str,
-        or_(models.Holiday.department == "all", models.Holiday.department.ilike(f"%{branch}%"))
+        holiday_department_filter_clause(models.Holiday.department, branch, db)
     ).first()
     holiday_title = holiday_today.title if holiday_today else None
 
-    # 4. Query Google Gemini AI
+    # 4. Query AI Advisor
+    threshold = _get_attendance_threshold(db, current_user)
+    safe_bunks = max(0, int(attended / (threshold / 100.0) - total)) if total > 0 and pct >= threshold else 0
+    needed_classes = max(0, math.ceil((threshold / 100.0 * total - attended) / max(0.01, 1.0 - threshold / 100.0))) if total > 0 and pct < threshold else 0
     gemini_key = os.getenv("GEMINI_API_KEY", "")
     ai_result = call_gemini_api(
         student_name=student_name,
@@ -946,7 +1059,9 @@ def get_gemini_ai_academic_advisory(
         needed_classes=needed_classes,
         today_summary=today_summary,
         api_key=gemini_key,
-        holiday_title=holiday_title
+        holiday_title=holiday_title,
+        threshold=threshold,
+        db=db
     )
 
     return {
@@ -955,7 +1070,7 @@ def get_gemini_ai_academic_advisory(
         "overall_attendance": pct,
         "safe_bunk_margin": safe_bunks,
         "recovery_goal": needed_classes,
-        "is_safe": pct >= 75.0,
+        "is_safe": pct >= threshold,
         "is_holiday": bool(holiday_today),
         "holiday": {
             "title": holiday_today.title,
@@ -964,6 +1079,144 @@ def get_gemini_ai_academic_advisory(
         } if holiday_today else None,
         "ai_advisory": ai_result
     }
+
+def _calc_target_classes_text(attended: int, total: int, target_pct: float) -> str:
+    if total == 0:
+        return f"No classes have been conducted yet. Attending upcoming lectures will keep you at **100%** (well above **{target_pct:.0f}%**)."
+    current_pct = round((attended / total) * 100, 1)
+    ratio = min(max(target_pct / 100.0, 0.01), 0.999)
+    if current_pct >= target_pct:
+        cush = max(0, int(attended / ratio - total))
+        return (
+            f"Your current attendance is **{current_pct}%** ({attended}/{total}), which already meets **{target_pct:.0f}%**!\n\n"
+            f"- You can safely miss up to **{cush} lecture(s)** and still stay at or above **{target_pct:.0f}%**."
+        )
+    needed = max(1, math.ceil((ratio * total - attended) / (1.0 - ratio)))
+    return (
+        f"You are currently at **{current_pct}%** ({attended}/{total} classes).\n\n"
+        f"- To reach **{target_pct:.0f}%**, you need to attend the next **{needed} consecutive lecture(s)** without any absence "
+        f"(which brings your record to **{attended + needed}/{total + needed} = {((attended + needed) / (total + needed) * 100):.1f}%**)."
+    )
+
+
+def _safe_eval_math(expr_text: str) -> Optional[float]:
+    import ast
+    import operator
+    ops = {
+        ast.Add: operator.add,
+        ast.Sub: operator.sub,
+        ast.Mult: operator.mul,
+        ast.Div: operator.truediv,
+        ast.FloorDiv: operator.floordiv,
+        ast.Mod: operator.mod,
+        ast.Pow: operator.pow,
+    }
+    uops = {ast.UAdd: operator.pos, ast.USub: operator.neg}
+
+    def _eval(node):
+        if isinstance(node, ast.Constant) and isinstance(node.value, (int, float)):
+            return float(node.value)
+        if isinstance(node, ast.UnaryOp) and type(node.op) in uops:
+            return uops[type(node.op)](_eval(node.operand))
+        if isinstance(node, ast.BinOp) and type(node.op) in ops:
+            right = _eval(node.right)
+            if isinstance(node.op, (ast.Div, ast.FloorDiv, ast.Mod)) and right == 0:
+                return None
+            if isinstance(node.op, ast.Pow) and abs(right) > 100:
+                return None
+            return ops[type(node.op)](_eval(node.left), right)
+        raise ValueError("Unsupported")
+
+    try:
+        tree = ast.parse(expr_text.strip(), mode="eval")
+        val = _eval(tree.body)
+        return round(val, 4) if val is not None else None
+    except Exception:
+        return None
+
+
+def _public_ai_source(internal_source: str) -> str:
+    """Expose user-facing Helpify branding in chat badges instead of raw model/vendor strings."""
+    if "Live Database Engine" in (internal_source or ""):
+        return "Helpify • Live Campus DB"
+    return "Helpify AI"
+
+
+def _try_universal_offline_reply(
+    message: str,
+    user_name: str,
+    scope_label: str,
+    is_student: bool = False,
+    account_summary: str = "",
+) -> Optional[Tuple[str, str]]:
+    """Handles greetings, user identity, Helpify identity, math calculations, and notice/application drafting when no external LLM key responds."""
+    raw = (message or "").strip()
+    q = raw.lower()
+    src = "Helpify • Live Database Engine"
+
+    # Logged-in user's own account identity & details
+    if account_summary and any(
+        p in q for p in ["who am i", "main kon hu", "mai kon hu", "main kaun hu", "mera naam", "my profile", "my details", "my account", "mere bare"]
+    ):
+        return (
+            f"### Your Logged-In Account Details\n\n{account_summary}",
+            src,
+        )
+
+    # Greetings & Helpify identity
+    greet_words = {"hi", "hello", "hey", "hii", "hlo", "namaste", "good morning", "good afternoon", "good evening"}
+    if q.strip("!?., ") in greet_words or any(p in q for p in ["who are you", "your name", "what is helpify", "kaun ho", "kya kar sakte"]):
+        caps = (
+            "- **Campus & Attendance Queries:** Check live attendance %, subject breakdown, safe bunk cushion, timetable, holidays & grievances.\n"
+            "- **Universal Assistant:** Study help, coding questions, email/leave application drafting, math calculations, and general Q&A."
+            if is_student
+            else "- **Institutional Database Queries:** Live turnout, absent students today, department comparisons, defaulters, faculty/student lookup, grievances & timetable.\n"
+                 "- **Universal Assistant:** Draft official circulars/notices, parent alerts, email templates, calculations & general Q&A."
+        )
+        return (
+            f"Hello **{user_name}**! I am **Helpify**, your dual-mode AI & Campus Assistant for **{scope_label}**.\n\n"
+            f"{caps}\n\nHow can I help you right now?",
+            src,
+        )
+
+    # Notice / Email / Leave Application Drafting
+    if any(k in q for k in ["draft ", "write a notice", "write notice", "write an email", "write email", "leave application", "circular", "notice for", "email for"]):
+        today_disp = today_ist_formatted()
+        if is_student:
+            return (
+                f"### Leave / Condonation Application Draft\n\n"
+                f"**Subject:** Request for Attendance Consideration / Leave Approval\n\n"
+                f"Respected HOD / Faculty Coordinator,\n\n"
+                f"I am **{user_name}** from **{scope_label}**. I kindly request your approval for leave / attendance consideration dated **{today_disp}** due to unavoidable circumstances / official duty.\n\n"
+                f"Thanking you,\n**{user_name}**\n*{scope_label}*",
+                src,
+            )
+        return (
+            f"### Official Circular / Notice Draft\n\n"
+            f"**Office of {scope_label}** • *Date: {today_disp}*\n\n"
+            f"**Subject:** Important Academic Notice\n\n"
+            f"All students and faculty members of **{scope_label}** are hereby informed to note the upcoming schedule updates regarding *{raw}*. Please ensure full compliance and attendance on time.\n\n"
+            f"**Issued By:** {user_name}",
+            src,
+        )
+
+    # Safe Percentage / Arithmetic Calculation (e.g. "25 * 14", "15% of 800", "calculate 180 / 240")
+    pct_of = re.search(r"(\d+(?:\.\d+)?)\s*%\s*of\s*(\d+(?:\.\d+)?)", q)
+    if pct_of:
+        p_val = float(pct_of.group(1))
+        base_val = float(pct_of.group(2))
+        ans = round((p_val / 100.0) * base_val, 4)
+        return (f"**Result:** `{p_val:g}%` of `{base_val:g}` = **{ans:g}**", src)
+
+    math_match = re.search(r"([\d\.\(\)\s]+[\+\-\*\/\%][\d\.\(\)\s\+\-\*\/\%]+)", q)
+    if math_match and not any(k in q for k in ["absent", "defaulter", "attendance", "grievance", "roll", "semester"]):
+        val = _safe_eval_math(math_match.group(1))
+        if val is not None:
+            formatted = int(val) if val.is_integer() else round(val, 4)
+            return (f"**Result:** `{math_match.group(1).strip()}` = **{formatted}**", src)
+
+    return None
+
 
 def call_gemini_chat(
     message: str,
@@ -982,164 +1235,195 @@ def call_gemini_chat(
     today_schedule_text: str,
     weekly_schedule_text: str,
     holidays_text: str,
-    api_key: str
+    api_key: str,
+    threshold: float = 75.0,
+    subject_breakdown: Optional[List[Dict[str, Any]]] = None,
+    today_holiday_text: str = "",
+    weekly_slots_by_day: Optional[Dict[str, List[str]]] = None,
+    grievances_summary: str = "",
+    student_account_context: str = "",
+    db: Any = None,
 ) -> tuple:
-    system_prompt = f"""You are Campus Copilot, the university's ultra-smart, empathetic, and friendly AI Academic Advisor for college students powered by Google Gemini.
-You are talking to {student_name} (Roll: {roll}, {branch}, Semester {semester}, Section {section}).
+    subject_lines = []
+    for sub in (subject_breakdown or []):
+        subject_lines.append(
+            f"- {sub['subject']}: **{sub['pct']}%** ({sub['present']}/{sub['total']})"
+        )
+    subjects_context = "\n".join(subject_lines) or "No subject-level attendance logs recorded yet."
 
-CURRENT LIVE STUDENT TELEMETRY:
-- Overall Attendance: {pct}% ({attended}/{total} classes attended). Minimum required: 75.0%.
-- Safe Bunk Allowance remaining: {safe_bunks} classes (can be missed while staying >= 75%).
-- Recovery Classes needed if < 75%: {needed_classes} classes.
-- Today is: {today_name}
+    acct_block = student_account_context or (
+        f"- Full Name: {student_name}\n"
+        f"- Roll Number: {roll}\n"
+        f"- Branch & Cohort: {branch}, Semester {semester}, Section {section}"
+    )
+
+    system_prompt = f"""You are Helpify, a friendly, ultra-smart Dual-Mode AI Assistant for students:
+1. UNIVERSAL CHAT ASSISTANT: Answer ANY general question (coding, DSA, DBMS, study explanations, math, exam prep, career advice, writing emails/applications, translations, or casual conversation) cleanly.
+2. LIVE CAMPUS DATABASE ASSISTANT: When asked about the student's profile, attendance, subjects, safe bunk limit, timetable, rooms, faculty, holidays, or grievances, use ONLY the verified live database telemetry below.
+
+AUTHENTICATED USER TALKING TO YOU RIGHT NOW (You know this student directly—when asked "main kon hu", "who am I", "my profile", "my details", give their exact verified details below):
+{acct_block}
+
+VERIFIED LIVE STUDENT TELEMETRY ({student_name}, Roll: {roll}, {branch}, Sem {semester}, Sec {section}):
+- Overall Attendance: {pct}% ({attended}/{total} classes attended). Minimum required: {threshold}%.
+- Safe Bunk Allowance remaining: {safe_bunks} classes (while staying >= {threshold}%).
+- Recovery Classes needed if < {threshold}%: {needed_classes} classes.
+- Subject-wise Attendance Breakdown:
+{subjects_context}
+- Correction Grievances: {grievances_summary or 'None'}
+- Today is: {today_name} | Holiday Status: {today_holiday_text or 'Regular Academic Day'}
 - Today's Class Schedule:
 {today_schedule_text}
-
-OFFICIAL ACADEMIC HOLIDAYS CALENDAR:
+- Official Upcoming Holidays:
 {holidays_text}
-
-WEEKLY TIMETABLE OVERVIEW:
+- Weekly Timetable:
 {weekly_schedule_text}
 
 GUIDELINES:
-1. Speak in a friendly, conversational tone (natural mix of English and Hinglish if appropriate, e.g. "Aap easily...", "Bunk safely...").
-2. Be mathematically accurate with attendance calculations and bunk limits.
-3. If asked about holidays, festival leaves, college closures, or exam breaks, refer directly to the Official Academic Holidays Calendar above.
-4. If they ask about skipping a class today, calculate and explain the exact impact on their percentage.
-5. If they ask about faculty, timings, or rooms, refer directly to their timetable.
-6. Keep your responses concise, clean (use markdown bold/bullets where helpful), encouraging, and actionable.
-"""
+1. Match the user's language/script: reply in English for English prompts, and clean Hinglish (Roman script) or simple English for Hinglish prompts—never switch to Devanagari Hindi script unless the user typed in Devanagari.
+2. NEVER output raw LaTeX delimiters/commands (\\(...\\), \\frac, \\sqrt) or HTML tags (<br>); write formulas using clean Unicode symbols (√, π, ², ±, ×, ∫).
+3. Never invent institutional attendance numbers or timetable slots — use the exact telemetry above for campus questions.
+4. PRIVACY GUARDRAIL: You ONLY have access to this single logged-in student's own academic records. If asked about any other student's private data, roll number, email, phone, or attendance, refuse politely citing student privacy protection. Never expose passwords or system internals."""
 
-    models_to_try = [
-        "gemini-3.1-flash-lite",
-        "gemini-3.1-flash-lite-preview",
-        "gemini-3.8-flash",
-        "gemini-3.5-flash",
-        "gemini-flash-latest"
-    ]
+    llm_res = invoke_chat_llm(
+        system_prompt=system_prompt,
+        history=history,
+        message=message,
+        temperature=0.5,
+        max_tokens=1500,
+        db=db,
+    )
+    if llm_res:
+        return llm_res
 
-    contents = []
-    for h in history[-8:]:
-        role = "user" if h.role == "user" else "model"
-        contents.append({"role": role, "parts": [{"text": h.content}]})
+    # ── Built-in Dual Engine Fallback (when no external AI provider responded) ──
+    msg_lower = (message or "").lower()
+    source_lbl = "Helpify • Live Database Engine"
 
-    contents.append({"role": "user", "parts": [{"text": message}]})
+    # 0. Universal offline checks (account identity, greetings, drafting, math)
+    univ = _try_universal_offline_reply(
+        message,
+        student_name,
+        f"{branch} (Sem {semester}, Sec {section})",
+        is_student=True,
+        account_summary=acct_block,
+    )
+    if univ:
+        return univ
 
-    for model in models_to_try:
-        url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={api_key}"
-        payload = {
-            "systemInstruction": {"parts": [{"text": system_prompt}]},
-            "contents": contents,
-            "generationConfig": {"temperature": 0.7, "maxOutputTokens": 600}
-        }
-        b = json.dumps(payload).encode("utf-8")
-        req = urllib.request.Request(url, data=b, headers={"Content-Type": "application/json"}, method="POST")
-
-        try:
-            with urllib.request.urlopen(req, timeout=6) as response:
-                res_data = json.loads(response.read().decode("utf-8"))
-                text = res_data["candidates"][0]["content"]["parts"][0]["text"].strip()
-                return text, f"Google Gemini ({model})"
-        except Exception:
-            continue
-
-    # ── Tier 2: Secondary AI Fallback Router (OmniRoute / FreeLLMAPI) ──
-    secondary_endpoints = [
-        # OmniRoute (Port 20128)
-        {
-            "url": os.getenv("OMNIROUTE_URL", "http://127.0.0.1:20128/v1/chat/completions"),
-            "key": os.getenv("OMNIROUTE_API_KEY", "65e6147ccf10914449d518b99b3ebeb171d25528d2acc5a8de2f8954df7a8285"),
-            "model": os.getenv("OMNIROUTE_MODEL", "deepseek-ai/DeepSeek-V3"),
-            "label": "OmniRoute AI Router"
-        },
-        # FreeLLMAPI (Port 3001)
-        {
-            "url": os.getenv("FREELLM_URL", "http://127.0.0.1:3001/v1/chat/completions"),
-            "key": os.getenv("FREELLM_API_KEY", "none"),
-            "model": os.getenv("FREELLM_MODEL", "default"),
-            "label": "FreeLLMAPI Router"
-        }
-    ]
-
-    for ep in secondary_endpoints:
-        try:
-            messages = [{"role": "system", "content": system_prompt}]
-            for h in history[-6:]:
-                r = "user" if getattr(h, "role", "user") == "user" else "assistant"
-                c = getattr(h, "content", "")
-                if c:
-                    messages.append({"role": r, "content": c})
-            messages.append({"role": "user", "content": message})
-
-            payload = {
-                "model": ep["model"],
-                "messages": messages,
-                "temperature": 0.7,
-                "max_tokens": 600
-            }
-            b = json.dumps(payload).encode("utf-8")
-            headers = {"Content-Type": "application/json"}
-            if ep["key"] and ep["key"] != "none":
-                headers["Authorization"] = f"Bearer {ep['key']}"
-
-            req = urllib.request.Request(ep["url"], data=b, headers=headers, method="POST")
-            with urllib.request.urlopen(req, timeout=4) as response:
-                res_data = json.loads(response.read().decode("utf-8"))
-                choices = res_data.get("choices", [])
-                if choices and "message" in choices[0]:
-                    ans = choices[0]["message"].get("content", "").strip()
-                    if ans:
-                        return ans, f"{ep['label']} ({ep['model']})"
-        except Exception:
-            continue
-
-    # ── Tier 3: Local Zero-Failure Mathematical Engine ──
-    msg_lower = message.lower()
-    if any(w in msg_lower for w in ["bunk", "skip", "chhutti", "leave", "miss"]):
-        if pct >= 75:
-            new_pct = round(((attended) / (total + 1)) * 100, 1) if total > 0 else 80.0
+    # 1. Explicit target percentage calculation (e.g. "reach 85%", "how to get 80%")
+    pct_match = re.search(r"(\d{2,3}(?:\.\d+)?)\s*%", msg_lower)
+    if pct_match and any(w in msg_lower for w in ["reach", "target", "need", "get", "attain", "chahiye", "kaise", "how many", "classes"]):
+        target_val = min(99.0, max(50.0, float(pct_match.group(1))))
+        if not any(w in msg_lower for w in ["bunk", "skip", "miss", "chhutti", "leave"]):
             return (
-                f"**Attendance Standing Analysis for {student_name}:**\n\n"
-                f"Your verified attendance is currently **{pct}%** ({attended}/{total} classes attended). "
-                f"You have a **safe absence cushion of {safe_bunks} lecture(s)** above the mandatory 75% threshold.\n\n"
-                f"- If you miss 1 class, your projected attendance will adjust to **{new_pct}%** (which remains safely above 75%).\n"
-                f"- **Recommendation:** Maintain attendance across all practical labs and core subjects to protect your margin.",
-                "Campus Copilot Engine (Local AI)"
+                f"### Target Attendance Plan ({target_val:.0f}%)\n\n" + _calc_target_classes_text(attended, total, target_val),
+                source_lbl,
             )
+
+    # 2. Holidays / College Closed / Festival Breaks (checked before 'today' schedule!)
+    if any(w in msg_lower for w in ["holiday", "holidays", "closed", "chhutti", "vacation", "break", "festival", "off today"]):
+        header = f"### Campus Holiday & Calendar Status ({today_name})\n\n"
+        if today_holiday_text:
+            header += f"**Today's Status:** Campus is **CLOSED** today ({today_holiday_text}).\n\n"
         else:
+            header += f"**Today's Status:** Regular classes are active today ({today_name}) — no holiday declared for today.\n\n"
+        return (
+            f"{header}**Upcoming Official Holidays:**\n{holidays_text}",
+            source_lbl,
+        )
+
+    # 3. Lowest / Subject-wise Attendance Breakdown
+    if any(w in msg_lower for w in ["lowest", "worst", "subject", "subjects", "course", "courses", "weak", "kam kis"]):
+        if not subject_breakdown:
             return (
-                f"**Attendance Debarment Advisory for {student_name}:**\n\n"
-                f"Your verified attendance is currently **{pct}%**, which is below the mandatory 75% examination threshold.\n\n"
-                f"You need to attend the next **{needed_classes} consecutive lectures without absence** to restore 75% eligibility.",
-                "Campus Copilot Engine (Local AI)"
+                f"### Subject-Wise Attendance for {student_name}\n\n"
+                f"Overall attendance is **{pct}%** ({attended}/{total} sessions), and no per-subject logs have been recorded yet.",
+                source_lbl,
             )
-    elif any(w in msg_lower for w in ["schedule", "timetable", "class", "today", "aaj", "routine", "lecture"]):
+        tbl = [
+            f"### Subject-Wise Attendance Breakdown ({student_name})\n",
+            "| Subject | Attended / Total | Percentage | Status |",
+            "| :--- | :--- | :--- | :--- |",
+        ]
+        for sub in subject_breakdown:
+            status_tag = "Safe" if sub["pct"] >= threshold else "Below Cutoff"
+            tbl.append(f"| **{sub['subject']}** | {sub['present']} / {sub['total']} | **{sub['pct']}%** | {status_tag} |")
+        lowest = subject_breakdown[0]
+        tbl.append(f"\nLowest subject right now: **{lowest['subject']}** at **{lowest['pct']}%**.")
+        return ("\n".join(tbl), source_lbl)
+
+    # 4. Safe Bunk / Skip Calculation
+    if any(w in msg_lower for w in ["bunk", "skip", "leave", "miss"]):
+        if pct >= threshold:
+            new_pct = round((attended / (total + 1)) * 100, 1) if total > 0 else 0.0
+            status_after = f"stays above {threshold}%" if new_pct >= threshold else f"would drop below {threshold}%"
+            return (
+                f"### Safe Absence Check for {student_name}\n\n"
+                f"Your current attendance is **{pct}%** ({attended}/{total} classes attended) vs the **{threshold}%** cutoff.\n\n"
+                f"- **Safe Absence Margin:** **{safe_bunks} lecture(s)**\n"
+                f"- **If you miss 1 class:** projected attendance becomes **{new_pct}%** ({status_after}).",
+                source_lbl,
+            )
         return (
-            f"**Today's Academic Schedule ({today_name}) for {branch} (Sem {semester}-{section}):**\n\n"
-            f"{today_schedule_text}\n\n"
-            f"**Tip:** Scan the faculty dynamic QR code within 10 seconds of lecture start.",
-            "Campus Copilot Engine (Local AI)"
+            f"### Attendance Warning for {student_name}\n\n"
+            f"Your verified attendance is **{pct}%** ({attended}/{total}), which is below **{threshold}%**.\n\n"
+            f"- Skipping is not recommended right now — you need **{needed_classes} consecutive lecture(s)** without absence to reach **{threshold}%**.",
+            source_lbl,
         )
-    elif any(w in msg_lower for w in ["attendance", "percent", "score", "status"]):
+
+    # 5. Timetable / Classes (Today or specific weekday)
+    matched_day = next((d for d in DAYS_ORDER if d.lower() in msg_lower), None)
+    if matched_day and weekly_slots_by_day is not None:
+        day_lines = weekly_slots_by_day.get(matched_day, [])
+        sched = "\n".join(day_lines) if day_lines else f"No classes scheduled on {matched_day}."
         return (
-            f"**Attendance Summary for {student_name}:**\n\n"
-            f"- **Overall Percentage:** **{pct}%**\n"
-            f"- **Attended:** {attended} of {total} conducted classes\n"
-            f"- **Status:** {'Safe Standing (Eligible)' if pct >= 75 else 'Debarment Advisory (< 75%)'}\n"
-            f"- **Safe Absence Cushion:** {safe_bunks} lecture(s)\n\n"
-            f"Consistent attendance supports internal assessment marks and exam clearance.",
-            "Campus Copilot Engine (Local AI)"
+            f"### {matched_day} Schedule — {branch} (Sem {semester}, Sec {section})\n\n{sched}",
+            source_lbl,
         )
-    else:
+
+    if any(w in msg_lower for w in ["schedule", "timetable", "routine", "lecture", "class", "room", "faculty", "teacher", "today", "aaj"]):
+        if today_holiday_text:
+            return (
+                f"### Today's Schedule ({today_name})\n\n"
+                f"Official holiday declared today: **{today_holiday_text}**. Regular lectures are suspended.",
+                source_lbl,
+            )
         return (
-            f"Hello {student_name}! I am your **Campus Academic Copilot**.\n\n"
-            f"I can assist you with your **live attendance ({pct}%)**, **today's timetable schedule**, and **safe absence calculations**.\n\n"
-            f"You can ask me questions like:\n"
-            f"- *'Can I miss today's last lecture and stay above 75%?'*\n"
-            f"- *'What is my class schedule today?'*\n"
-            f"- *'How many classes do I need to reach 85% attendance?'*",
-            "Campus Copilot Engine (Local AI)"
+            f"### Today's Schedule ({today_name}) — {branch} (Sem {semester}, Sec {section})\n\n"
+            f"{today_schedule_text}",
+            source_lbl,
         )
+
+    # 6. Grievances
+    if any(w in msg_lower for w in ["grievance", "complaint", "dispute", "correction", "ticket"]):
+        return (
+            f"### Attendance Correction Requests ({student_name})\n\n"
+            f"{grievances_summary or 'You have no correction grievances on record.'}",
+            source_lbl,
+        )
+
+    # 7. Explicit Attendance Summary
+    if any(w in msg_lower for w in ["reach", "target", "need", "recover", "percentage", "attendance", "percent", "status"]):
+        extra = f"\n- **Safe Absence Margin:** {safe_bunks} lecture(s)" if pct >= threshold else f"\n- **Classes Needed for {threshold}%:** {needed_classes} consecutive lecture(s)"
+        return (
+            f"### Attendance Summary for {student_name} ({roll})\n\n"
+            f"- **Overall Standing:** **{pct}%** ({attended}/{total} classes attended)\n"
+            f"- **Cutoff Requirement:** {threshold}% ({'Eligible' if pct >= threshold else 'Below Cutoff'}){extra}"
+            + (f"\n- **Lowest Subject:** {subject_breakdown[0]['subject']} ({subject_breakdown[0]['pct']}%)" if subject_breakdown else ""),
+            source_lbl,
+        )
+
+    # 8. Open-ended universal question when no external LLM key is active
+    return (
+        f"**Helpify** could not reach a Generative AI provider (`Gemini`, `Groq`, `OmniRoute`, or `FreeLLMAPI` key is not active on this server) to answer general-knowledge questions.\n\n"
+        f"**Your Live Campus Snapshot ({today_name}):**\n"
+        f"- **Attendance:** **{pct}%** ({attended}/{total} classes • Cutoff {threshold}%)\n"
+        f"- **Safe Absence Margin:** **{safe_bunks}** lecture(s)\n"
+        + (f"- **Today's Holiday:** {today_holiday_text}\n" if today_holiday_text else "")
+        + f"- Ask your institution administrator to add an AI provider key in Admin Settings to enable full Universal Chat.",
+        source_lbl,
+    )
 
 
 @router.post("/ai-chat")
@@ -1149,9 +1433,9 @@ def campus_copilot_chat(
     current_user: Optional[models.User] = Depends(get_current_user_optional)
 ):
     """
-    Interactive Campus AI Copilot Chatbot powered by Google Gemini.
-    Provides conversational answers about attendance health, safe bunks,
-    today's schedule, and timetable queries with full student telemetry context.
+    Interactive Campus AI Copilot Chatbot.
+    Uses configured LLM provider (`GEMINI_API_KEY`, `GROQ_API_KEY`, `OPENROUTER_API_KEY`, `OPENAI_API_KEY`)
+    with full student & subject telemetry context, or falls back to the live SQL query engine.
     """
     if not current_user:
         raise HTTPException(status_code=401, detail="Authentication required for campus copilot.")
@@ -1160,23 +1444,7 @@ def campus_copilot_chat(
     if current_user.role != models.RoleEnum.student and not payload.student_roll:
         return handle_staff_copilot_chat(payload, current_user, db)
 
-    student = None
-    # Privacy safeguard: Students cannot snoop on other students' chat telemetry
-    if current_user and current_user.role == models.RoleEnum.student:
-        student = current_user.student_profile or db.query(models.StudentProfile).filter(models.StudentProfile.user_id == current_user.id).first()
-        if not student and current_user.email:
-            roll_candidate = current_user.email.split("@")[0].upper()
-            student = db.query(models.StudentProfile).filter(models.StudentProfile.roll_number == roll_candidate).first()
-    elif payload.student_roll:
-        student = db.query(models.StudentProfile).filter(models.StudentProfile.roll_number == payload.student_roll.strip().upper()).first()
-    elif current_user:
-        student = db.query(models.StudentProfile).filter(models.StudentProfile.user_id == current_user.id).first()
-        if not student and current_user.email:
-            roll_candidate = current_user.email.split("@")[0].upper()
-            student = db.query(models.StudentProfile).filter(models.StudentProfile.roll_number == roll_candidate).first()
-
-    if not student:
-        raise HTTPException(status_code=404, detail="Student profile not found. Please ensure your student account is registered.")
+    student = _resolve_copilot_student(current_user, payload.student_roll, db)
 
     student_name = student.full_name or "Student"
     roll_num = student.roll_number or ""
@@ -1184,52 +1452,111 @@ def campus_copilot_chat(
     semester = student.semester or 1
     section = student.section or "A"
 
-    # Compute Attendance Stats (Strictly dynamic from DB, 0.0% if no sessions yet)
-    logs = db.query(models.AttendanceLog).filter(models.AttendanceLog.student_id == student.id).all() if student else []
-    total = len(logs)
-    attended = sum(1 for l in logs if l.is_present)
+    threshold = _get_attendance_threshold(db, current_user)
+    ratio = min(max(threshold / 100.0, 0.01), 0.999)
+
+    # Compute overall & subject-wise attendance strictly from DB
+    logs_rows = (
+        db.query(models.AttendanceLog, models.AcademicSession, models.Subject)
+        .outerjoin(models.AcademicSession, models.AttendanceLog.session_id == models.AcademicSession.id)
+        .outerjoin(models.Subject, models.AcademicSession.subject_id == models.Subject.id)
+        .filter(models.AttendanceLog.student_id == student.id)
+        .all()
+    )
+    total = len(logs_rows)
+    attended = sum(1 for l, _, _ in logs_rows if l.is_present)
     pct = round((attended / total * 100), 1) if total > 0 else 0.0
 
-    # Safe bunks / recovery
-    safe_bunks = max(0, int(attended / 0.75 - total)) if total > 0 and pct >= 75 else 0
-    needed_classes = max(0, int((0.75 * total - attended) / 0.25) + 1) if total > 0 and pct < 75 else 0
+    safe_bunks = max(0, int(attended / ratio - total)) if total > 0 and pct >= threshold else 0
+    needed_classes = max(0, math.ceil((ratio * total - attended) / (1.0 - ratio))) if total > 0 and pct < threshold else 0
 
-    # Today's slots
+    subj_agg: Dict[str, Dict[str, int]] = {}
+    for log_row, sess_row, sub_row in logs_rows:
+        s_title = (
+            f"{sub_row.name} ({sub_row.code})" if sub_row
+            else (sess_row.custom_subject_name if (sess_row and sess_row.custom_subject_name) else "General Lecture")
+        )
+        bucket = subj_agg.setdefault(s_title, {"present": 0, "total": 0})
+        bucket["total"] += 1
+        if log_row.is_present:
+            bucket["present"] += 1
+
+    subject_breakdown = sorted(
+        [
+            {
+                "subject": name,
+                "present": vals["present"],
+                "total": vals["total"],
+                "pct": round((vals["present"] / vals["total"] * 100), 1) if vals["total"] > 0 else 0.0,
+            }
+            for name, vals in subj_agg.items()
+        ],
+        key=lambda x: x["pct"],
+    )
+
+    # Today's & Weekly timetable slots
     today_name = today_ist_day_name()
-    effective_day = today_name if today_name in DAYS_ORDER else "Monday"
-    today_slots = db.query(models.TimetableSlot).filter(
-        models.TimetableSlot.branch == branch,
-        models.TimetableSlot.semester == semester,
-        models.TimetableSlot.section == section,
-        models.TimetableSlot.day_of_week == effective_day
-    ).all()
-
-    today_schedule_text = "\n".join([
-        f"- {s.start_time} to {s.end_time}: {s.custom_subject_name or (s.subject.name if s.subject else 'Class')} | Faculty: {s.custom_teacher_name or (s.teacher.full_name if s.teacher else 'Faculty')} | Room: {s.room_number} ({s.session_type})"
-        for s in today_slots
-    ]) or "No classes scheduled today."
-
-    # Weekly overview
     all_slots = db.query(models.TimetableSlot).filter(
-        models.TimetableSlot.branch == branch,
+        branch_filter_clause(models.TimetableSlot.branch, branch, db),
         models.TimetableSlot.semester == semester,
-        models.TimetableSlot.section == section
+        func.upper(func.trim(models.TimetableSlot.section)) == section.strip().upper()
     ).all()
-    weekly_schedule_text = "\n".join([
-        f"[{s.day_of_week}] {s.start_time}-{s.end_time}: {s.custom_subject_name or 'Subject'} ({s.room_number})"
-        for s in all_slots
-    ]) or "Standard College Curriculum"
 
-    # Fetch official college holidays
+    weekly_slots_by_day: Dict[str, List[str]] = {d: [] for d in DAYS_ORDER}
+    for s in all_slots:
+        line = (
+            f"- {s.start_time} to {s.end_time}: "
+            f"{s.custom_subject_name or (s.subject.name if s.subject else 'Class')} | "
+            f"Faculty: {s.custom_teacher_name or (s.teacher.full_name if s.teacher else 'Faculty')} | "
+            f"Room: {s.room_number or '-'} ({s.session_type})"
+        )
+        if s.day_of_week in weekly_slots_by_day:
+            weekly_slots_by_day[s.day_of_week].append(line)
+
+    today_slots_lines = weekly_slots_by_day.get(today_name, [])
+    today_schedule_text = "\n".join(today_slots_lines) if today_slots_lines else (
+        f"Weekend ({today_name}) — no regular classes scheduled." if today_name not in DAYS_ORDER
+        else "No classes scheduled today."
+    )
+    weekly_schedule_text = "\n".join(
+        f"[{d}] {item[2:]}"
+        for d in DAYS_ORDER
+        for item in weekly_slots_by_day.get(d, [])
+    ) or "No weekly timetable slots configured yet."
+
+    # Fetch official college holidays + check today
+    today_str = today_ist_str()
+    today_hol = db.query(models.Holiday).filter(
+        models.Holiday.date == today_str,
+        holiday_department_filter_clause(models.Holiday.department, branch, db)
+    ).first()
+    today_holiday_text = f"{today_hol.title} ({today_hol.description or 'Official Holiday'})" if today_hol else ""
+
     upcoming_holidays = db.query(models.Holiday).filter(
-        models.Holiday.date >= today_ist_str()
+        models.Holiday.date >= today_str
     ).order_by(models.Holiday.date.asc()).limit(8).all()
     holidays_text = "\n".join([
         f"- {h.date}: {h.title} ({h.description or 'Official Holiday'})"
         for h in upcoming_holidays
     ]) or "No upcoming holidays declared in the official academic calendar."
 
-    gemini_key = os.getenv("GEMINI_API_KEY", "")
+    g_rows = db.query(models.Grievance).filter(models.Grievance.student_id == student.id).order_by(models.Grievance.id.desc()).limit(5).all()
+    grievances_summary = (
+        "\n".join(f"- #{g.id}: {g.status} — {g.reason}" for g in g_rows)
+        if g_rows else "No attendance correction requests filed."
+    )
+
+    student_account_context = (
+        f"- Full Name: **{student_name}**\n"
+        f"- Role: **Student** (User ID #{current_user.id if current_user else '-'} • Student ID #{student.id})\n"
+        f"- Login Email: `{current_user.email if current_user else '-'}`\n"
+        f"- Roll Number: `{roll_num or '-'}`\n"
+        f"- Branch / Semester / Section: **{branch}** • Semester **{semester}** • Section **{section}** (Sub-batch {student.sub_batch or 'A1'})\n"
+        f"- Phone: {student.phone or 'Not set'} • Guardian Email: {student.parent_email or 'Not set'}\n"
+        f"- Faculty Mentor: {student.mentor_name or 'Assigned Department Mentor'}\n"
+        f"- Biometric Face Enrolled: {'Yes' if student.face_encoding else 'No'}\n"
+        f"- Current Overall Attendance: **{pct}%** ({attended}/{total} classes)"
+    )
 
     reply, source = call_gemini_chat(
         message=payload.message,
@@ -1248,20 +1575,39 @@ def campus_copilot_chat(
         today_schedule_text=today_schedule_text,
         weekly_schedule_text=weekly_schedule_text,
         holidays_text=holidays_text,
-        api_key=gemini_key
+        api_key=os.getenv("GEMINI_API_KEY", ""),
+        threshold=threshold,
+        subject_breakdown=subject_breakdown,
+        today_holiday_text=today_holiday_text,
+        weekly_slots_by_day=weekly_slots_by_day,
+        grievances_summary=grievances_summary,
+        student_account_context=student_account_context,
+        db=db,
     )
 
+    p_stat = get_helpify_provider_status(db)
     suggested = [
         "Is college closed today or any holiday this week?",
         "Can I safely bunk today's last lecture?",
-        "Show my schedule for today",
-        f"How many classes do I need for 85% attendance?"
+        "Which subjects have lowest attendance?",
+        "How many classes do I need for 85% attendance?",
+        "Draft a leave application to HOD for today"
     ]
 
     return {
         "success": True,
+        "assistant_name": "Helpify",
         "reply": reply,
-        "source": source,
+        "source": _public_ai_source(source),
+        "provider": source,
+        "ai_mode": "database" if "Live Database Engine" in source else "llm",
+        "providers": {
+            "any_llm_configured": p_stat.get("any_llm_configured", False),
+            "gemini": p_stat.get("gemini_configured", False),
+            "groq": p_stat.get("groq_configured", False),
+            "omniroute": p_stat.get("omniroute_configured", False),
+            "freellm": p_stat.get("freellm_configured", False),
+        },
         "suggested_questions": suggested
     }
 
@@ -1281,16 +1627,25 @@ def call_gemini_staff_chat(
     absent_students: List[Dict[str, Any]],
     defaulters: List[Dict[str, Any]],
     turnout_summary: str,
-    pending_grievances_cnt: int,
-    api_key: str
+    pending_grievances: List[Dict[str, Any]],
+    api_key: str,
+    threshold: float = 75.0,
+    departments_summary: Optional[List[Dict[str, Any]]] = None,
+    faculty_list: Optional[List[Dict[str, Any]]] = None,
+    student_records: Optional[List[Dict[str, Any]]] = None,
+    today_timetable_summary: str = "",
+    holidays_summary: str = "",
+    user_account_context: str = "",
+    db: Any = None,
 ) -> tuple:
-    # Format tables for context
     absent_table_lines = []
     if absent_students:
         absent_table_lines.append("| Roll Number | Student Name | Branch & Sem | Subject | Time |")
         absent_table_lines.append("| :--- | :--- | :--- | :--- | :--- |")
         for s in absent_students[:35]:
-            absent_table_lines.append(f"| {s.get('roll', '-')} | {s.get('name', '-')} | {s.get('branch', '-')} Sem {s.get('semester', '-')} | {s.get('subject', '-')} | {s.get('time', '-')} |")
+            absent_table_lines.append(
+                f"| {s.get('roll', '-')} | {s.get('name', '-')} | {s.get('branch', '-')} Sem {s.get('semester', '-')} | {s.get('subject', '-')} | {s.get('time', '-')} |"
+            )
     absent_text = "\n".join(absent_table_lines)
 
     defaulters_table_lines = []
@@ -1298,147 +1653,225 @@ def call_gemini_staff_chat(
         defaulters_table_lines.append("| Roll Number | Student Name | Branch & Sem | Attendance % | Attended / Total |")
         defaulters_table_lines.append("| :--- | :--- | :--- | :--- | :--- |")
         for d in defaulters[:25]:
-            defaulters_table_lines.append(f"| {d.get('roll', '-')} | {d.get('name', '-')} | {d.get('branch', '-')} Sem {d.get('semester', '-')} | {d.get('percentage', 0.0)}% | {d.get('attended', 0)} / {d.get('total', 0)} |")
+            defaulters_table_lines.append(
+                f"| {d.get('roll', '-')} | {d.get('name', '-')} | {d.get('branch', '-')} Sem {d.get('semester', '-')} | {d.get('percentage', 0.0)}% | {d.get('attended', 0)} / {d.get('total', 0)} |"
+            )
     defaulters_text = "\n".join(defaulters_table_lines)
 
-    system_prompt = f"""You are Executive Campus AI Copilot, the intelligent institutional assistant for university administrators, HODs, and faculty members, powered by Google Gemini.
-You are assisting {user_name} ({role_title}, {department}).
+    dept_table_lines = []
+    if departments_summary:
+        dept_table_lines.append("| Department | Students | Faculty | Turnout % | Defaulters |")
+        dept_table_lines.append("| :--- | :--- | :--- | :--- | :--- |")
+        for ds in departments_summary:
+            dept_table_lines.append(
+                f"| {ds['name']} | {ds['students']} | {ds['faculty']} | {ds['turnout']}% | {ds['defaulters']} |"
+            )
+    dept_text = "\n".join(dept_table_lines)
 
-CURRENT LIVE CAMPUS & DEPARTMENT TELEMETRY ({today_str}):
+    grievance_lines = "\n".join(
+        f"- #{g['id']} {g['student']} ({g['roll']}, {g['subject']} on {g['date']}): {g['reason']}"
+        for g in pending_grievances[:15]
+    ) or "None."
+
+    faculty_text = "\n".join(
+        f"- {f['name']} ({f['role']} • {f['department']} • {f['email']})"
+        for f in (faculty_list or [])[:30]
+    ) or "No faculty records found."
+
+    staff_acct_block = user_account_context or (
+        f"- Full Name: **{user_name}**\n"
+        f"- Role / Title: **{role_title}**\n"
+        f"- Department Scope: **{department}**"
+    )
+
+    system_prompt = f"""You are Helpify, a smart Dual-Mode Executive AI Assistant.
+1. UNIVERSAL CHAT ASSISTANT: Answer ANY general question (academic writing, circulars/notices, parent communication, Excel/SQL/code help, math calculations/formulas, HR/policy drafting, explanations, or general chat) cleanly.
+2. LIVE CAMPUS DATABASE ASSISTANT: When asked about the logged-in user's account/profile or institutional attendance, absentees, defaulters, students, faculty, departments, timetables, holidays, or grievances, use ONLY the verified live database details below (never invent names or numbers).
+
+AUTHENTICATED USER SPEAKING TO YOU RIGHT NOW (You know this logged-in user directly—when asked "main kon hu", "who am I", "meri profile", "my details", or "my account", directly give their exact verified details below):
+{staff_acct_block}
+
+CURRENT LIVE INSTITUTIONAL TELEMETRY ({today_str}):
 - Department Scope: {department}
+- Minimum Attendance Threshold: {threshold}%
+- Enrolled Students in Scope: {len(student_records or [])} | Faculty Count: {len(faculty_list or [])}
 - Turnout Status Today: {turnout_summary}
-- Today's Classes & Sessions:
+- Scheduled Timetable Today:
+{today_timetable_summary or 'No scheduled slots today.'}
+- Conducted Sessions Today:
 {today_sessions_summary or 'No sessions conducted yet today.'}
+- Department Summary:
+{dept_text or 'Single department scope.'}
+- Faculty Directory:
+{faculty_text}
+- Upcoming Holidays:
+{holidays_summary or 'No upcoming holidays declared.'}
+- ABSENT STUDENTS TODAY ({len(absent_students)}):
+{absent_text or 'None recorded absent today.'}
+- DEFAULTERS (< {threshold}%) ({len(defaulters)}):
+{defaulters_text or f'None below {threshold}%.'}
+- PENDING GRIEVANCES ({len(pending_grievances)}):
+{grievance_lines}
 
-- ABSENT STUDENTS TODAY ({len(absent_students)} students recorded absent):
-{absent_text or 'None. All marked students are present today.'}
+GUIDELINES:
+1. Match the user's language/script: reply in English for English questions, and clean Hinglish (Roman script) or simple English for Hinglish questions—never switch to Devanagari Hindi script unless the user typed in Devanagari.
+2. NEVER output raw LaTeX delimiters/commands (\\(...\\), \\frac, \\sqrt) or HTML tags (<br>); format math formulas in plain readable Unicode symbols (√, π, ², ±, ×, ∫, d/dx).
+3. Strictly respect the user account block and live telemetry above for all user & college facts.
+4. PRIVACY & SCOPE GUARDRAIL: Only answer using data within {department}. Never reveal other departments' records, user passwords, credentials, API keys, or secret system internals."""
 
-- CRITICAL DEFAULTER STUDENTS (< 75% ATTENDANCE) ({len(defaulters)} students):
-{defaulters_text or 'None. No students currently below 75% in this scope.'}
+    llm_res = invoke_chat_llm(
+        system_prompt=system_prompt,
+        history=history,
+        message=message,
+        temperature=0.35,
+        max_tokens=1600,
+        db=db,
+    )
+    if llm_res:
+        return llm_res
 
-- PENDING GRIEVANCES / DISPUTES: {pending_grievances_cnt} tickets pending review.
+    # ── Built-in Dual Engine Fallback (when no external AI provider responded) ──
+    q = (message or "").strip().lower()
+    src = "Helpify • Live Database Engine"
 
-EXECUTIVE INSTRUCTIONS:
-1. If the user asks who is absent today, kitne bacche absent hain, or for names of absentees, IMMEDIATELY list their full names, roll numbers, and subjects clearly in a markdown table or bullet points.
-2. If asked about defaulters, low attendance, or who is below 75%, provide the list with student names, roll numbers, and exact attendance percentages.
-3. If asked about today's turnout, class turnout, or attendance status, give the exact numbers and percentage.
-4. If asked about pending grievances or complaints, summarize them.
-5. If asked about today's schedule or lectures, summarize today's sessions.
-6. Respond professionally, directly, and concisely using clean markdown. Natural English or Hindi/Hinglish matching user tone.
-"""
+    univ = _try_universal_offline_reply(
+        message, user_name, department, is_student=False, account_summary=staff_acct_block
+    )
+    if univ:
+        return univ
 
-    if api_key:
-        models_to_try = [
-            "gemini-3.1-flash-lite",
-            "gemini-3.1-flash-lite-preview",
-            "gemini-3.8-flash",
-            "gemini-3.5-flash",
-            "gemini-flash-latest"
-        ]
+    # 1. Specific Student lookup by roll number or name match
+    if student_records:
+        matched_students = []
+        tokens = set(re.findall(r"[a-z0-9\-_]{3,}", q))
+        for st in student_records:
+            roll_l = str(st.get("roll") or "").lower()
+            name_l = str(st.get("name") or "").lower()
+            first_l = name_l.split()[0] if name_l else ""
+            if (roll_l and roll_l in tokens) or (len(name_l) >= 3 and name_l in q) or (len(first_l) >= 4 and first_l in tokens and any(w in q for w in ["student", "roll", "attendance", "about", "status", "check", "kaisa", "kitni"])):
+                matched_students.append(st)
+        if matched_students and not any(w in q for w in ["all ", "list all", "sabhi", "every"]):
+            lines = [f"### Student Attendance Record ({len(matched_students)} Match)\n"]
+            for st in matched_students[:8]:
+                lines.append(
+                    f"- **{st['name']}** (`{st['roll']}`) — **{st['branch']}** (Sem {st['semester']}, Sec {st['section']})\n"
+                    f"  - Attendance: **{st['percentage']}%** ({st['attended']}/{st['total']} classes) • Status: **{'Eligible' if st['total'] == 0 or st['percentage'] >= threshold else f'Below {threshold}%'}**"
+                )
+            return ("\n".join(lines), src)
 
-        contents = []
-        for h in history[-8:]:
-            role = "user" if h.role == "user" else "model"
-            contents.append({"role": role, "parts": [{"text": h.content}]})
-        contents.append({"role": "user", "parts": [{"text": message}]})
+    # 2. Department comparison / branch summary
+    if any(k in q for k in ["department", "departments", "dept", "branch", "branches", "compare", "comparison", "ranking"]):
+        if not departments_summary:
+            return (
+                f"### Department Summary ({department})\n\n"
+                f"- **Enrolled Students:** {len(student_records or [])}\n"
+                f"- **Faculty:** {len(faculty_list or [])}\n"
+                f"- {turnout_summary}\n"
+                f"- **Defaulters (< {threshold}%):** {len(defaulters)}",
+                src,
+            )
+        lines = [f"### Department-Wise Attendance & Roster Summary ({today_str})\n"]
+        lines.append("| Department | Students | Faculty | Overall Turnout | Defaulters |")
+        lines.append("| :--- | :--- | :--- | :--- | :--- |")
+        for ds in departments_summary:
+            lines.append(f"| **{ds['name']}** | {ds['students']} | {ds['faculty']} | **{ds['turnout']}%** | {ds['defaulters']} |")
+        return ("\n".join(lines), src)
 
-        for model in models_to_try:
-            url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={api_key}"
-            payload = {
-                "systemInstruction": {"parts": [{"text": system_prompt}]},
-                "contents": contents,
-                "generationConfig": {"temperature": 0.4, "maxOutputTokens": 800}
-            }
-            b = json.dumps(payload).encode("utf-8")
-            req = urllib.request.Request(url, data=b, headers={"Content-Type": "application/json"}, method="POST")
-
-            try:
-                with urllib.request.urlopen(req, timeout=6) as response:
-                    res_data = json.loads(response.read().decode("utf-8"))
-                    text = res_data["candidates"][0]["content"]["parts"][0]["text"].strip()
-                    return text, f"Google Gemini ({model})"
-            except Exception:
-                continue
-
-    # Fallback to Local Executive AI Data Engine
-    q = (message or "").lower()
-
-    if any(k in q for k in ["absent", "absentees", "anupasthit", "bache absent", "who is absent", "kitne absent", "kon absent", "kaun absent", "missing"]):
+    # 3. Absent Students Today
+    if any(k in q for k in ["absent", "absentees", "anupasthit", "missing", "kon absent", "kaun absent"]):
         if not absent_students:
             return (
                 f"### Today's Absentee Report ({today_str})\n\n"
-                f"**Status:** No students are currently marked absent in today's recorded sessions for **{department}**.\n\n"
-                f"All students marked in today's sessions attended successfully.",
-                "Executive AI Engine (Live Database)"
+                f"No students are currently marked absent in today's recorded sessions for **{department}**.",
+                src,
             )
-        lines = [f"### Today's Absent Students ({len(absent_students)} Absentees)\n"]
-        lines.append(f"Recorded absentees for today ({today_str}) in **{department}**:\n")
+        lines = [f"### Today's Absent Students ({len(absent_students)} Absentees — {department})\n"]
         lines.append("| Roll Number | Student Name | Branch & Sem | Subject / Lecture | Time |")
         lines.append("| :--- | :--- | :--- | :--- | :--- |")
-        for s in absent_students:
+        for s in absent_students[:35]:
             lines.append(f"| **{s.get('roll', '-')}** | {s.get('name', '-')} | {s.get('branch', '-')} (Sem {s.get('semester', '-')}) | {s.get('subject', '-')} | {s.get('time', '-')} |")
-        lines.append(f"\n*Summary:* Total **{len(absent_students)}** absentees recorded across today's sessions.")
-        return ("\n".join(lines), "Executive AI Engine (Live Database)")
+        return ("\n".join(lines), src)
 
-    if any(k in q for k in ["defaulter", "defaulters", "short attendance", "kam attendance", "below 75", "critical", "debar", "attendance kam"]):
+    # 4. Defaulters Roster
+    if any(k in q for k in ["defaulter", "defaulters", "short attendance", "kam attendance", "below", "critical", "debar"]):
         if not defaulters:
             return (
-                f"### Defaulters Roster (< 75%)\n\n"
-                f"Good news! Currently **no students** in **{department}** are below the mandatory 75% attendance threshold.",
-                "Executive AI Engine (Live Database)"
+                f"### Defaulters Roster (< {threshold}%)\n\n"
+                f"Currently **no students** in **{department}** are below the **{threshold}%** attendance cutoff.",
+                src,
             )
-        lines = [f"### Critical Defaulters Roster (< 75% Threshold)\n"]
-        lines.append(f"Found **{len(defaulters)}** students below the mandatory 75% attendance threshold in **{department}**:\n")
-        lines.append("| Roll Number | Student Name | Branch & Sem | Attendance | Classes Attended |")
+        lines = [f"### Defaulters Roster (< {threshold}% Cutoff — {department})\n"]
+        lines.append(f"Found **{len(defaulters)}** student(s) below **{threshold}%**:\n")
+        lines.append("| Roll Number | Student Name | Branch & Sem | Attendance | Attended / Total |")
         lines.append("| :--- | :--- | :--- | :--- | :--- |")
         for d in defaulters[:25]:
             lines.append(f"| **{d.get('roll', '-')}** | {d.get('name', '-')} | {d.get('branch', '-')} Sem {d.get('semester', '-')} | **{d.get('percentage', 0.0)}%** | {d.get('attended', 0)} / {d.get('total', 0)} |")
         if len(defaulters) > 25:
-            lines.append(f"\n*...and {len(defaulters) - 25} more students in the full roster.*")
-        return ("\n".join(lines), "Executive AI Engine (Live Database)")
+            lines.append(f"\n*Showing top 25 of {len(defaulters)} defaulters.*")
+        return ("\n".join(lines), src)
 
-    if any(k in q for k in ["turnout", "attendance", "overall", "aaj ki attendance", "percentage", "kitne present", "present count", "summary", "stats"]):
+    # 5. Grievances & Correction Tickets
+    if any(k in q for k in ["grievance", "grievances", "complaint", "dispute", "ticket", "correction"]):
+        if not pending_grievances:
+            return (
+                f"### Pending Grievances ({department})\n\n"
+                f"There are currently **0** pending student attendance correction grievances in **{department}**.",
+                src,
+            )
+        lines = [f"### Pending Student Grievances ({len(pending_grievances)} Tickets — {department})\n"]
+        lines.append("| ID | Student | Subject | Date | Reason |")
+        lines.append("| :--- | :--- | :--- | :--- | :--- |")
+        for g in pending_grievances[:15]:
+            lines.append(f"| **#{g['id']}** | {g['student']} ({g['roll']}) | {g['subject']} | {g['date']} | {g['reason']} |")
+        return ("\n".join(lines), src)
+
+    # 6. Faculty / Teacher / HOD Directory
+    if any(k in q for k in ["faculty", "teacher", "teachers", "professor", "hod", "staff", "sir", "mam"]):
+        if not faculty_list:
+            return (f"### Faculty Directory ({department})\n\nNo faculty records found in **{department}**.", src)
+        matched_fac = [f for f in faculty_list if len(f["name"].strip()) >= 3 and f["name"].lower() in q]
+        list_to_show = matched_fac or faculty_list[:25]
+        lines = [f"### Faculty Roster ({len(list_to_show)} of {len(faculty_list)} in {department})\n"]
+        lines.append("| Name | Role | Department | Email |")
+        lines.append("| :--- | :--- | :--- | :--- |")
+        for f in list_to_show:
+            lines.append(f"| **{f['name']}** | {f['role']} | {f['department']} | {f['email']} |")
+        return ("\n".join(lines), src)
+
+    # 7. Holidays / Calendar
+    if any(k in q for k in ["holiday", "holidays", "chhutti", "closed", "vacation", "break"]):
         return (
-            f"### Today's Attendance Overview ({today_str})\n\n"
-            f"**Department Scope:** {department}\n\n"
-            f"{turnout_summary}\n\n"
-            f"**Today's Conducted Classes:**\n"
-            f"{today_sessions_summary or 'No sessions recorded yet today.'}\n\n"
-            f"- **Active Defaulters (<75%):** {len(defaulters)} students\n"
-            f"- **Pending Grievances:** {pending_grievances_cnt}",
-            "Executive AI Engine (Live Database)"
+            f"### Institutional Holiday Calendar ({department})\n\n{holidays_summary or 'No upcoming holidays declared.'}",
+            src,
         )
 
-    if any(k in q for k in ["grievance", "complaint", "dispute", "ticket"]):
+    # 8. Schedule / Timetable / Conducted Sessions
+    if any(k in q for k in ["timetable", "schedule", "classes", "session", "sessions", "lecture", "lectures", "aaj ke"]):
         return (
-            f"### Grievance & Dispute Status\n\n"
-            f"There are currently **{pending_grievances_cnt}** pending student grievances requiring review in **{department}**.\n\n"
-            f"You can review and resolve disputes directly from the **Grievances** tab.",
-            "Executive AI Engine (Live Database)"
+            f"### Today's Timetable & Sessions ({today_str} — {department})\n\n"
+            f"**Scheduled Classes:**\n{today_timetable_summary or 'No timetable slots configured for today.'}\n\n"
+            f"**Conducted Attendance Sessions:**\n{today_sessions_summary or 'No attendance sessions recorded yet today.'}",
+            src,
         )
 
-    if any(k in q for k in ["timetable", "schedule", "classes", "session", "lecture", "aaj ke lecture"]):
+    # 9. Institutional Stats vs General Open-Ended Prompt
+    if any(k in q for k in ["turnout", "attendance", "overall", "summary", "stats", "overview", "snapshot", "present", "count", "how many", "kitne", "report", "status"]):
         return (
-            f"### Today's Schedule & Sessions ({today_str})\n\n"
-            f"**Department:** {department}\n\n"
-            f"{today_sessions_summary or 'No lectures or sessions recorded yet today.'}",
-            "Executive AI Engine (Live Database)"
+            f"### Live Academic Summary ({today_str} — {department})\n\n"
+            f"- **Enrolled Students:** {len(student_records or [])} • **Faculty:** {len(faculty_list or [])}\n"
+            f"- {turnout_summary}\n"
+            f"- **Absentees Today:** {len(absent_students)} • **Defaulters (< {threshold}%):** {len(defaulters)} • **Pending Grievances:** {len(pending_grievances)}\n\n"
+            f"**Today's Conducted Sessions:**\n{today_sessions_summary or 'No sessions conducted yet today.'}",
+            src,
         )
 
     return (
-        f"### Executive AI Copilot\n\n"
-        f"Hello **{user_name}** ({role_title})! I am your real-time academic operations assistant for **{department}**.\n\n"
-        f"**Live Snapshot for Today ({today_str}):**\n"
-        f"- {turnout_summary}\n"
-        f"- **Absentees Today:** {len(absent_students)} students\n"
-        f"- **Defaulters (<75%):** {len(defaulters)} students\n"
-        f"- **Pending Grievances:** {pending_grievances_cnt}\n\n"
-        f"**You can ask me questions like:**\n"
-        f"- *\"Aaj kitne students absent hain aur unke naam kya hain?\"*\n"
-        f"- *\"Show me all defaulters below 75% attendance\"*\n"
-        f"- *\"What is today's turnout and session summary?\"*\n"
-        f"- *\"Are there any pending grievances to resolve?\"*",
-        "Executive AI Engine (Local AI)"
+        f"**Helpify** could not reach a Generative AI provider (`Gemini`, `Groq`, `OmniRoute`, or `FreeLLMAPI` key is not configured/online yet) to answer open-ended general questions.\n\n"
+        f"**Live Institutional Snapshot ({today_str} — {department}):**\n"
+        f"- **Enrolled Students:** {len(student_records or [])} • **Faculty:** {len(faculty_list or [])} • {turnout_summary}\n"
+        f"- **Absentees Today:** {len(absent_students)} • **Defaulters (< {threshold}%):** {len(defaulters)} • **Pending Grievances:** {len(pending_grievances)}\n\n"
+        f"Configure a key in **Admin Settings → Helpify AI Providers** (or `.env`) to activate full Universal Chat.",
+        src,
     )
 
 
@@ -1449,37 +1882,41 @@ def handle_staff_copilot_chat(
 ) -> Dict[str, Any]:
     role = current_user.role.value if hasattr(current_user.role, 'value') else str(current_user.role)
     role_title = "Head of Department (HOD)" if role == "hod" else ("Campus Administrator" if role == "admin" else "Faculty Member")
-    user_name = current_user.full_name or (current_user.email.split("@")[0].title() if current_user.email else "Academic Officer")
+    user_name = (
+        (current_user.teacher_profile.full_name if getattr(current_user, "teacher_profile", None) else None)
+        or getattr(current_user, "full_name", None)
+        or (current_user.email.split("@")[0].title() if current_user.email else "Academic Officer")
+    )
 
-    # Scope
-    dept = current_user.department
-    if not dept and current_user.teacher_profile:
-        dept = current_user.teacher_profile.department
     if role == "admin":
         dept = "All Departments"
-    elif not dept:
-        dept = "Academic Department"
+    else:
+        dept = _staff_department_scope(current_user, db) or "__UNASSIGNED_SCOPE__"
 
+    threshold = _get_attendance_threshold(db, current_user)
     today = now_ist_naive()
     today_str = today.strftime("%Y-%m-%d")
+    today_name = today_ist_day_name()
     today_midnight = today.replace(hour=0, minute=0, second=0, microsecond=0)
 
-    # Query today's sessions
+    # Query today's conducted sessions (strictly department-isolated for HOD/Teacher)
+    is_scoped_staff = role in ("hod", "teacher") and bool(dept) and dept != "All Departments"
     sess_query = db.query(models.AcademicSession).filter(
         models.AcademicSession.start_time >= today_midnight
     )
-    if role == "hod" and dept and dept != "All Departments":
-        sess_query = sess_query.filter(models.AcademicSession.branch.ilike(f"%{dept}%"))
+    if role == "hod" and is_scoped_staff:
+        sess_query = sess_query.filter(branch_filter_clause(models.AcademicSession.branch, dept, db))
     elif role == "teacher":
         tp = current_user.teacher_profile
-        if tp:
+        if tp and is_scoped_staff:
             sess_query = sess_query.filter(
                 or_(
                     models.AcademicSession.teacher_id == tp.id,
-                    models.AcademicSession.conducted_by_name.ilike(f"%{tp.full_name}%"),
-                    models.AcademicSession.branch.ilike(f"%{dept}%")
+                    branch_filter_clause(models.AcademicSession.branch, dept, db),
                 )
             )
+        elif tp:
+            sess_query = sess_query.filter(models.AcademicSession.teacher_id == tp.id)
     today_sessions = sess_query.order_by(models.AcademicSession.start_time.asc()).all()
 
     absent_students = []
@@ -1495,12 +1932,14 @@ def handle_staff_copilot_chat(
             models.StudentProfile, models.AttendanceLog.student_id == models.StudentProfile.id
         ).filter(models.AttendanceLog.session_id == s.id).all()
 
-        s_pres = sum(1 for l, st in logs if l.is_present)
-        s_abs = sum(1 for l, st in logs if not l.is_present)
+        s_pres = sum(1 for l, _ in logs if l.is_present)
+        s_abs = sum(1 for l, _ in logs if not l.is_present)
         present_count += s_pres
         absent_count += s_abs
 
-        today_sess_lines.append(f"- **{s_name}** ({s.branch} Sem {s.semester}): {s_pres} present, {s_abs} absent (Conducted by {s.conducted_by_name or 'Faculty'}) at {s_time}")
+        today_sess_lines.append(
+            f"- **{s_name}** ({s.branch} Sem {s.semester}): {s_pres} present, {s_abs} absent (Conducted by {s.conducted_by_name or 'Faculty'}) at {s_time}"
+        )
 
         for l, st in logs:
             if not l.is_present:
@@ -1517,47 +1956,175 @@ def handle_staff_copilot_chat(
     turnout_pct = round((present_count / tot_marked * 100), 1) if tot_marked > 0 else 0.0
     turnout_summary = f"Total Attendance Records Marked Today: **{tot_marked}** (Present: **{present_count}**, Absent: **{absent_count}**, Overall Turnout: **{turnout_pct}%**)"
 
-    # Defaulters (< 75%)
+    # Scoped students & full attendance aggregation
     st_query = db.query(models.StudentProfile)
-    if role == "hod" and dept and dept != "All Departments":
-        st_query = st_query.filter(models.StudentProfile.branch.ilike(f"%{dept}%"))
-    all_scoped_students = st_query.limit(200).all()
+    if is_scoped_staff:
+        st_query = st_query.filter(branch_filter_clause(models.StudentProfile.branch, dept, db))
+    all_scoped_students = st_query.limit(500).all()
 
-    defaulters = []
+    stats_dict: Dict[int, tuple] = {}
     st_ids = [st.id for st in all_scoped_students]
     if st_ids:
-        from sqlalchemy import case, func
         agg_logs = db.query(
             models.AttendanceLog.student_id,
             func.count(models.AttendanceLog.id).label("tot"),
             func.sum(case((models.AttendanceLog.is_present == True, 1), else_=0)).label("pres")
         ).filter(models.AttendanceLog.student_id.in_(st_ids)).group_by(models.AttendanceLog.student_id).all()
-        stats_dict = {sid: (tot, pres or 0) for sid, tot, pres in agg_logs}
-        for st in all_scoped_students:
-            tot, pres = stats_dict.get(st.id, (0, 0))
-            p = round((pres / tot * 100), 1) if tot > 0 else 0.0
-            if tot > 0 and p < 75.0:
-                defaulters.append({
-                    "roll": st.roll_number,
-                    "name": st.full_name,
-                    "branch": st.branch,
-                    "semester": st.semester,
-                    "percentage": p,
-                    "attended": pres,
-                    "total": tot
-                })
-        defaulters.sort(key=lambda x: x["percentage"])
+        stats_dict = {sid: (int(tot or 0), int(pres or 0)) for sid, tot, pres in agg_logs}
 
-    # Pending grievances
-    g_query = db.query(models.Grievance).filter(models.Grievance.status == "PENDING")
-    if role == "hod" and dept and dept != "All Departments":
-        dept_st_ids = [st.id for st in all_scoped_students]
-        if dept_st_ids:
-            g_query = g_query.filter(models.Grievance.student_id.in_(dept_st_ids))
-    pending_grievances_cnt = g_query.count()
+    defaulters = []
+    student_records = []
+    for st in all_scoped_students:
+        tot, pres = stats_dict.get(st.id, (0, 0))
+        p = round((pres / tot * 100), 1) if tot > 0 else 0.0
+        student_records.append({
+            "id": st.id,
+            "roll": st.roll_number,
+            "name": st.full_name,
+            "branch": st.branch or "Unassigned",
+            "semester": st.semester or 1,
+            "section": st.section or "A",
+            "attended": pres,
+            "total": tot,
+            "percentage": p,
+        })
+        if tot > 0 and p < threshold:
+            defaulters.append({
+                "roll": st.roll_number,
+                "name": st.full_name,
+                "branch": st.branch,
+                "semester": st.semester,
+                "percentage": p,
+                "attended": pres,
+                "total": tot
+            })
+    defaulters.sort(key=lambda x: x["percentage"])
+
+    # Scoped Faculty (excluding Admin account)
+    t_query = db.query(models.TeacherProfile, models.User).join(
+        models.User, models.TeacherProfile.user_id == models.User.id
+    ).filter(models.User.role != models.RoleEnum.admin)
+    if is_scoped_staff:
+        t_query = t_query.filter(branch_filter_clause(models.TeacherProfile.department, dept, db))
+    faculty_list = [
+        {
+            "name": tp.full_name,
+            "department": tp.department or "General",
+            "role": u.role.value.upper() if hasattr(u.role, "value") else str(u.role).upper(),
+            "email": u.email,
+        }
+        for tp, u in t_query.all()
+    ]
+
+    # Department comparison summary (canonical matching prevents substring clashes & alias duplication)
+    all_depts = db.query(models.Department).all()
+    dept_alias_to_name: Dict[str, str] = {}
+    dept_buckets: Dict[str, Dict[str, Any]] = {}
+    for d_row in all_depts:
+        if d_row.name:
+            dept_alias_to_name[d_row.name.strip().lower()] = d_row.name
+        if d_row.code:
+            dept_alias_to_name[d_row.code.strip().lower()] = d_row.name
+        if is_scoped_staff and not departments_match(dept, d_row.name, dept_rows=all_depts):
+            continue
+        dept_buckets[d_row.name] = {"name": d_row.name, "students": 0, "faculty": 0, "pres": 0, "tot": 0, "defaulters": 0}
+    for sr in student_records:
+        raw_b = sr["branch"]
+        b = dept_alias_to_name.get(raw_b.strip().lower(), raw_b)
+        bucket = dept_buckets.setdefault(b, {"name": b, "students": 0, "faculty": 0, "pres": 0, "tot": 0, "defaulters": 0})
+        bucket["students"] += 1
+        bucket["pres"] += sr["attended"]
+        bucket["tot"] += sr["total"]
+        if sr["total"] > 0 and sr["percentage"] < threshold:
+            bucket["defaulters"] += 1
+    for fl in faculty_list:
+        raw_b = fl["department"]
+        b = dept_alias_to_name.get(raw_b.strip().lower(), raw_b)
+        if b in dept_buckets:
+            dept_buckets[b]["faculty"] += 1
+    departments_summary = [
+        {
+            "name": v["name"],
+            "students": v["students"],
+            "faculty": v["faculty"],
+            "turnout": round((v["pres"] / v["tot"] * 100), 1) if v["tot"] > 0 else 0.0,
+            "defaulters": v["defaulters"],
+        }
+        for v in sorted(dept_buckets.values(), key=lambda x: x["students"], reverse=True)
+    ]
+
+    # Pending grievances (strictly filtered by department even when student list is empty)
+    g_query = (
+        db.query(models.Grievance, models.StudentProfile, models.AcademicSession, models.Subject)
+        .join(models.StudentProfile, models.Grievance.student_id == models.StudentProfile.id)
+        .outerjoin(models.AcademicSession, models.Grievance.session_id == models.AcademicSession.id)
+        .outerjoin(models.Subject, models.AcademicSession.subject_id == models.Subject.id)
+        .filter(models.Grievance.status.ilike("%pending%"))
+    )
+    if is_scoped_staff:
+        g_query = g_query.filter(branch_filter_clause(models.StudentProfile.branch, dept, db))
+    pending_grievances = [
+        {
+            "id": g.id,
+            "student": st.full_name,
+            "roll": st.roll_number,
+            "subject": sub.name if sub else (sess.custom_subject_name if sess else "Attendance Correction"),
+            "date": sess.start_time.strftime("%Y-%m-%d") if (sess and sess.start_time) else today_str,
+            "reason": g.reason or "-",
+        }
+        for g, st, sess, sub in g_query.order_by(models.Grievance.id.desc()).limit(25).all()
+    ]
+
+    # Today's timetable slots
+    tt_query = db.query(models.TimetableSlot).filter(models.TimetableSlot.day_of_week == today_name)
+    if is_scoped_staff:
+        tt_query = tt_query.filter(branch_filter_clause(models.TimetableSlot.branch, dept, db))
+    today_timetable_summary = "\n".join(
+        f"- {sl.start_time}-{sl.end_time}: {sl.custom_subject_name or (sl.subject.name if sl.subject else 'Lecture')} "
+        f"({sl.branch} Sem {sl.semester}-{sl.section} • Room {sl.room_number or '-'})"
+        for sl in tt_query.limit(20).all()
+    )
+
+    hol_query = db.query(models.Holiday).filter(models.Holiday.date >= today_str)
+    if is_scoped_staff:
+        hol_query = hol_query.filter(holiday_department_filter_clause(models.Holiday.department, dept, db))
+    holidays_summary = "\n".join(
+        f"- {h.date}: {h.title} ({h.description or 'Official Holiday'})"
+        for h in hol_query.order_by(models.Holiday.date.asc()).limit(6).all()
+    )
 
     today_sessions_summary = "\n".join(today_sess_lines)
-    gemini_key = os.getenv("GEMINI_API_KEY", "")
+
+    # Full logged-in account & workload summary for personal context ("main kon hu", "my account")
+    tp_self = getattr(current_user, "teacher_profile", None) or db.query(models.TeacherProfile).filter(models.TeacherProfile.user_id == current_user.id).first()
+    self_phone = tp_self.phone_number if tp_self and tp_self.phone_number else "Not added"
+    self_slots_q = db.query(models.TimetableSlot)
+    if tp_self:
+        self_slots_q = self_slots_q.filter(
+            or_(models.TimetableSlot.teacher_id == tp_self.id, models.TimetableSlot.custom_teacher_name.ilike(f"%{user_name}%"))
+        )
+    else:
+        self_slots_q = self_slots_q.filter(models.TimetableSlot.custom_teacher_name.ilike(f"%{user_name}%"))
+    self_slots = self_slots_q.limit(12).all()
+    self_classes_text = "; ".join(
+        f"{sl.day_of_week} {sl.start_time}: {sl.custom_subject_name or (sl.subject.name if sl.subject else 'Class')} ({sl.branch} Sem {sl.semester}-{sl.section})"
+        for sl in self_slots
+    ) or ("Overseeing all institutional operations" if role == "admin" else f"Department leadership & oversight ({dept})")
+    self_sessions_conducted = (
+        db.query(models.AcademicSession).filter(models.AcademicSession.teacher_id == tp_self.id).count()
+        if tp_self else 0
+    )
+    user_account_context = (
+        f"- Full Name: **{user_name}**\n"
+        f"- Role / Title: **{role_title}** ({role.upper()})\n"
+        f"- Login Email: `{current_user.email}`\n"
+        f"- Account IDs: User #{current_user.id}" + (f" • Faculty Profile #{tp_self.id}" if tp_self else "") + "\n"
+        f"- Phone Number: {self_phone}\n"
+        f"- Department / Scope: **{dept}**\n"
+        f"- Active Campus Scope: **{len(student_records)}** students • **{len(faculty_list)}** faculty • **{len(pending_grievances)}** pending grievances\n"
+        f"- Classes Conducted by You: **{self_sessions_conducted}** sessions\n"
+        f"- Assigned Schedule / Responsibilities: {self_classes_text}"
+    )
 
     reply, source = call_gemini_staff_chat(
         message=payload.message,
@@ -1570,21 +2137,40 @@ def handle_staff_copilot_chat(
         absent_students=absent_students,
         defaulters=defaulters,
         turnout_summary=turnout_summary,
-        pending_grievances_cnt=pending_grievances_cnt,
-        api_key=gemini_key
+        pending_grievances=pending_grievances,
+        api_key=os.getenv("GEMINI_API_KEY", ""),
+        threshold=threshold,
+        departments_summary=departments_summary,
+        faculty_list=faculty_list,
+        student_records=student_records,
+        today_timetable_summary=today_timetable_summary,
+        holidays_summary=holidays_summary,
+        user_account_context=user_account_context,
+        db=db,
     )
 
+    p_stat = get_helpify_provider_status(db)
     suggested = [
-        "Aaj kitne students absent hain aur unke naam kya hain?",
-        "Show me all defaulters below 75% attendance",
-        "What is today's turnout and session summary?",
-        "Are there any pending grievances to resolve?"
+        "List all absent students today with roll numbers and subjects",
+        f"Show me all defaulters below {threshold:.0f}% attendance",
+        "Show department-wise attendance summary and comparison",
+        "Draft an official notice for upcoming parent review meeting"
     ]
 
     return {
         "success": True,
+        "assistant_name": "Helpify",
         "reply": reply,
-        "source": source,
+        "source": _public_ai_source(source),
+        "provider": source,
+        "ai_mode": "database" if "Live Database Engine" in source else "llm",
+        "providers": {
+            "any_llm_configured": p_stat.get("any_llm_configured", False),
+            "gemini": p_stat.get("gemini_configured", False),
+            "groq": p_stat.get("groq_configured", False),
+            "omniroute": p_stat.get("omniroute_configured", False),
+            "freellm": p_stat.get("freellm_configured", False),
+        },
         "suggested_questions": suggested
     }
 

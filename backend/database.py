@@ -113,7 +113,7 @@ _TABLE_TO_DOMAINS = {
     "holidays": ("calendar", "notifications", "operations"),
     "proxy_assignments": ("operations", "timetable", "notifications"),
     "parent_notification_logs": ("notifications", "attendance"),
-    "departments": ("directory", "settings"),
+    "departments": ("directory", "settings", "timetable", "departments"),
     "student_profiles": ("directory", "students"),
     "teacher_profiles": ("directory", "faculty"),
     "users": ("directory", "settings"),
@@ -140,6 +140,14 @@ def _broadcast_changed_domains_on_commit(session):
         domains.update(_TABLE_TO_DOMAINS.get(tbl, ()))
     if not domains:
         return
+    try:
+        try:
+            from .routers.management import invalidate_management_caches
+        except (ImportError, ValueError):
+            from routers.management import invalidate_management_caches
+        invalidate_management_caches()
+    except Exception:
+        pass
     try:
         try:
             from .services.websocket_manager import ws_manager
@@ -174,7 +182,7 @@ def ensure_sqlite_columns():
             import sqlite3
             db_path = SQLALCHEMY_DATABASE_URL.replace("sqlite:///", "")
             if os.path.exists(db_path):
-                con = sqlite3.connect(db_path)
+                con = sqlite3.connect(db_path, timeout=30.0)
                 try:
                     cur = con.cursor()
                     

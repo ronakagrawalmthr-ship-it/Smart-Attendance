@@ -51,7 +51,7 @@ export default function DefaultersPage() {
               phone: d.phone || d.parent_contact || 'None',
               parent_email: d.parent_email || 'None',
               attendance_pct: pct,
-              status: pct < 65 ? 'Severe (<65%)' : 'At Risk (65-75%)'
+              status: pct < Math.max(0, threshold - 10) ? `Critical (<${Math.max(0, threshold - 10)}%)` : `Below ${threshold}%`
             };
           }));
         } else {
@@ -85,9 +85,12 @@ export default function DefaultersPage() {
         fetchAlertLogs();
       } else {
         setNotificationSent(`Notice dispatched to guardian of ${name} (${roll}).`);
+        const err = await res.json().catch(() => ({}));
+        setNotificationSent(`Error: ${err?.detail || `Could not dispatch notice to guardian of ${name} (${roll}).`}`);
       }
     } catch {
       setNotificationSent(`Dispatched warning notice to guardian of ${name} (${roll}).`);
+      setNotificationSent(`Error: Network error dispatching notice to guardian of ${name} (${roll}).`);
     } finally {
       setDispatching(false);
       setTimeout(() => setNotificationSent(null), 4500);
@@ -108,9 +111,12 @@ export default function DefaultersPage() {
         fetchAlertLogs();
       } else {
         setNotificationSent(`Bulk warning notices dispatched to all defaulters.`);
+        const err = await res.json().catch(() => ({}));
+        setNotificationSent(`Error: ${err?.detail || 'Failed to broadcast bulk warning notices.'}`);
       }
     } catch {
       setNotificationSent(`Dispatched warning notices to all defaulters.`);
+      setNotificationSent(`Error: Network error broadcasting bulk warning notices.`);
     } finally {
       setDispatching(false);
       setTimeout(() => setNotificationSent(null), 4500);
@@ -179,7 +185,7 @@ export default function DefaultersPage() {
       return;
     }
     const finalPhone = cleanPhone.length === 10 ? '91' + cleanPhone : cleanPhone;
-    const msg = `🚨 *${institutionName.toUpperCase()} ATTENDANCE ALERT*\n\nDear Parent/Guardian,\nYour child *${name}* (Roll: *${roll}*) was marked *ABSENT* today.\n\n⚠️ *Overall Attendance:* ${pct.toFixed(1)}%\n⚠️ *Status:* Attendance Alert (Below 75%)\n\nPlease make sure your child attends classes regularly so they remain eligible for semester exams.\n\n— *Academic Office*`;
+    const msg = `🚨 *${institutionName.toUpperCase()} ATTENDANCE ALERT*\n\nDear Parent/Guardian,\nYour child *${name}* (Roll: *${roll}*) was marked *ABSENT* today.\n\n⚠️ *Overall Attendance:* ${pct.toFixed(1)}%\n⚠️ *Status:* Attendance Alert (Below ${threshold}%)\n\nPlease make sure your child attends classes regularly so they remain eligible for semester exams.\n\n— *Academic Office*`;
     const encoded = encodeURIComponent(msg);
     const waUrl = `https://wa.me/${finalPhone}?text=${encoded}`;
     window.open(waUrl, '_blank');
@@ -225,12 +231,7 @@ export default function DefaultersPage() {
       {/* Header Banner */}
       <header className="rounded-3xl bg-white/80 border border-stone-200/80 p-6 sm:p-8 backdrop-blur-xl shadow-sm flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
         <div>
-          <div className="flex items-center space-x-2">
-            <span className="text-[11px] px-3 py-1 rounded-full bg-rose-50 text-rose-700 border border-rose-200/70 font-semibold tracking-wide">
-              Attendance Tracking
-            </span>
-            <h1 className="text-2xl font-bold text-stone-900 tracking-tight">Low Attendance Overview (&lt;75%)</h1>
-          </div>
+          <h1 className="text-2xl font-bold text-stone-900 tracking-tight">Low Attendance Overview (&lt;75%)</h1>
           <p className="text-xs text-stone-500 mt-1.5">
             Live attendance status, parent email & WhatsApp notifications, and exam eligibility list.
           </p>
@@ -240,9 +241,12 @@ export default function DefaultersPage() {
           <button
             onClick={handleNotifyAll}
             className="px-4 py-2.5 rounded-2xl bg-stone-900 hover:bg-stone-800 text-white font-medium text-xs shadow-sm transition flex items-center space-x-2"
+            disabled={dispatching}
+            className="px-4 py-2.5 rounded-2xl bg-stone-900 hover:bg-stone-800 disabled:opacity-50 text-white font-medium text-xs shadow-sm transition flex items-center space-x-2 cursor-pointer"
           >
             <Send className="h-3.5 w-3.5" />
             <span>Broadcast Warning Notices</span>
+            <span>{dispatching ? 'Broadcasting...' : 'Broadcast Warning Notices'}</span>
           </button>
         </div>
       </header>
@@ -253,6 +257,12 @@ export default function DefaultersPage() {
           
           
           className="p-4 rounded-2xl bg-emerald-50 border border-emerald-200/80 flex items-center space-x-3 text-emerald-900 text-xs font-semibold shadow-sm"
+        <motion.div
+          className={`p-4 rounded-2xl border flex items-center space-x-3 text-xs font-semibold shadow-sm ${
+            notificationSent.startsWith('Error:')
+              ? 'bg-rose-50 border-rose-200/80 text-rose-900'
+              : 'bg-emerald-50 border-emerald-200/80 text-emerald-900'
+          }`}
         >
           <CheckCircle2 className="h-5 w-5 text-emerald-600 shrink-0" />
           <span>{notificationSent}</span>
@@ -260,14 +270,14 @@ export default function DefaultersPage() {
       )}
 
       {/* Threshold Filter Pill Selector */}
-      <div className="rounded-2xl bg-white/80 border border-stone-200/80 p-4 flex items-center justify-between shadow-sm">
+      <div className="rounded-2xl bg-white/80 border border-stone-200/80 p-3.5 sm:p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 shadow-sm">
         <span className="text-xs font-semibold text-stone-600">Regulatory Eligibility Threshold:</span>
-        <div className="flex gap-2">
+        <div className="flex flex-wrap gap-2">
           {[75, 80, 85].map(t => (
             <button
               key={t}
               onClick={() => setThreshold(t)}
-              className={`px-3.5 py-1.5 rounded-xl text-xs font-semibold transition ${
+              className={`px-3.5 py-1.5 rounded-xl text-xs font-semibold transition cursor-pointer ${
                 threshold === t 
                   ? 'bg-stone-900 text-white shadow-sm' 
                   : 'bg-stone-100 text-stone-600 hover:bg-stone-200/70'
@@ -280,16 +290,56 @@ export default function DefaultersPage() {
       </div>
 
       {/* Defaulter Roster Table Card */}
-      <div className="rounded-3xl bg-white/80 border border-stone-200/80 p-6 sm:p-8 backdrop-blur-xl space-y-6 shadow-sm">
-        <div className="flex justify-between items-center">
+      <div className="rounded-3xl bg-white/80 border border-stone-200/80 p-4 sm:p-8 backdrop-blur-xl space-y-5 sm:space-y-6 shadow-sm">
+        <div className="flex flex-col sm:flex-row sm:justify-between sm:items-center gap-1">
           <h2 className="text-base font-bold text-stone-900 flex items-center space-x-2">
             <ShieldAlert className="h-4 w-4 text-rose-500" />
             <span>Students Below Threshold ({defaulters.length})</span>
           </h2>
-          <span className="text-xs text-stone-400 font-medium">1-Click WhatsApp & Email Alerts</span>
+          <span className="text-xs text-stone-400 font-medium">1-Click WhatsApp &amp; Email Alerts</span>
         </div>
 
-        <div className="overflow-x-auto">
+        {/* Mobile Cards (< md) */}
+        <div className="md:hidden grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+          {defaulters.map((d) => (
+            <div key={d.roll_number} className="rounded-2xl bg-stone-50/80 border border-stone-200/80 p-3.5 space-y-2.5">
+              <div className="flex items-start justify-between gap-2">
+                <div className="min-w-0">
+                  <p className="text-xs font-bold text-stone-900 truncate">{d.name}</p>
+                  <p className="text-[10px] text-stone-500 font-mono truncate">{d.roll_number} • {d.branch} (Sec {d.section})</p>
+                </div>
+                <span className="font-bold text-xs px-2.5 py-0.5 rounded-full bg-rose-100 text-rose-700 font-mono shrink-0">
+                  {(Number(d.attendance_pct) || 0).toFixed(1)}%
+                </span>
+              </div>
+              <div className="flex items-center justify-between gap-2 pt-1">
+                <span className={`text-[10px] font-semibold px-2 py-0.5 rounded-full border ${
+                  (Number(d.attendance_pct) || 0) < 65 
+                    ? 'bg-rose-50 text-rose-700 border-rose-200/70' 
+                    : 'bg-amber-50 text-amber-700 border-amber-200/70'
+                }`}>
+                  {d.status}
+                </span>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    onClick={() => handleWhatsAppParent(d.name, d.roll_number, Number(d.attendance_pct) || 0, d.phone)}
+                    className="px-2.5 py-1 rounded-xl bg-emerald-50 text-emerald-800 border border-emerald-200 text-[11px] font-semibold"
+                  >
+                    💬 WhatsApp
+                  </button>
+                  <button
+                    onClick={() => handleNotifyParents(d.roll_number, d.name)}
+                    className="px-2.5 py-1 rounded-xl bg-white text-stone-700 border border-stone-200 text-[11px] font-semibold"
+                  >
+                    Email
+                  </button>
+                </div>
+              </div>
+            </div>
+          ))}
+        </div>
+
+        <div className="hidden md:block overflow-x-auto">
           <table className="w-full text-left text-xs">
             <thead>
               <tr className="border-b border-stone-200/70 text-stone-500 uppercase tracking-wider font-semibold text-[11px]">
@@ -368,7 +418,30 @@ export default function DefaultersPage() {
           </button>
         </div>
 
-        <div className="overflow-x-auto">
+        {/* Mobile Cards for Dispatch Ledger (< md) */}
+        <div className="md:hidden space-y-2.5">
+          {alertLogs.length > 0 ? (
+            alertLogs.map((log) => (
+              <div key={log.id} className="rounded-2xl bg-stone-50/80 border border-stone-200/80 p-3.5 space-y-1.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-bold text-stone-900 truncate">{log.student_name} <span className="font-mono text-[10px] text-stone-400">({log.student_roll})</span></span>
+                  <span className="px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200/70 text-[10px] font-semibold shrink-0">✓ {log.status}</span>
+                </div>
+                <p className="text-[11px] text-amber-800">{log.trigger_reason}</p>
+                <div className="flex items-center justify-between text-[10px] font-mono text-stone-500">
+                  <span>💬 {log.channel} • {log.parent_phone}</span>
+                  <span>{log.timestamp}</span>
+                </div>
+              </div>
+            ))
+          ) : (
+            <div className="py-6 text-center text-xs text-stone-400">
+              No automated parent dispatches recorded yet.
+            </div>
+          )}
+        </div>
+
+        <div className="hidden md:block overflow-x-auto">
           <table className="w-full text-left text-xs">
             <thead>
               <tr className="border-b border-stone-200/70 text-stone-500 uppercase tracking-wider font-semibold text-[11px]">

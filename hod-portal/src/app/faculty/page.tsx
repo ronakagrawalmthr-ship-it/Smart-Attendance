@@ -57,7 +57,7 @@ export default function FacultyLecturesPage() {
       <div className="flex items-center justify-between">
         <Link 
           href="/dashboard"
-          className="inline-flex items-center space-x-2 text-xs font-semibold text-slate-400 hover:text-white transition"
+          className="inline-flex items-center space-x-2 text-xs font-semibold text-stone-500 hover:text-stone-900 transition"
         >
           <ArrowLeft className="h-4 w-4" />
           <span>Back to Department Overview</span>

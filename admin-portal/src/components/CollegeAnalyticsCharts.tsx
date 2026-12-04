@@ -136,10 +136,7 @@ export default function CollegeAnalyticsCharts({
             <div className="h-7 w-7 rounded-xl bg-violet-100 flex items-center justify-center">
               <BarChart3 className="h-4 w-4 text-violet-600" />
             </div>
-            <h3 className="text-base font-bold text-stone-900">Institutional Analytics</h3>
-            <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-indigo-50 text-indigo-700 border border-indigo-200/60">
-              Real-Time Sync Active
-            </span>
+            <h3 className="text-base font-bold text-stone-900">College Analytics</h3>
           </div>
           <p className="text-xs text-stone-500 mt-1">
             Department attendance rates, 30-day trends, and attendance risk distribution.
@@ -307,16 +304,13 @@ export default function CollegeAnalyticsCharts({
         <div className="flex items-center space-x-2">
           <span className="h-2 w-2 rounded-full bg-emerald-500" />
           <span>
-            {bestBranch 
-              ? `${bestBranch.branch} leads college turnout at ${bestBranch.attendance_percentage}%.`
-              : 'Direct SQL database connectivity active across all departments.'}
-            {lowestBranch && lowestBranch.attendance_percentage < 75 
-              ? ` ${lowestBranch.code} is under observation at ${lowestBranch.attendance_percentage}%.` 
+            {bestBranch && bestBranch.attendance_percentage > 0
+              ? `${bestBranch.branch} leads attendance at ${bestBranch.attendance_percentage}%.`
+              : 'Department attendance summary will update once classes are recorded.'}
+            {lowestBranch && lowestBranch.attendance_percentage > 0 && lowestBranch.attendance_percentage < 75
+              ? ` ${lowestBranch.code} is below 75% (${lowestBranch.attendance_percentage}%).`
               : ''}
           </span>
-        </div>
-        <div className="hidden sm:block text-stone-400 font-mono text-[11px]">
-          Live SQL Database Synced
         </div>
       </div>
     </div>

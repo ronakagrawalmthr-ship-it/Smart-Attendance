@@ -66,7 +66,10 @@ export default function LiveSyncBootstrap() {
     const pollLiveVersion = async () => {
       if (stopped || document.visibilityState === 'hidden') return;
       try {
-        const res = await fetch(`${getApiBaseUrl()}/live/version`, { cache: 'no-store' });
+        const res = await fetch(`${getApiBaseUrl()}/live/version`, {
+          cache: 'no-store',
+          headers: { 'ngrok-skip-browser-warning': 'true' },
+        });
         if (!res.ok) return;
         const data = await res.json();
         if (typeof data.version === 'number') {

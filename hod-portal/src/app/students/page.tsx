@@ -38,31 +38,106 @@ export default function HODStudentRosterPage() {
 
   const [departmentName, setDepartmentName] = useState(() => (typeof window !== 'undefined' && localStorage.getItem('hod_department')) || 'Department');
   const [hodName, setHodName] = useState('Head of Department');
+  const [metaSemesters, setMetaSemesters] = useState<number[]>([]);
+  const [metaSections, setMetaSections] = useState<string[]>([]);
+  const [branchPrograms, setBranchPrograms] = useState<Record<string, any>>({});
+
+  const matchedBranchProgram = useMemo(() => {
+    const norm = (departmentName || '').trim().toLowerCase();
+    if (!norm || norm === 'department') return null;
+    if (branchPrograms[departmentName]) return branchPrograms[departmentName];
+    for (const [k, v] of Object.entries(branchPrograms)) {
+      if (
+        k.trim().toLowerCase() === norm ||
+        (v?.program_name && String(v.program_name).trim().toLowerCase() === norm) ||
+        (v?.program_code && String(v.program_code).trim().toLowerCase() === norm)
+      ) {
+        return v;
+      }
+    }
+    return null;
+  }, [branchPrograms, departmentName]);
+
+  const semesterOptions = useMemo(() => {
+    const semSet = new Set<number>();
+    if (matchedBranchProgram && Array.isArray(matchedBranchProgram.semesters)) {
+      matchedBranchProgram.semesters.forEach((s: number) => {
+        if (Number.isFinite(s) && s > 0) semSet.add(s);
+      });
+    } else if (metaSemesters.length > 0) {
+      metaSemesters.forEach((s) => {
+        if (Number.isFinite(s) && s > 0) semSet.add(s);
+      });
+    }
+    students.forEach((st) => {
+      const s = Number(st.semester);
+      if (Number.isFinite(s) && s > 0) semSet.add(s);
+    });
+    if (semSet.size === 0) {
+      [1, 2, 3, 4, 5, 6, 7, 8].forEach((s) => semSet.add(s));
+    }
+    return [
+      { value: 'all', label: 'All Semesters', badge: 'All' },
+      ...Array.from(semSet)
+        .sort((a, b) => a - b)
+        .map((sem) => ({
+          value: String(sem),
+          label: `Semester ${sem}`,
+          badge: `Sem ${sem}`
+        }))
+    ];
+  }, [matchedBranchProgram, metaSemesters, students]);
 
   const sectionOptions = useMemo(() => {
     const list = [{ value: 'all', label: 'All Sections', badge: 'All' }];
     const discovered = new Set<string>();
+    if (matchedBranchProgram && Array.isArray(matchedBranchProgram.sections)) {
+      matchedBranchProgram.sections.forEach((sec: string) => {
+        if (sec && String(sec).trim()) discovered.add(String(sec).trim().toUpperCase());
+      });
+    } else if (metaSections.length > 0) {
+      metaSections.forEach((sec) => {
+        if (sec && sec.trim()) discovered.add(sec.trim().toUpperCase());
+      });
+    }
     students.forEach(s => {
       if (s.section && s.section.trim()) discovered.add(s.section.trim().toUpperCase());
     });
     if (discovered.size === 0) {
       ['A', 'B', 'C'].forEach(sec => discovered.add(sec));
     }
-    Array.from(discovered).sort().forEach(sec => {
-      list.push({ value: sec, label: `Section ${sec}`, badge: `Sec ${sec}` });
-    });
+    Array.from(discovered)
+      .sort((a, b) => a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' }))
+      .forEach(sec => {
+        list.push({ value: sec, label: `Section ${sec}`, badge: `Sec ${sec}` });
+      });
     return list;
-  }, [students]);
+  }, [matchedBranchProgram, metaSections, students]);
 
   const fetchStudents = async () => {
     try {
       setLoading(true);
-      const res = await authFetch(`${API_BASE_URL}/management/crud/students`);
+      const [res, metaRes] = await Promise.all([
+        authFetch(`${API_BASE_URL}/management/crud/students`),
+        fetch(`${API_BASE_URL}/attendance/departments-meta`, { cache: 'no-store' }).catch(() => null),
+      ]);
       if (res.ok) {
         const data = await res.json();
         setStudents(data.students || []);
         if (data.students && data.students.length > 0 && data.students[0].branch) {
           setDepartmentName(data.students[0].branch);
+        }
+      }
+      if (metaRes && metaRes.ok) {
+        const m = await metaRes.json();
+        if (Array.isArray(m.semesters)) {
+          setMetaSemesters(m.semesters.map(Number).filter((n: number) => Number.isFinite(n) && n > 0));
+        }
+        if (Array.isArray(m.sections)) {
+          setMetaSections(m.sections);
+        }
+        if (m.branch_programs && typeof m.branch_programs === 'object') {
+          setBranchPrograms(m.branch_programs);
         }
       }
     } catch (err) {
@@ -84,7 +159,7 @@ export default function HODStudentRosterPage() {
 
   useLiveSyncRefresh(() => {
     fetchStudents();
-  }, ['students', 'directory', 'attendance']);
+  }, ['students', 'directory', 'attendance', 'departments']);
 
   // Filtered and Naturally Sorted Students
   const filteredStudents = useMemo(() => {
@@ -228,17 +303,7 @@ export default function HODStudentRosterPage() {
               <AppleSelect
                 value={selectedSemester}
                 onChange={(val) => setSelectedSemester(val)}
-                options={[
-                  { value: 'all', label: 'All Semesters', badge: 'All' },
-                  { value: '1', label: 'Semester 1 (1st Yr)', badge: 'Sem 1' },
-                  { value: '2', label: 'Semester 2 (1st Yr)', badge: 'Sem 2' },
-                  { value: '3', label: 'Semester 3 (2nd Yr)', badge: 'Sem 3' },
-                  { value: '4', label: 'Semester 4 (2nd Yr)', badge: 'Sem 4' },
-                  { value: '5', label: 'Semester 5 (3rd Yr)', badge: 'Sem 5' },
-                  { value: '6', label: 'Semester 6 (3rd Yr)', badge: 'Sem 6' },
-                  { value: '7', label: 'Semester 7 (4th Yr)', badge: 'Sem 7' },
-                  { value: '8', label: 'Semester 8 (4th Yr)', badge: 'Sem 8' }
-                ]}
+                options={semesterOptions}
               />
             </div>
 
@@ -327,7 +392,38 @@ export default function HODStudentRosterPage() {
               <p className="text-stone-400">Try selecting "All Semesters" or resetting your search filter.</p>
             </div>
           ) : (
-            <div className="overflow-x-auto">
+            <>
+            {/* Mobile Apple Cards (< md) */}
+            <div className="md:hidden p-3.5 grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              {filteredStudents.map((s) => (
+                <div key={s.id} className="rounded-2xl bg-stone-50/75 border border-stone-200/80 p-3.5 space-y-2.5">
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <div className="h-9 w-9 rounded-2xl bg-teal-100 text-teal-800 font-bold text-xs flex items-center justify-center shrink-0">
+                        {s.full_name?.charAt(0) || 'S'}
+                      </div>
+                      <div className="min-w-0">
+                        <p className="text-xs font-bold text-stone-900 truncate">{s.full_name}</p>
+                        <p className="text-[10px] font-mono text-stone-500 truncate">{s.roll_number} • Sem {s.semester} Sec {s.section}</p>
+                      </div>
+                    </div>
+                    <span className={`font-mono font-extrabold text-xs px-2.5 py-1 rounded-full shrink-0 ${s.is_defaulter ? 'bg-rose-100 text-rose-700' : 'bg-emerald-100 text-emerald-800'}`}>
+                      {s.attendance_percentage || 0}%
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between gap-2 text-[10px] pt-1 border-t border-stone-200/60">
+                    <span className={`font-bold px-2 py-0.5 rounded-full ${s.has_face_encoding ? 'bg-emerald-50 text-emerald-700 border border-emerald-200/60' : 'bg-amber-50 text-amber-700 border border-amber-200/60'}`}>
+                      {s.has_face_encoding ? 'Bio Enrolled' : 'Bio Pending'}
+                    </span>
+                    <span className="font-mono text-stone-600 font-semibold">
+                      {s.present_classes || 0}/{s.total_classes || 0} • IA {s.ia_marks ?? (s.attendance_percentage >= 90 ? 5 : (s.attendance_percentage >= 75 ? 2 : 0))}/5
+                    </span>
+                  </div>
+                </div>
+              ))}
+            </div>
+
+            <div className="hidden md:block overflow-x-auto">
               <table className="w-full text-left text-xs">
                 <thead>
                   <tr className="bg-stone-50/80 border-b border-stone-200 text-stone-500 font-bold uppercase tracking-wider text-[11px]">
@@ -426,6 +522,7 @@ export default function HODStudentRosterPage() {
                 </tbody>
               </table>
             </div>
+            </>
           )}
         </div>
 

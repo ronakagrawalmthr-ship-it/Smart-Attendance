@@ -15,12 +15,24 @@ try:
     from services.biometrics import compare_group_faces, compare_group_faces_with_scores, verify_liveness, read_and_validate_image_upload
     from ..sort_utils import natural_sort_key
     from ..time_utils import now_ist_naive, today_ist_str, format_time_ist, today_ist_date
-    from ..academic_config import resolve_program_meta, get_all_supported_programs, get_program_total_semesters
+    from ..academic_config import (
+        resolve_program_meta,
+        get_all_supported_programs,
+        get_program_total_semesters,
+        branch_filter_clause,
+        departments_match,
+    )
 except (ImportError, ValueError):
     import models, schemas, database, security
     from services.biometrics import compare_group_faces, compare_group_faces_with_scores, verify_liveness, read_and_validate_image_upload
     try:
-        from academic_config import resolve_program_meta, get_all_supported_programs, get_program_total_semesters
+        from academic_config import (
+            resolve_program_meta,
+            get_all_supported_programs,
+            get_program_total_semesters,
+            branch_filter_clause,
+            departments_match,
+        )
     except (ImportError, ValueError):
         pass
     try:
@@ -290,7 +302,7 @@ async def process_classroom_scan(
         
         # Anti-proxy safeguard: Check if attendance already marked
         existing_log = db.query(models.AttendanceLog).filter(
-            models.AttendanceLog.session_id == session_id,
+            models.AttendanceLog.session_id == session.id,
             models.AttendanceLog.student_id == student.id
         ).first()
         
@@ -302,7 +314,7 @@ async def process_classroom_scan(
                     existing_log.confidence_score = confidence
         else:
             new_log = models.AttendanceLog(
-                session_id=session_id,
+                session_id=session.id,
                 student_id=student.id,
                 is_present=is_present,
                 confidence_score=confidence
@@ -495,7 +507,7 @@ def get_departments_meta(
     db_semesters = {r[0] for r in s1.union(s2, s3).all() if r[0] and isinstance(r[0], int) and r[0] > 0}
     # Dynamic Program Duration Resolution per Branch (BBA: 6 sems, MBBS: 10 sems, BTech: 8 sems, MBA: 4 sems)
     branch_programs = {}
-    max_active_sem = 8
+    max_active_sem = 0
     for b in branches:
         try:
             prog_meta = resolve_program_meta(b, db=db)
@@ -505,6 +517,8 @@ def get_departments_meta(
         except Exception:
             pass
 
+    if max_active_sem == 0 and not db_semesters:
+        max_active_sem = 8
     semesters = sorted(list(db_semesters.union(set(range(1, max_active_sem + 1)))))
 
     # Dynamic Sections
@@ -596,7 +610,7 @@ def get_class_students(
 
     query = db.query(models.StudentProfile)
     if clean_branch and clean_branch.lower() != "all":
-        query = query.filter(models.StudentProfile.branch.ilike(f"%{clean_branch.strip()}%"))
+        query = query.filter(branch_filter_clause(models.StudentProfile.branch, clean_branch.strip(), db))
     if semester:
         query = query.filter(models.StudentProfile.semester == semester)
     if clean_section and clean_section.lower() != "all":
@@ -670,7 +684,7 @@ def create_session_and_submit_attendance(
             models.TeacherProfile.full_name.ilike(f"%{conducted_by_name}%")
         ).first()
 
-    conductor_final = conducted_by_name or (teacher_prof.full_name if teacher_prof else current_user.email.split('@')[0].title())
+    conductor_final = conducted_by_name or (teacher_prof.full_name if teacher_prof else (current_user.email.split('@')[0].title() if current_user and current_user.email else "Faculty Coordinator"))
 
     # If guest lecture, subject_id is optional and custom_subject_name is set
     if resolved_session_type == models.SessionType.guest_lecture and not custom_subject_name:
@@ -1021,13 +1035,15 @@ def normalize_branch(branch: Optional[str]) -> str:
         return BRANCH_CANONICAL_MAP[clean_no_eng]
     return clean_no_eng.upper()
 
-def check_branch_compatibility(student_branch: str, session_branch: str) -> bool:
+def check_branch_compatibility(student_branch: str, session_branch: str, db=None) -> bool:
     if not student_branch or not session_branch:
         return True
     s_b = student_branch.strip().lower()
     sess_b = session_branch.strip().lower()
     if s_b in ["all", "common"] or sess_b in ["all", "common"]:
         return True
+    if db is not None:
+        return departments_match(session_branch, student_branch, db=db)
     return normalize_branch(student_branch) == normalize_branch(session_branch)
 
 @router.post("/qr/init-session")
@@ -1245,7 +1261,7 @@ def verify_and_mark_qr_attendance(
     # C. Check Branch
     sess_br = (session.branch or "").strip()
     stu_br = (student.branch or "").strip()
-    if sess_br and sess_br.upper() not in ["ALL", "COMMON"] and stu_br and not check_branch_compatibility(stu_br, sess_br):
+    if sess_br and sess_br.upper() not in ["ALL", "COMMON"] and stu_br and not check_branch_compatibility(stu_br, sess_br, db=db):
         raise HTTPException(
             status_code=400,
             detail=f"Department mismatch: This lecture belongs to {session.branch}, but you are registered in {student.branch}."

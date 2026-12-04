@@ -7,12 +7,16 @@
   --card-border: rgba(0, 0, 0, 0.06);
 }
 
+html,
 body {
   background-color: #FAF7F2;
   color: #1C1917;
   font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
+  overscroll-behavior-y: contain;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
 }
 
 .apple-card {
@@ -51,5 +55,60 @@ body {
 ::-webkit-scrollbar-thumb {
   background: rgba(0, 0, 0, 0.12);
   border-radius: 9999px;
+}
+
+.no-scrollbar::-webkit-scrollbar,
+.scrollbar-none::-webkit-scrollbar {
+  display: none;
+}
+.no-scrollbar,
+.scrollbar-none {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+@supports (-webkit-touch-callout: none) {
+  @media (max-width: 767px) {
+    input[type="text"],
+    input[type="email"],
+    input[type="password"],
+    input[type="search"],
+    textarea,
+    select {
+      font-size: 16px;
+    }
+  }
+}
+
+@media (max-width: 960px) and (max-height: 500px) and (orientation: landscape) {
+  .student-landscape-hide {
+    display: none !important;
+  }
+  .student-landscape-show {
+    display: flex !important;
+  }
+  .landscape-slim-bar {
+    padding-top: 0.35rem !important;
+    padding-bottom: 0.35rem !important;
+  }
+  .landscape-chat-feed {
+    min-height: 150px !important;
+    max-height: calc(100dvh - 11.5rem) !important;
+  }
+}
+
+@media (max-width: 359px) {
+  .apple-card {
+    border-radius: 1.25rem;
+  }
+  .flip-hide {
+    display: none !important;
+  }
+}
+
+@media (horizontal-viewport-segments: 2) {
+  .fold-hinge-grid {
+    column-gap: max(1.25rem, calc(env(viewport-segment-left 1 0) - env(viewport-segment-right 0 0)));
+  }
 }
 

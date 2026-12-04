@@ -23,6 +23,7 @@ import {
   GraduationCap
 } from 'lucide-react';
 import AppleDeluxeShell from '@/components/AppleDeluxeShell';
+import MarkdownText from '@/components/MarkdownText';
 import { API_BASE_URL, authFetch, authFetchWithRetry } from '@/lib/api';
 
 interface ChatMessage {
@@ -39,8 +40,8 @@ export default function HODCopilotPage() {
     {
       id: 'init-1',
       role: 'model',
-      content: 'Hello! I am your **Department Assistant**, connected to your live attendance records.\n\nI can help you check:\n- **Today’s absentees** with student names, roll numbers, and class timings\n- **Students below 75%** across batches\n- **Live class turnouts** and session updates\n- **Pending student grievances** awaiting review\n\nAsk me anything or choose a quick question below!',
-      source: 'Department Assistant',
+      content: 'Hello! I am **Helpify**, your dual-mode **Universal Chat Assistant & Live Department Database Assistant**.\n\n- **Department Database:** Check today’s absentees, defaulters below threshold, live turnout, timetable slots & pending grievances.\n- **Universal Assistant:** Draft notices/emails, analyze schedules, or ask any general question!',
+      source: 'Helpify AI',
       timestamp: 'Just now'
     }
   ]);
@@ -120,19 +121,19 @@ export default function HODCopilotPage() {
           id: `b-${Date.now()}`,
           role: 'model',
           content: data.reply || 'Data retrieved successfully.',
-          source: data.source || 'Department AI',
+          source: data.source || 'Helpify AI',
           timestamp: new Date().toLocaleTimeString('en-IN', { timeZone: 'Asia/Kolkata', hour: '2-digit', minute: '2-digit' })
         };
         setMessages(prev => [...prev, botMsg]);
       } else {
-        throw new Error('Copilot response error');
+        throw new Error('Helpify response error');
       }
     } catch {
       const fallbackMsg: ChatMessage = {
         id: `fb-${Date.now()}`,
         role: 'model',
         content: `Could not retrieve live response. Please ensure you are connected to the network.\n\nYour department **${deptInfo.department}** currently has **${deptInfo.enrolled}** students enrolled with a verified turnout of **${deptInfo.turnout}**.`,
-        source: 'Department AI',
+        source: 'Helpify AI',
         timestamp: new Date().toLocaleTimeString('en-IN', { timeZone: 'Asia/Kolkata', hour: '2-digit', minute: '2-digit' }),
         isError: true
       };
@@ -145,8 +146,8 @@ export default function HODCopilotPage() {
   const quickQuestions = [
     'List all absent students today with roll numbers and subjects',
     'Show me all defaulters below 75% attendance',
-    'What is today\'s turnout and session summary?',
-    'Are there any pending grievances to resolve?'
+    'Are there any pending grievances to resolve?',
+    'Draft a notice for department parent-teacher review'
   ];
 
   return (
@@ -180,10 +181,10 @@ export default function HODCopilotPage() {
               </div>
               <div>
                 <h1 className="text-xl sm:text-2xl font-black text-stone-900 tracking-tight">
-                  Department AI Copilot
+                  Helpify AI
                 </h1>
                 <p className="text-xs text-stone-500 font-medium mt-0.5">
-                  Live operational intelligence for {deptInfo.department} • HOD {deptInfo.hodName}
+                  Universal Chat Assistant &amp; Department Database for {deptInfo.department} • {deptInfo.hodName}
                 </p>
               </div>
             </div>
@@ -200,14 +201,14 @@ export default function HODCopilotPage() {
           </div>
 
           {/* Quick Query Suggestion Pills */}
-          <div className="pt-2 border-t border-stone-100 flex flex-wrap gap-2">
+          <div className="pt-2 border-t border-stone-100 flex items-center md:flex-wrap gap-2 overflow-x-auto scrollbar-none pb-0.5">
             {quickQuestions.map((q, idx) => (
               <button
                 key={idx}
                 type="button"
                 onClick={() => handleSend(q)}
                 disabled={loading}
-                className="px-3 py-1.5 rounded-xl bg-stone-100/80 hover:bg-stone-200/80 text-stone-800 text-xs font-semibold transition active:scale-95 disabled:opacity-50"
+                className="px-3 py-1.5 rounded-xl bg-stone-100/80 hover:bg-stone-200/80 text-stone-800 text-xs font-semibold transition active:scale-95 disabled:opacity-50 shrink-0"
               >
                 {q}
               </button>
@@ -216,7 +217,7 @@ export default function HODCopilotPage() {
         </div>
 
         {/* Chat Feed */}
-        <div className="rounded-3xl border border-stone-200/80 bg-white/95 p-4 sm:p-6 shadow-xs min-h-[460px] max-h-[600px] overflow-y-auto space-y-4">
+        <div className="landscape-chat-feed rounded-3xl border border-stone-200/80 bg-white/95 p-3.5 sm:p-6 shadow-xs min-h-[220px] max-h-[calc(100dvh-21rem)] sm:max-h-[600px] overflow-y-auto space-y-3.5 sm:space-y-4">
           {messages.map((m) => (
             <div
               key={m.id}
@@ -234,14 +235,18 @@ export default function HODCopilotPage() {
                 <div className="flex items-center justify-between space-x-3 text-[11px] opacity-70">
                   <span className="font-bold flex items-center space-x-1">
                     {m.role === 'user' ? <User className="h-3 w-3" /> : <Bot className="h-3 w-3 text-teal-600" />}
-                    <span>{m.role === 'user' ? 'You (HOD)' : (m.source || 'Copilot AI')}</span>
+                    <span>{m.role === 'user' ? 'You (HOD)' : (m.source || 'Helpify AI')}</span>
                   </span>
                   <span>{m.timestamp}</span>
                 </div>
 
-                <div className="text-xs sm:text-sm leading-relaxed whitespace-pre-wrap font-medium">
-                  {m.content}
-                </div>
+                {m.role === 'user' ? (
+                  <div className="text-xs sm:text-sm leading-relaxed whitespace-pre-wrap font-medium">
+                    {m.content}
+                  </div>
+                ) : (
+                  <MarkdownText content={m.content} />
+                )}
               </div>
             </div>
           ))}
@@ -250,7 +255,7 @@ export default function HODCopilotPage() {
             <div className="flex justify-start">
               <div className="bg-[#FAF7F2] border border-stone-200/70 rounded-3xl p-4 text-xs font-bold text-stone-600 flex items-center space-x-2">
                 <RefreshCw className="h-3.5 w-3.5 animate-spin text-teal-600" />
-                <span>Consulting live department database...</span>
+                <span>Helpify is thinking &amp; querying department data...</span>
               </div>
             </div>
           )}
@@ -271,7 +276,7 @@ export default function HODCopilotPage() {
             value={input}
             onChange={(e) => setInput(e.target.value)}
             disabled={loading}
-            placeholder="Ask about today's absentees, attendance turnouts, defaulters, or timetable..."
+            placeholder="Ask Helpify anything — department data, circulars, coding, or general chat..."
             className="flex-1 px-4 py-2.5 text-xs sm:text-sm font-semibold bg-transparent focus:outline-none text-stone-900 placeholder:text-stone-400"
           />
           <button

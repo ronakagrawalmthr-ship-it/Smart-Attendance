@@ -14,6 +14,19 @@ function isStaleOrLocalUrl(url?: string | null): boolean {
   return u.includes('localhost') || u.includes('127.0.0.1') || u.includes('ngrok');
 }
 
+function isPrivateOrLocalHost(host: string): boolean {
+  if (!host) return false;
+  const h = host.toLowerCase();
+  if (h === 'localhost' || h === '127.0.0.1' || h === '::1' || h.endsWith('.local')) return true;
+  if (h.startsWith('192.168.') || h.startsWith('10.') || h.startsWith('100.')) return true;
+  const m172 = /^172\.(\d+)\./.exec(h);
+  if (m172) {
+    const oct = Number(m172[1]);
+    if (oct >= 16 && oct <= 31) return true;
+  }
+  return false;
+}
+
 let _warmedUp = false;
 export function warmUpCloudBackend(): void {
   if (_warmedUp || typeof window === 'undefined') return;
@@ -29,13 +42,8 @@ export function getApiBaseUrl(): string {
   if (typeof window !== 'undefined') {
     const host = window.location.hostname || '';
     const protocol = window.location.protocol || 'http:';
-    const isCloudOrigin =
-      host.includes('vercel.app') ||
-      (host !== 'localhost' &&
-        host !== '127.0.0.1' &&
-        !host.startsWith('192.168.') &&
-        !host.startsWith('10.') &&
-        !host.startsWith('172.'));
+    const isLocalOrigin = isPrivateOrLocalHost(host);
+    const isCloudOrigin = host.includes('vercel.app') || !isLocalOrigin;
 
     if (isCloudOrigin) {
       const customHost =
@@ -56,22 +64,29 @@ export function getApiBaseUrl(): string {
       localStorage.getItem('custom_backend_url') ||
       localStorage.getItem('api_host');
     if (customHost && customHost.trim()) {
-      return customHost.trim().replace(/\/+$/, '');
+      const cleaned = customHost.trim().replace(/\/+$/, '');
+      if (!(host !== 'localhost' && host !== '127.0.0.1' && isStaleOrLocalUrl(cleaned))) {
+        return cleaned;
+      }
     }
     const settingsStr = localStorage.getItem('global_system_settings');
     if (settingsStr) {
       try {
         const parsed = JSON.parse(settingsStr);
         if (parsed.api_host && parsed.api_host.trim()) {
-          return parsed.api_host.trim().replace(/\/+$/, '');
+          const cleaned = parsed.api_host.trim().replace(/\/+$/, '');
+          if (!(host !== 'localhost' && host !== '127.0.0.1' && isStaleOrLocalUrl(cleaned))) {
+            return cleaned;
+          }
         }
       } catch {}
     }
 
-    if (envUrl) return envUrl;
-    if (host !== 'localhost' && host !== '127.0.0.1') {
+    if (host && host !== 'localhost' && host !== '127.0.0.1') {
+      if (envUrl && !isStaleOrLocalUrl(envUrl)) return envUrl;
       return `${protocol}//${host}:8000`;
     }
+    if (envUrl) return envUrl;
     return 'http://localhost:8000';
   }
 
@@ -97,36 +112,26 @@ export function getPortalUrl(port: number, path: string = ''): string {
 
   if (typeof window !== 'undefined' && window.location?.hostname) {
     const host = window.location.hostname;
-    // On Vercel or cloud deployments, route to live Vercel portal domains
-    if (host.includes('vercel.app') || (host !== 'localhost' && host !== '127.0.0.1' && !host.startsWith('192.168.') && !host.startsWith('10.') && !host.startsWith('172.'))) {
-      if (VERCEL_PORTAL_URLS[port]) {
-        return `${VERCEL_PORTAL_URLS[port]}${path}`;
-      }
-      if (port === 8000) {
-        return `${getApiBaseUrl()}${path}`;
-      }
-    }
+    const protocol = window.location.protocol || 'http:';
+    const isLocalOrigin = isPrivateOrLocalHost(host);
 
-    if (process.env.NEXT_PUBLIC_USE_LOCAL_PORTALS === 'true') {
-      const protocol = window.location.protocol || 'http:';
-      return `${protocol}//${host}:${port}${path}`;
-    }
-
-    if (VERCEL_PORTAL_URLS[port]) {
-      return `${VERCEL_PORTAL_URLS[port]}${path}`;
-    }
     if (port === 8000) {
       return `${getApiBaseUrl()}${path}`;
     }
 
-    const protocol = window.location.protocol || 'http:';
-    if (host !== 'localhost' && host !== '127.0.0.1') {
-      return `${protocol}//${host}:${port}${path}`;
+    if (process.env.NEXT_PUBLIC_USE_LOCAL_PORTALS === 'false' || host.includes('vercel.app') || !isLocalOrigin) {
+      if (VERCEL_PORTAL_URLS[port]) {
+        return `${VERCEL_PORTAL_URLS[port]}${path}`;
+      }
     }
+
+    return `${protocol}//${host}:${port}${path}`;
   }
 
-  if (VERCEL_PORTAL_URLS[port]) {
-    return `${VERCEL_PORTAL_URLS[port]}${path}`;
+  if (process.env.VERCEL === '1' || process.env.NEXT_PUBLIC_VERCEL_ENV) {
+    if (VERCEL_PORTAL_URLS[port]) {
+      return `${VERCEL_PORTAL_URLS[port]}${path}`;
+    }
   }
   return `http://localhost:${port}${path}`;
 }
@@ -165,15 +170,13 @@ export async function authFetch(url: string, options: RequestInit = {}): Promise
     headers.set('ngrok-skip-browser-warning', 'true');
   }
 
-  let finalUrl = url;
-  if (!finalUrl.startsWith('http')) {
-    finalUrl = `${getApiBaseUrl()}${finalUrl}`;
-  } else if (typeof window !== 'undefined' && window.location?.hostname) {
+  let finalUrl = url.startsWith('http') ? url : `${getApiBaseUrl()}${url}`;
+  if (typeof window !== 'undefined' && window.location?.hostname) {
     const h = window.location.hostname;
     if (h.includes('vercel.app')) {
       finalUrl = finalUrl.replace(/^https?:\/\/(localhost|127\.0\.0\.1):8000/i, getApiBaseUrl()).replace(/^https?:\/\/[a-z0-9.-]+\.ngrok-free\.(dev|app)/i, getApiBaseUrl());
     } else if (h !== 'localhost' && h !== '127.0.0.1') {
-      finalUrl = finalUrl.replace(/https?:\/\/(localhost|127\.0\.0\.1):8000/g, `${window.location.protocol || 'http:'}//${h}:8000`);
+      finalUrl = finalUrl.replace(/https?:\/\/(localhost|127\.0\.0\.1):8000/g, getApiBaseUrl());
     }
   }
 

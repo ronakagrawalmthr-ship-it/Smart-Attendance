@@ -3,6 +3,10 @@ import LiveSyncBootstrap from "@/components/LiveSyncBootstrap";
 import "./globals.css";
 
 export const viewport: Viewport = {
+  width: "device-width",
+  initialScale: 1,
+  viewportFit: "cover",
+  interactiveWidget: "resizes-content",
   themeColor: "#FAF7F2",
 };
 
@@ -30,7 +34,7 @@ export default function RootLayout({
     <html lang="en" className="h-full bg-[#FAF7F2] text-stone-900 antialiased selection:bg-teal-100 selection:text-teal-900">
       <body className="min-h-full flex flex-col font-sans bg-[#FAF7F2]">
         <LiveSyncBootstrap />
-        <main className="flex-1">{children}</main>
+        <div className="flex-1">{children}</div>
       </body>
     </html>
   );

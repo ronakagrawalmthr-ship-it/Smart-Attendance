@@ -30,6 +30,7 @@ interface SearchItem {
 
 const DEFAULT_COMMANDS: SearchItem[] = [
   { type: 'page', title: 'Department Dashboard', subtitle: 'Department attendance, sections and live labs', url: '/dashboard', category: 'Quick Navigation' },
+  { type: 'page', title: 'Helpify AI Assistant', subtitle: 'Universal AI chat & live department database queries', url: '/copilot', category: 'Quick Navigation' },
   { type: 'page', title: 'Classes & Lab Sessions', subtitle: 'Lecture schedule, active time-slots and labs', url: '/classes', category: 'Quick Navigation' },
   { type: 'page', title: 'Faculty Directory', subtitle: 'Faculty members, subjects and lecture logs', url: '/faculty', category: 'Quick Navigation' },
   { type: 'page', title: 'Attendance Help Desk', subtitle: 'Review absence requests and update attendance', url: '/grievances', category: 'Quick Navigation' },
@@ -208,6 +209,12 @@ export default function SpotlightSearch({ isOpen: propIsOpen, onClose: propOnClo
             type="text"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' && results.length > 0) {
+                e.preventDefault();
+                handleSelect(results[0]);
+              }
+            }}
             placeholder="Search students, faculty, or jump to page..."
             className="w-full bg-transparent text-sm font-medium text-stone-900 placeholder:text-stone-400 focus:outline-none"
           />
@@ -266,6 +273,12 @@ export function SpotlightTriggerPill({ className = '' }: { className?: string })
   return (
     <div 
       onClick={triggerSpotlight}
+      onKeyDown={(e) => {
+        if (e.key === 'Enter' || e.key === ' ') {
+          e.preventDefault();
+          triggerSpotlight();
+        }
+      }}
       className={`w-full rounded-2xl bg-stone-50/90 hover:bg-white border border-stone-200/80 px-4 py-2.5 flex items-center justify-between cursor-pointer transition shadow-2xs group ${className}`}
       role="button"
       tabIndex={0}

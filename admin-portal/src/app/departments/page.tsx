@@ -3,13 +3,13 @@
 import React, { useState, useEffect } from 'react';
 import { createPortal } from 'react-dom';
 import Link from 'next/link';
-import { 
-  Building2, 
-  Users, 
-  GraduationCap, 
-  TrendingUp, 
-  ArrowLeft, 
-  Download, 
+import {
+  Building2,
+  Users,
+  GraduationCap,
+  TrendingUp,
+  ArrowLeft,
+  Download,
   Network,
   Laptop,
   Radio,
@@ -185,7 +185,7 @@ export default function AllDepartmentsPage() {
       hod_name: dept.hod === 'Not Appointed' ? '' : (dept.hod || ''),
       hod_email: dept.hodEmail === '-' ? '' : (dept.hodEmail || ''),
       hod_phone: dept.hodPhone === '-' ? '' : (dept.hodPhone || ''),
-      rank: dept.rank || 'Academic Faculty',
+      rank: dept.rank || '',
       description: dept.description || ''
     });
     setModalError(null);
@@ -234,7 +234,7 @@ export default function AllDepartmentsPage() {
         hod_name: formData.hod_name.trim() || null,
         hod_email: formData.hod_email.trim() || null,
         hod_phone: formData.hod_phone.trim() || null,
-        rank: formData.rank.trim() || 'Academic Faculty',
+        rank: formData.rank.trim() || '',
         description: formData.description.trim() || null
       };
 
@@ -251,6 +251,9 @@ export default function AllDepartmentsPage() {
       }
 
       setModalSuccess(isEditMode ? 'Department updated successfully!' : 'Department created successfully!');
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new Event('campus-live-update'));
+      }
       setTimeout(() => {
         setIsModalOpen(false);
         fetchDepartmentsSummary();
@@ -278,6 +281,9 @@ export default function AllDepartmentsPage() {
 
       setDeleteTarget(null);
       setDeleteForce(false);
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new Event('campus-live-update'));
+      }
       fetchDepartmentsSummary();
     } catch (err: any) {
       setDeleteError(err.message || 'Could not delete department.');
@@ -287,8 +293,27 @@ export default function AllDepartmentsPage() {
   };
 
   const exportDeptCSV = (dept: any) => {
-    const csv = `Department,Code,Degree,Duration (Years),Total Semesters,HOD,Email,Phone,Students,Faculty,Labs,Turnout,Accreditation\n`
-      + `"${dept.name}","${dept.code}","${dept.degree_type || 'UG'}",${dept.duration_years || 4},${dept.total_semesters || 8},"${dept.hod || 'Unassigned'}","${dept.hodEmail || 'N/A'}","${dept.hodPhone || 'N/A'}",${dept.students ?? 0},${dept.faculty ?? 0},${dept.labs ?? 0},${dept.turnoutToday !== null ? `${dept.turnoutToday}%` : 'N/A'},"${dept.rank || 'N/A'}"`;
+    const safeCell = (v: any) => {
+      const s = String(v ?? '');
+      const neutralized = /^[=+\-@\t\r]/.test(s) ? `'${s}` : s;
+      return `"${neutralized.replace(/"/g, '""')}"`;
+    };
+    const csv = "\uFEFF" + `Department,Code,Degree,Duration (Years),Total Semesters,HOD,Email,Phone,Students,Faculty,Labs,Turnout,Accreditation\n`
+      + [
+        safeCell(dept.name),
+        safeCell(dept.code),
+        safeCell(dept.degree_type || 'UG'),
+        dept.duration_years || 4,
+        dept.total_semesters || 8,
+        safeCell(dept.hod || 'Unassigned'),
+        safeCell(dept.hodEmail || 'N/A'),
+        safeCell(dept.hodPhone || 'N/A'),
+        dept.students ?? 0,
+        dept.faculty ?? 0,
+        dept.labs ?? 0,
+        safeCell(dept.turnoutToday !== null ? `${dept.turnoutToday}%` : 'N/A'),
+        safeCell(dept.rank || 'N/A'),
+      ].join(',');
     const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
@@ -297,10 +322,11 @@ export default function AllDepartmentsPage() {
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
   };
 
   // Search filtering
-  const filteredDepartments = departments.filter(d => 
+  const filteredDepartments = departments.filter(d =>
     (d.name || '').toLowerCase().includes(searchQuery.toLowerCase()) ||
     (d.code || '').toLowerCase().includes(searchQuery.toLowerCase()) ||
     (d.hod || '').toLowerCase().includes(searchQuery.toLowerCase())
@@ -311,7 +337,7 @@ export default function AllDepartmentsPage() {
       <div className="space-y-8">
         {/* Navigation & Header Actions */}
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-          <Link 
+          <Link
             href="/dashboard"
             className="inline-flex items-center space-x-2 text-xs font-semibold text-stone-500 hover:text-stone-900 transition px-3 py-1.5 rounded-full hover:bg-stone-200/50 w-fit"
           >
@@ -340,16 +366,11 @@ export default function AllDepartmentsPage() {
         </div>
 
         {/* Hero Title Section */}
-        <header className="rounded-3xl bg-white/80 border border-stone-200/80 p-6 sm:p-8 backdrop-blur-xl shadow-sm flex flex-col md:flex-row md:items-center justify-between gap-6">
+        <header className="rounded-3xl bg-white/80 border border-stone-200/80 p-5 sm:p-8 backdrop-blur-xl shadow-sm flex flex-col md:flex-row md:items-center justify-between gap-4 sm:gap-6">
           <div className="space-y-1.5">
-            <div className="flex items-center space-x-2">
-              <span className="text-[11px] px-3 py-1 rounded-full bg-purple-50 text-purple-700 border border-purple-200/70 font-semibold tracking-wide">
-                Institutional Master Directory
-              </span>
-              <h1 className="text-2xl font-bold text-stone-900 tracking-tight">Academic Departments Management</h1>
-            </div>
+            <h1 className="text-xl sm:text-2xl font-bold text-stone-900 tracking-tight">Academic Departments</h1>
             <p className="text-xs text-stone-500 max-w-2xl">
-              Configure, edit, and oversee all academic departments across the institution. Set course duration in years, custom semester counts (e.g. BBA 3yr/6sem, MBBS 5yr/10sem, BTech 4yr/8sem), appoint HOD leadership, and monitor live attendance analytics.
+              Manage departments, course duration, semesters, and HOD assignments across your college.
             </p>
           </div>
 
@@ -364,7 +385,7 @@ export default function AllDepartmentsPage() {
               className="w-full pl-10 pr-4 py-2.5 rounded-2xl bg-stone-50 border border-stone-200 text-xs text-stone-900 focus:outline-hidden focus:ring-2 focus:ring-stone-400 focus:bg-white transition"
             />
             {searchQuery && (
-              <button 
+              <button
                 onClick={() => setSearchQuery('')}
                 className="absolute right-3 top-1/2 -translate-y-1/2 text-stone-400 hover:text-stone-600"
               >
@@ -439,7 +460,7 @@ export default function AllDepartmentsPage() {
               const degreeType = dept.degree_type || 'UG';
 
               return (
-                <div 
+                <div
                   key={dept.id || dept.code}
                   className="rounded-3xl bg-white/80 border border-stone-200/80 p-6 backdrop-blur-xl space-y-5 flex flex-col justify-between shadow-sm hover:shadow-md transition relative group"
                 >
@@ -454,9 +475,6 @@ export default function AllDepartmentsPage() {
                           <div className="flex items-center space-x-2">
                             <span className="text-xs font-extrabold px-2.5 py-0.5 rounded-lg bg-stone-100 text-stone-800 border border-stone-200">
                               {dept.code}
-                            </span>
-                            <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-blue-50 text-blue-700 border border-blue-200/60">
-                              {degreeType}
                             </span>
                           </div>
                           <span className="text-[11px] font-semibold text-stone-500 mt-0.5 flex items-center gap-1">
@@ -493,12 +511,6 @@ export default function AllDepartmentsPage() {
 
                     <div>
                       <h3 className="text-lg font-bold text-stone-900 tracking-tight">{dept.name}</h3>
-                      {dept.rank && (
-                        <div className="flex items-center space-x-1.5 mt-0.5">
-                          <Award className="h-3 w-3 text-amber-500 inline" />
-                          <span className="text-[11px] text-stone-500 font-medium">{dept.rank}</span>
-                        </div>
-                      )}
                       {dept.description && (
                         <p className="text-xs text-stone-500 mt-1 line-clamp-2">{dept.description}</p>
                       )}
@@ -548,7 +560,7 @@ export default function AllDepartmentsPage() {
                       </span>
                     </div>
                     <div className="w-full bg-stone-100 h-2 rounded-full overflow-hidden">
-                      <div 
+                      <div
                         className={`h-full rounded-full transition-all duration-500 ${isHealthy ? 'bg-emerald-500' : 'bg-rose-500'}`}
                         style={{ width: `${Math.min(turnoutVal, 100)}%` }}
                       />
@@ -739,11 +751,10 @@ export default function AllDepartmentsPage() {
                             key={preset.val}
                             type="button"
                             onClick={() => setFormData({ ...formData, sections: preset.val })}
-                            className={`px-2.5 py-1 rounded-xl text-[11px] font-semibold border transition ${
-                              formData.sections === preset.val
+                            className={`px-2.5 py-1 rounded-xl text-[11px] font-semibold border transition ${formData.sections === preset.val
                                 ? 'bg-stone-900 text-white border-stone-900'
                                 : 'bg-white text-stone-600 border-stone-200 hover:bg-stone-100'
-                            }`}
+                              }`}
                           >
                             {preset.label}
                           </button>
@@ -806,7 +817,7 @@ export default function AllDepartmentsPage() {
                         <label className="text-stone-600 font-medium">Accreditation / Department Status</label>
                         <input
                           type="text"
-                          placeholder="e.g. Tier 1 (NBA Accredited) or UGC Recognized"
+                          placeholder="e.g. Department notes or specialization"
                           value={formData.rank}
                           onChange={(e) => setFormData({ ...formData, rank: e.target.value })}
                           className="w-full px-3.5 py-2.5 rounded-2xl bg-stone-50 border border-stone-200 text-stone-900 focus:outline-hidden focus:ring-2 focus:ring-stone-400 focus:bg-white transition"

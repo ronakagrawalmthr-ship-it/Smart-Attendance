@@ -113,7 +113,7 @@ export default function SpotlightSearch({ isOpen: propIsOpen, onClose: propOnClo
     const fallback = getFallbackGateways();
     try {
       const token = typeof window !== 'undefined' ? (localStorage.getItem('token') || localStorage.getItem('teacher_token') || localStorage.getItem('hod_token') || localStorage.getItem('admin_token') || localStorage.getItem('access_token')) : '';
-      const headers: Record<string, string> = {};
+      const headers: Record<string, string> = { 'ngrok-skip-browser-warning': 'true' };
       if (token) headers['Authorization'] = `Bearer ${token}`;
 
       const res = await fetch(`${API_BASE_URL}/management/search?q=${encodeURIComponent(q)}`, { headers });

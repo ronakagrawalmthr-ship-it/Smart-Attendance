@@ -29,9 +29,9 @@ interface SearchItem {
 }
 
 const DEFAULT_STUDENT_COMMANDS: SearchItem[] = [
-  { type: 'page', title: 'Personal Attendance Dashboard', subtitle: 'View real-time lecture attendance & 75% cutoff status', url: '/dashboard', category: 'Navigation' },
+  { type: 'page', title: 'Personal Attendance Dashboard', subtitle: 'View real-time lecture attendance & cutoff status', url: '/dashboard', category: 'Navigation' },
   { type: 'page', title: 'Scan Attendance QR Code', subtitle: 'Live camera scanner to mark classroom lecture attendance', url: '/scan', category: 'Attendance' },
-  { type: 'page', title: 'Campus AI Copilot', subtitle: 'Ask attendance queries, lecture schedules & holiday notices', url: '/copilot', category: 'AI Intelligence' },
+  { type: 'page', title: 'Helpify AI Assistant', subtitle: 'Universal study assistant, attendance & lecture schedules', url: '/copilot', category: 'AI Intelligence' },
   { type: 'page', title: 'Face Biometric Enrollment', subtitle: 'Register face biometrics for classroom attendance', url: '/enroll', category: 'Biometrics' },
   { type: 'page', title: 'Attendance Correction Request', subtitle: 'Report missed classes with medical or official duty proof', url: '/grievance', category: 'Attendance Help' },
   { type: 'page', title: 'Student Profile & Digital ID', subtitle: 'Roll number, semester, section & biometric status', url: '/profile', category: 'Profile' },

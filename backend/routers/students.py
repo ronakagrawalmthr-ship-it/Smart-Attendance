@@ -86,6 +86,11 @@ async def register_student(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Password must be at least 8 characters long."
         )
+    if semester < 1 or semester > 12:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Semester must be between 1 and 12."
+        )
     clean_parent_email = parent_email.strip().lower() if (parent_email and parent_email.strip()) else None
     clean_phone = phone.strip() if (phone and phone.strip()) else None
 
@@ -122,7 +127,7 @@ async def register_student(
 
     # 1. Strict Duplicate Check: Roll number must be unique in institutional database
     existing_student = db.query(models.StudentProfile).filter(
-        func.upper(models.StudentProfile.roll_number) == clean_roll
+        func.upper(func.trim(models.StudentProfile.roll_number)) == clean_roll
     ).first()
     if existing_student:
         raise HTTPException(
@@ -130,48 +135,12 @@ async def register_student(
             detail=f"This roll number '{clean_roll}' is already registered in the institutional database. If you already have an account, please sign in or contact your department administrator."
         )
 
-    # 2. Check if student user account already exists
-    user_id = None
-    existing_user = db.query(models.User).filter(
-        (func.lower(models.User.email) == clean_email.lower()) |
-        (func.lower(models.User.email) == f"{clean_roll.lower()}@student.university.edu")
-    ).first()
-    if existing_user:
-        existing_profile = db.query(models.StudentProfile).filter(models.StudentProfile.user_id == existing_user.id).first()
-        if existing_profile:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail=f"This roll number '{clean_roll}' or email '{clean_email}' is already registered in the institutional database."
-            )
-        existing_user.hashed_password = security.get_password_hash(clean_pwd)
-        existing_user.email = clean_email
-        user_id = existing_user.id
-        db.commit()
-    else:
-        new_user = models.User(
-            email=clean_email,
-            hashed_password=security.get_password_hash(clean_pwd),
-            role=models.RoleEnum.student,
-            is_active=True
-        )
-        db.add(new_user)
-        db.commit()
-        db.refresh(new_user)
-        user_id = new_user.id
-
-    # 3. Extract Biometric Vector, Validate Quality & Apply AES-256 Field Encryption
+    # 2. Extract Biometric Vector, Validate Quality & Apply AES-256 Field Encryption BEFORE creating User row
     photo_thumbnail_b64 = None
     encrypted_face_encoding = None
     consent_given = bool(biometric_consent or (selfie is not None and selfie.filename))
 
     if selfie is not None and hasattr(selfie, 'filename') and selfie.filename:
-        try:
-            selfie_bytes = await selfie.read()
-            await selfie.seek(0)
-            photo_thumbnail_b64 = compress_selfie_thumbnail(selfie_bytes) or None
-        except Exception:
-            pass
-
         try:
             face_encoding_json = await process_student_selfie(selfie)
             if face_encoding_json:
@@ -181,6 +150,51 @@ async def register_student(
             raise
         except Exception:
             pass
+
+        try:
+            await selfie.seek(0)
+            selfie_bytes = await selfie.read()
+            photo_thumbnail_b64 = compress_selfie_thumbnail(selfie_bytes) or None
+        except Exception:
+            pass
+
+    # 3. Strict User Uniqueness Check: Prevent account takeover / overwriting Admin, HOD, Teacher, or existing student passwords
+    user_id = None
+    existing_user = db.query(models.User).filter(
+        (func.lower(func.trim(models.User.email)) == clean_email) |
+        (func.lower(func.trim(models.User.email)) == f"{clean_roll.lower()}@student.university.edu")
+    ).first()
+    if existing_user:
+        if existing_user.role != models.RoleEnum.student:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="This email belongs to an existing faculty or administrative account and cannot be registered as a student."
+            )
+        existing_profile = db.query(models.StudentProfile).filter(models.StudentProfile.user_id == existing_user.id).first()
+        if existing_profile:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"This roll number '{clean_roll}' or email '{clean_email}' is already registered in the institutional database."
+            )
+        if not (email and email.strip()):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"An account for '{clean_roll}' already exists. Please sign in or verify your email via OTP."
+            )
+        existing_user.hashed_password = security.get_password_hash(clean_pwd)
+        existing_user.email = clean_email
+        user_id = existing_user.id
+        db.flush()
+    else:
+        new_user = models.User(
+            email=clean_email,
+            hashed_password=security.get_password_hash(clean_pwd),
+            role=models.RoleEnum.student,
+            is_active=True
+        )
+        db.add(new_user)
+        db.flush()
+        user_id = new_user.id
 
     # 4. Direct Database creation - auto-categorized by department, semester, section
     new_student = models.StudentProfile(
@@ -199,7 +213,14 @@ async def register_student(
     )
 
     db.add(new_student)
-    db.commit()
+    try:
+        db.commit()
+    except Exception:
+        db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Could not complete registration for '{clean_roll}'. Account or roll number may already exist."
+        )
     db.refresh(new_student)
 
     # If a strong random password was auto-generated (no password supplied and no

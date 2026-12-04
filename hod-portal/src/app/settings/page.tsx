@@ -153,6 +153,7 @@ export default function HODSettingsPage() {
       if (typeof window !== 'undefined') {
         localStorage.setItem('hod_custom_settings', JSON.stringify(payload));
         localStorage.setItem('hod_name', fullName);
+        window.dispatchEvent(new Event('campus-profile-updated'));
       }
 
       try {
@@ -166,6 +167,13 @@ export default function HODSettingsPage() {
         if (!res.ok) {
           const err = await res.json().catch(() => ({}));
           throw new Error(err?.detail || 'Failed to save');
+        }
+        if (typeof window !== 'undefined') {
+          window.dispatchEvent(
+            new CustomEvent('campus-live-update', {
+              detail: { domains: ['settings', 'directory', 'faculty'] },
+            })
+          );
         }
       } catch (e: any) {
         if (e?.message && e.message !== 'Failed to save' && !e.message.startsWith('Failed to fetch')) {

@@ -159,19 +159,19 @@ export default function ClassAttendancePage() {
   const [customDate, setCustomDate] = useState<string>(todayStr);
   const [searchQuery, setSearchQuery] = useState<string>('');
 
-  useEffect(() => {
+  const loadDepartmentsMeta = () => {
     const savedDept = typeof window !== 'undefined' ? localStorage.getItem('hod_department') : null;
     if (savedDept && savedDept !== 'undefined' && savedDept !== 'null') {
-      setSelectedBranch(savedDept);
+      setSelectedBranch((prev) => prev || savedDept);
     }
-    fetch(`${API_BASE_URL}/attendance/departments-meta`)
+    fetch(`${API_BASE_URL}/attendance/departments-meta`, { cache: 'no-store' })
       .then(res => res.ok ? res.json() : null)
       .then(data => {
         if (data) {
           if (Array.isArray(data.branches) && data.branches.length > 0) {
             setAvailableBranches(data.branches);
             if (!savedDept) {
-              setSelectedBranch(data.branches[0]);
+              setSelectedBranch((prev) => prev || data.branches[0]);
             }
           }
           if (Array.isArray(data.semesters) && data.semesters.length > 0) {
@@ -186,17 +186,34 @@ export default function ClassAttendancePage() {
         }
       })
       .catch(() => { });
+  };
+
+  useEffect(() => {
+    loadDepartmentsMeta();
   }, []);
 
-  // Update available semesters dynamically based on the selected course/branch
+  // Update available semesters & sections dynamically based on the selected course/branch
   useEffect(() => {
     if (!selectedBranch) return;
-    const bp = branchPrograms[selectedBranch];
+    const norm = selectedBranch.trim().toLowerCase();
+    let bp = branchPrograms[selectedBranch];
+    if (!bp) {
+      for (const [k, v] of Object.entries(branchPrograms)) {
+        if (
+          k.trim().toLowerCase() === norm ||
+          (v?.program_name && String(v.program_name).trim().toLowerCase() === norm) ||
+          (v?.program_code && String(v.program_code).trim().toLowerCase() === norm)
+        ) {
+          bp = v;
+          break;
+        }
+      }
+    }
     let sems: number[] = [];
     if (bp && Array.isArray(bp.semesters) && bp.semesters.length > 0) {
       sems = bp.semesters;
     } else {
-      const lower = selectedBranch.toLowerCase();
+      const lower = norm;
       if (lower.includes('mbbs') || lower.includes('b.arch') || lower.includes('ballb') || lower.includes('5 year')) {
         sems = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
       } else if (lower.includes('bba') || lower.includes('bca') || lower.includes('b.sc') || lower.includes('b.com') || lower.includes('diploma')) {
@@ -210,6 +227,13 @@ export default function ClassAttendancePage() {
     setAvailableSemesters(sems);
     if (selectedSemester !== 'all' && !sems.includes(parseInt(selectedSemester))) {
       setSelectedSemester('all');
+    }
+
+    if (bp && Array.isArray(bp.sections) && bp.sections.length > 0) {
+      setAvailableSections(bp.sections);
+      if (selectedSection !== 'all' && !bp.sections.includes(selectedSection.toUpperCase())) {
+        setSelectedSection('all');
+      }
     }
   }, [selectedBranch, branchPrograms]);
 
@@ -386,8 +410,9 @@ export default function ClassAttendancePage() {
   }, [selectedBranch, selectedSemester, selectedSection, selectedSubject, selectedTeacher, selectedDate, customDate]);
 
   useLiveSyncRefresh(() => {
+    loadDepartmentsMeta();
     fetchAttendanceData();
-  }, ['attendance', 'sessions', 'timetable', 'operations']);
+  }, ['attendance', 'sessions', 'timetable', 'operations', 'departments', 'directory']);
 
   // Client Search Filtering on Sessions Log
   const filteredSessions = useMemo(() => {
@@ -454,21 +479,26 @@ export default function ClassAttendancePage() {
       "Biometric Verification Time"
     ];
 
+    const safeCsv = (v: unknown) => {
+      const s = String(v ?? '');
+      const escaped = /^[=+\-@\t\r]/.test(s) ? `'${s}` : s;
+      return `"${escaped.replace(/"/g, '""')}"`;
+    };
     const rows = rawRecords.map(r => [
-      `"${r.roll_number}"`,
-      `"${r.student_name}"`,
-      `"${r.branch}"`,
-      `"Sem ${r.semester}"`,
-      `"Sec ${r.section}"`,
-      `"${r.subject_code}"`,
-      `"${r.subject_name}"`,
-      `"${r.conducted_by || r.teacher_name}"`,
-      `"${r.session_type || 'Lecture'}"`,
-      `"${(r.notes || '').replace(/"/g, '""')}"`,
-      `"${r.date}"`,
-      `"${r.time}"`,
-      `"${r.status}"`,
-      `"${r.timestamp}"`
+      safeCsv(r.roll_number),
+      safeCsv(r.student_name),
+      safeCsv(r.branch),
+      safeCsv(`Sem ${r.semester}`),
+      safeCsv(`Sec ${r.section}`),
+      safeCsv(r.subject_code),
+      safeCsv(r.subject_name),
+      safeCsv(r.conducted_by || r.teacher_name),
+      safeCsv(r.session_type || 'Lecture'),
+      safeCsv(r.notes || ''),
+      safeCsv(r.date),
+      safeCsv(r.time),
+      safeCsv(r.status),
+      safeCsv(r.timestamp)
     ]);
 
     const csvContent = "\uFEFF" + [headers.join(","), ...rows.map(e => e.join(","))].join("\r\n");
@@ -609,7 +639,7 @@ export default function ClassAttendancePage() {
           </div>
 
           {/* Filters Grid */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-6 gap-4 text-xs">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6 gap-4 text-xs">
             {/* Department / Branch Selector */}
             <div>
               <label className="block text-stone-600 font-bold mb-1.5">Department</label>
@@ -709,7 +739,7 @@ export default function ClassAttendancePage() {
 
         {/* Main View Mode Selector Tabs */}
         <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
-          <div className="flex rounded-full bg-stone-100 p-1 border border-stone-200/80 shadow-sm">
+          <div className="flex rounded-full bg-stone-100 p-1 border border-stone-200/80 shadow-sm max-w-full overflow-x-auto scrollbar-none">
             <button
               onClick={() => setViewMode('sessions')}
               className={`px-4 py-2 rounded-full text-xs font-bold transition flex items-center space-x-1.5 ${viewMode === 'sessions'
@@ -929,7 +959,51 @@ export default function ClassAttendancePage() {
             </div>
 
             <div className="rounded-3xl bg-white/85 border border-stone-200/80 overflow-hidden backdrop-blur-xl shadow-sm">
-              <div className="overflow-x-auto">
+              {/* Mobile Cards (< md) */}
+              <div className="md:hidden p-3.5 space-y-2.5">
+                {loading ? (
+                  <div className="space-y-2.5">
+                    {[...Array(4)].map((_, i) => (
+                      <div key={i} className="h-24 rounded-2xl bg-stone-100 animate-pulse" />
+                    ))}
+                  </div>
+                ) : fetchError ? (
+                  <div className="py-8 text-center space-y-2">
+                    <AlertCircle className="h-6 w-6 text-rose-500 mx-auto" />
+                    <p className="text-xs font-semibold text-rose-800">{fetchError}</p>
+                    <button onClick={() => fetchAttendanceData(true)} disabled={retrying} className="px-3.5 py-1.5 rounded-xl bg-rose-600 text-white text-xs font-bold">Retry</button>
+                  </div>
+                ) : filteredStudents.length === 0 ? (
+                  <div className="py-8 text-center text-xs text-stone-400">No student attendance records matching query.</div>
+                ) : (
+                  filteredStudents.map((st) => (
+                    <div key={st.student_id} className="rounded-2xl bg-stone-50/80 border border-stone-200/80 p-3.5 space-y-2">
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <p className="text-xs font-bold text-stone-900 truncate">{st.name}</p>
+                          <p className="text-[10px] font-mono text-indigo-600 font-semibold">{st.roll_number} • Sem {st.semester} Sec {st.section}</p>
+                        </div>
+                        <span className={`px-2.5 py-0.5 rounded-full font-extrabold text-[11px] border shrink-0 ${st.is_defaulter ? 'bg-rose-50 border-rose-200 text-rose-700' : 'bg-emerald-50 border-emerald-200 text-emerald-800'}`}>
+                          {st.overall_percentage}%
+                        </span>
+                      </div>
+                      <div className="flex items-center justify-between text-[10px] text-stone-600 font-medium">
+                        <span>Attended: <b>{st.total_attended}</b> / {st.total_lectures}</span>
+                        <span className={st.is_defaulter ? 'text-rose-700 font-bold' : 'text-emerald-700 font-bold'}>{st.is_defaulter ? 'Defaulter' : 'Eligible'}</span>
+                      </div>
+                      <div className="flex flex-wrap gap-1 text-[10px]">
+                        {Object.values(st.subject_breakdown).slice(0, 3).map(sb => (
+                          <span key={sb.subject_code} className="px-2 py-0.5 rounded-full bg-white border border-stone-200 text-stone-600 font-medium">
+                            {sb.subject_code}: {sb.attended}/{sb.total}
+                          </span>
+                        ))}
+                      </div>
+                    </div>
+                  ))
+                )}
+              </div>
+
+              <div className="hidden md:block overflow-x-auto">
                 <table className="w-full text-left text-xs">
                   <thead>
                     <tr className="bg-stone-50/80 border-b border-stone-200 text-stone-500 font-bold uppercase tracking-wider text-[11px]">
@@ -1090,7 +1164,70 @@ export default function ClassAttendancePage() {
             </div>
 
             <div className="rounded-3xl bg-white/85 border border-stone-200/80 overflow-hidden backdrop-blur-xl shadow-sm">
-              <div className="overflow-x-auto">
+              {/* Mobile Cards (< md) */}
+              <div className="md:hidden p-3.5 space-y-2.5">
+                {loading ? (
+                  <div className="space-y-2.5">
+                    {[...Array(4)].map((_, i) => (
+                      <div key={i} className="h-20 rounded-2xl bg-stone-100 animate-pulse" />
+                    ))}
+                  </div>
+                ) : fetchError ? (
+                  <div className="py-8 text-center space-y-2">
+                    <AlertCircle className="h-6 w-6 text-rose-500 mx-auto" />
+                    <p className="text-xs font-semibold text-rose-800">{fetchError}</p>
+                    <button onClick={() => fetchAttendanceData(true)} disabled={retrying} className="px-3.5 py-1.5 rounded-xl bg-rose-600 text-white text-xs font-bold">Retry</button>
+                  </div>
+                ) : filteredRawRecords.length === 0 ? (
+                  <div className="py-8 text-center text-xs text-stone-400">No raw logs found for current filter.</div>
+                ) : (
+                  filteredRawRecords.map((rec) => (
+                    <div key={rec.log_id} className="rounded-2xl bg-stone-50/80 border border-stone-200/80 p-3.5 space-y-2">
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <p className="text-xs font-bold text-stone-900 truncate">{rec.student_name}</p>
+                          <p className="text-[10px] font-mono text-stone-500">{rec.roll_number} • Sem {rec.semester} Sec {rec.section}</p>
+                        </div>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold border ${rec.is_present ? 'bg-emerald-50 text-emerald-800 border-emerald-200' : 'bg-rose-50 text-rose-700 border-rose-200'}`}>
+                            {rec.status_tag || rec.status}
+                          </span>
+                          {rec.student_id && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setOverrideTarget({
+                                  student_id: rec.student_id!,
+                                  student_name: rec.student_name,
+                                  roll_number: rec.roll_number,
+                                  session_id: rec.session_id,
+                                  current_status: rec.status_tag || (rec.is_present ? 'PRESENT' : 'ABSENT'),
+                                  current_present: rec.is_present
+                                });
+                                setOverrideTag(rec.is_present ? 'ABSENT' : 'PRESENT');
+                                setOverrideReason('');
+                                setOverrideError(null);
+                                setOverrideSuccessMsg(null);
+                              }}
+                              className="p-1.5 rounded-lg bg-white border border-stone-200 text-stone-600"
+                              title="HOD Attendance Override"
+                            >
+                              <Edit3 className="h-3 w-3" />
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                      <p className="text-[11px] font-semibold text-stone-800 truncate">{rec.subject_name} <span className="text-stone-400 font-mono">({rec.subject_code})</span></p>
+                      <div className="flex items-center justify-between text-[10px] text-stone-500">
+                        <span className="truncate text-indigo-700 font-medium">{rec.conducted_by || rec.teacher_name}</span>
+                        <span className="font-mono shrink-0">{rec.date} • {rec.time}</span>
+                      </div>
+                    </div>
+                  ))
+                )}
+              </div>
+
+              <div className="hidden md:block overflow-x-auto">
                 <table className="w-full text-left text-xs">
                   <thead>
                     <tr className="bg-stone-50/80 border-b border-stone-200 text-stone-500 font-bold uppercase tracking-wider text-[11px]">
@@ -1231,241 +1368,241 @@ export default function ClassAttendancePage() {
                   exit={{ opacity: 0, scale: 0.95 }}
                   className="relative z-10 w-full max-w-2xl max-h-[85vh] rounded-3xl bg-white/95 border border-stone-200 shadow-2xl flex flex-col overflow-hidden backdrop-blur-2xl"
                 >
-                {/* Modal Header */}
-                <div className="p-6 border-b border-stone-200 flex justify-between items-start">
-                  <div className="space-y-1">
-                    <div className="flex items-center space-x-2">
-                      {selectedSessionModal.is_guest_lecture ? (
-                        <span className="px-2.5 py-0.5 rounded-full bg-purple-100 text-purple-800 border border-purple-200 text-[10px] font-bold flex items-center space-x-1">
-                          <Sparkles className="h-3 w-3 text-amber-500" />
-                          <span>Guest Lecture</span>
-                        </span>
-                      ) : (
-                        <span className="px-2.5 py-0.5 rounded-full bg-emerald-100 text-emerald-800 text-[10px] font-bold">
-                          Theory Class
-                        </span>
-                      )}
-                      <span className="text-xs text-stone-500 font-medium">
-                        {selectedSessionModal.branch} • Sem {selectedSessionModal.semester} • Sec {selectedSessionModal.section}
-                      </span>
-                    </div>
-                    <h3 className="text-lg font-extrabold text-stone-900">
-                      {selectedSessionModal.subject_name}
-                    </h3>
-                    <div className="text-xs text-stone-500 flex items-center space-x-2 font-medium">
-                      <span>Conducted By: <strong className="text-stone-900">{selectedSessionModal.conducted_by}</strong></span>
-                      <span>•</span>
-                      <span>{selectedSessionModal.date} ({selectedSessionModal.time})</span>
-                    </div>
-                  </div>
-
-                  <button
-                    onClick={() => setSelectedSessionModal(null)}
-                    className="p-2 rounded-full bg-stone-100 hover:bg-stone-200 text-stone-500 hover:text-stone-900 transition"
-                  >
-                    <X className="h-4 w-4" />
-                  </button>
-                </div>
-
-                {/* Roster Search Bar */}
-                <div className="px-6 py-3 bg-stone-50/80 border-b border-stone-200 flex justify-between items-center gap-4">
-                  <div className="relative flex-1">
-                    <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-stone-400" />
-                    <input
-                      type="text"
-                      value={rosterSearch}
-                      onChange={(e) => setRosterSearch(e.target.value)}
-                      placeholder="Search student in this session..."
-                      className="w-full pl-9 pr-3 py-1.5 rounded-2xl bg-white border border-stone-200 text-xs text-stone-900 focus:outline-none focus:border-emerald-500 shadow-sm"
-                    />
-                  </div>
-                  <div className="text-xs font-bold text-stone-700">
-                    <span className="text-emerald-700">{selectedSessionModal.present_count} Present</span> / <span className="text-rose-600">{selectedSessionModal.absent_count} Absent</span>
-                  </div>
-                </div>
-
-                {/* Students Roster List */}
-                <div className="p-6 overflow-y-auto space-y-2 flex-1">
-                  {[...selectedSessionModal.roster]
-                    .sort((a, b) => a.roll_number.localeCompare(b.roll_number, undefined, { numeric: true, sensitivity: 'base' }))
-                    .filter(st =>
-                      st.student_name.toLowerCase().includes(rosterSearch.toLowerCase()) ||
-                      st.roll_number.toLowerCase().includes(rosterSearch.toLowerCase())
-                    )
-                    .map((st) => (
-                      <div
-                        key={st.student_id}
-                        className="p-3.5 rounded-2xl bg-stone-50/70 border border-stone-200/80 flex items-center justify-between text-xs"
-                      >
-                        <div>
-                          <div className="font-bold text-stone-900">{st.student_name}</div>
-                          <div className="font-mono text-stone-500 text-[11px]">{st.roll_number}</div>
-                        </div>
-
-                        <div className="flex items-center space-x-2">
-                          <span className={`px-2.5 py-1 rounded-full font-bold text-[11px] border ${st.is_present
-                            ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
-                            : 'bg-rose-50 text-rose-700 border-rose-200'
-                            }`}>
-
-                            {st.status_tag || (st.is_present ? 'Present' : 'Absent')}
+                  {/* Modal Header */}
+                  <div className="p-6 border-b border-stone-200 flex justify-between items-start">
+                    <div className="space-y-1">
+                      <div className="flex items-center space-x-2">
+                        {selectedSessionModal.is_guest_lecture ? (
+                          <span className="px-2.5 py-0.5 rounded-full bg-purple-100 text-purple-800 border border-purple-200 text-[10px] font-bold flex items-center space-x-1">
+                            <Sparkles className="h-3 w-3 text-amber-500" />
+                            <span>Guest Lecture</span>
                           </span>
-
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setOverrideTarget({
-                                student_id: st.student_id,
-                                student_name: st.student_name,
-                                roll_number: st.roll_number,
-                                session_id: selectedSessionModal.session_id,
-                                current_status: st.status_tag || (st.is_present ? 'PRESENT' : 'ABSENT'),
-                                current_present: st.is_present
-                              });
-                              setOverrideTag(st.is_present ? 'ABSENT' : 'PRESENT');
-                              setOverrideReason('');
-                              setOverrideError(null);
-                              setOverrideSuccessMsg(null);
-                            }}
-                            className="px-2.5 py-1 rounded-xl bg-stone-100 hover:bg-stone-200 text-stone-700 border border-stone-300/80 font-bold text-[10px] transition inline-flex items-center space-x-1 shadow-2xs"
-                            title="HOD Attendance Override / Condonation Desk"
-                          >
-                            <Edit3 className="h-3 w-3 text-stone-600" />
-                            <span>Override</span>
-                          </button>
-                        </div>
+                        ) : (
+                          <span className="px-2.5 py-0.5 rounded-full bg-emerald-100 text-emerald-800 text-[10px] font-bold">
+                            Theory Class
+                          </span>
+                        )}
+                        <span className="text-xs text-stone-500 font-medium">
+                          {selectedSessionModal.branch} • Sem {selectedSessionModal.semester} • Sec {selectedSessionModal.section}
+                        </span>
                       </div>
-                    ))}
-                </div>
-              </motion.div>
-            </div>
-          )}
-        </AnimatePresence>,
-        document.body
-      )}
-
-      {/* HOD Attendance Condonation & Override Modal (Portalled to document.body) */}
-      {mounted && typeof document !== 'undefined' && createPortal(
-        <AnimatePresence>
-          {overrideTarget && (
-            <div className="fixed inset-0 z-[99999] flex items-center justify-center p-4 bg-stone-900/60 backdrop-blur-md">
-              <div className="fixed inset-0" onClick={() => setOverrideTarget(null)} />
-              <motion.div
-                initial={{ opacity: 0, scale: 0.95 }}
-                animate={{ opacity: 1, scale: 1 }}
-                exit={{ opacity: 0, scale: 0.95 }}
-                className="relative z-10 w-full max-w-lg rounded-3xl bg-white border border-stone-200 shadow-2xl p-6 space-y-5"
-              >
-                <div className="flex justify-between items-start border-b border-stone-100 pb-4">
-                  <div>
-                    <div className="flex items-center space-x-2">
-                      <span className="px-2.5 py-0.5 rounded-full bg-amber-100 text-amber-900 text-[10px] font-extrabold uppercase tracking-wider">
-                        HOD Condonation Desk
-                      </span>
-                      <span className="text-xs text-stone-400 font-mono">Session #{overrideTarget.session_id}</span>
-                    </div>
-                    <h3 className="text-lg font-bold text-stone-900 mt-1">
-                      Override Attendance Status
-                    </h3>
-                    <p className="text-xs text-stone-500">
-                      Updating institutional record for <strong className="text-stone-800">{overrideTarget.student_name}</strong> ({overrideTarget.roll_number})
-                    </p>
-                  </div>
-                  <button
-                    onClick={() => setOverrideTarget(null)}
-                    className="p-2 rounded-full bg-stone-100 hover:bg-stone-200 text-stone-500 transition"
-                  >
-                    <X className="h-4 w-4" />
-                  </button>
-                </div>
-
-                {overrideSuccessMsg ? (
-                  <div className="p-4 rounded-2xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-bold flex items-center space-x-2">
-                    <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-600" />
-                    <span>{overrideSuccessMsg}</span>
-                  </div>
-                ) : (
-                  <form onSubmit={handleOverrideSubmit} className="space-y-4 text-xs">
-                    {overrideError && (
-                      <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 font-medium flex items-center space-x-2">
-                        <AlertCircle className="h-4 w-4 shrink-0 text-rose-500" />
-                        <span>{overrideError}</span>
-                      </div>
-                    )}
-
-                    <div>
-                      <label className="block font-bold text-stone-700 mb-1.5 uppercase text-[10px] tracking-wider">
-                        Select New Attendance Status
-                      </label>
-                      <div className="grid grid-cols-2 gap-2">
-                        {[
-                          { tag: 'PRESENT', label: 'Present', desc: 'Classroom Attended', color: 'border-emerald-300 text-emerald-800 bg-emerald-50/50' },
-                          { tag: 'DUTY_LEAVE', label: 'Duty Leave (OD)', desc: 'Official / Sports / Event', color: 'border-blue-300 text-blue-800 bg-blue-50/50' },
-                          { tag: 'MEDICAL', label: 'Medical Leave', desc: 'Approved Doctor Slip', color: 'border-purple-300 text-purple-800 bg-purple-50/50' },
-                          { tag: 'ABSENT', label: 'Absent', desc: 'Mark Absent', color: 'border-rose-300 text-rose-800 bg-rose-50/50' }
-                        ].map(opt => (
-                          <button
-                            key={opt.tag}
-                            type="button"
-                            onClick={() => setOverrideTag(opt.tag)}
-                            className={`p-3 rounded-2xl border text-left transition-all ${overrideTag === opt.tag
-                              ? `${opt.color} ring-2 ring-stone-900 border-transparent shadow-xs font-bold`
-                              : 'border-stone-200 bg-stone-50/50 hover:bg-stone-100 text-stone-700'
-                              }`}
-                          >
-                            <div className="font-bold text-xs">{opt.label}</div>
-                            <div className="text-[10px] text-stone-500 font-normal">{opt.desc}</div>
-                          </button>
-                        ))}
+                      <h3 className="text-lg font-extrabold text-stone-900">
+                        {selectedSessionModal.subject_name}
+                      </h3>
+                      <div className="text-xs text-stone-500 flex items-center space-x-2 font-medium">
+                        <span>Conducted By: <strong className="text-stone-900">{selectedSessionModal.conducted_by}</strong></span>
+                        <span>•</span>
+                        <span>{selectedSessionModal.date} ({selectedSessionModal.time})</span>
                       </div>
                     </div>
 
-                    <div>
-                      <label className="block font-bold text-stone-700 mb-1.5 uppercase text-[10px] tracking-wider">
-                        Official Justification / Reason <span className="text-rose-500">*</span>
-                      </label>
-                      <textarea
-                        rows={3}
-                        required
-                        value={overrideReason}
-                        onChange={(e) => setOverrideReason(e.target.value)}
-                        placeholder="e.g. Medical Certificate #MED-2024 verified by HOD, or University TechFest duty leave approved."
-                        className="w-full p-3 rounded-2xl bg-stone-50 border border-stone-200 text-stone-900 text-xs focus:outline-none focus:border-stone-900"
+                    <button
+                      onClick={() => setSelectedSessionModal(null)}
+                      className="p-2 rounded-full bg-stone-100 hover:bg-stone-200 text-stone-500 hover:text-stone-900 transition"
+                    >
+                      <X className="h-4 w-4" />
+                    </button>
+                  </div>
+
+                  {/* Roster Search Bar */}
+                  <div className="px-6 py-3 bg-stone-50/80 border-b border-stone-200 flex justify-between items-center gap-4">
+                    <div className="relative flex-1">
+                      <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-stone-400" />
+                      <input
+                        type="text"
+                        value={rosterSearch}
+                        onChange={(e) => setRosterSearch(e.target.value)}
+                        placeholder="Search student in this session..."
+                        className="w-full pl-9 pr-3 py-1.5 rounded-2xl bg-white border border-stone-200 text-xs text-stone-900 focus:outline-none focus:border-emerald-500 shadow-sm"
                       />
-                      <p className="text-[10px] text-stone-400 mt-1">
-                        This reason is permanently logged in the institutional security audit trail for NAAC/NBA compliance.
+                    </div>
+                    <div className="text-xs font-bold text-stone-700">
+                      <span className="text-emerald-700">{selectedSessionModal.present_count} Present</span> / <span className="text-rose-600">{selectedSessionModal.absent_count} Absent</span>
+                    </div>
+                  </div>
+
+                  {/* Students Roster List */}
+                  <div className="p-6 overflow-y-auto space-y-2 flex-1">
+                    {[...selectedSessionModal.roster]
+                      .sort((a, b) => a.roll_number.localeCompare(b.roll_number, undefined, { numeric: true, sensitivity: 'base' }))
+                      .filter(st =>
+                        st.student_name.toLowerCase().includes(rosterSearch.toLowerCase()) ||
+                        st.roll_number.toLowerCase().includes(rosterSearch.toLowerCase())
+                      )
+                      .map((st) => (
+                        <div
+                          key={st.student_id}
+                          className="p-3.5 rounded-2xl bg-stone-50/70 border border-stone-200/80 flex items-center justify-between text-xs"
+                        >
+                          <div>
+                            <div className="font-bold text-stone-900">{st.student_name}</div>
+                            <div className="font-mono text-stone-500 text-[11px]">{st.roll_number}</div>
+                          </div>
+
+                          <div className="flex items-center space-x-2">
+                            <span className={`px-2.5 py-1 rounded-full font-bold text-[11px] border ${st.is_present
+                              ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                              : 'bg-rose-50 text-rose-700 border-rose-200'
+                              }`}>
+
+                              {st.status_tag || (st.is_present ? 'Present' : 'Absent')}
+                            </span>
+
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setOverrideTarget({
+                                  student_id: st.student_id,
+                                  student_name: st.student_name,
+                                  roll_number: st.roll_number,
+                                  session_id: selectedSessionModal.session_id,
+                                  current_status: st.status_tag || (st.is_present ? 'PRESENT' : 'ABSENT'),
+                                  current_present: st.is_present
+                                });
+                                setOverrideTag(st.is_present ? 'ABSENT' : 'PRESENT');
+                                setOverrideReason('');
+                                setOverrideError(null);
+                                setOverrideSuccessMsg(null);
+                              }}
+                              className="px-2.5 py-1 rounded-xl bg-stone-100 hover:bg-stone-200 text-stone-700 border border-stone-300/80 font-bold text-[10px] transition inline-flex items-center space-x-1 shadow-2xs"
+                              title="HOD Attendance Override / Condonation Desk"
+                            >
+                              <Edit3 className="h-3 w-3 text-stone-600" />
+                              <span>Override</span>
+                            </button>
+                          </div>
+                        </div>
+                      ))}
+                  </div>
+                </motion.div>
+              </div>
+            )}
+          </AnimatePresence>,
+          document.body
+        )}
+
+        {/* HOD Attendance Condonation & Override Modal (Portalled to document.body) */}
+        {mounted && typeof document !== 'undefined' && createPortal(
+          <AnimatePresence>
+            {overrideTarget && (
+              <div className="fixed inset-0 z-[99999] flex items-center justify-center p-4 bg-stone-900/60 backdrop-blur-md">
+                <div className="fixed inset-0" onClick={() => setOverrideTarget(null)} />
+                <motion.div
+                  initial={{ opacity: 0, scale: 0.95 }}
+                  animate={{ opacity: 1, scale: 1 }}
+                  exit={{ opacity: 0, scale: 0.95 }}
+                  className="relative z-10 w-full max-w-lg rounded-3xl bg-white border border-stone-200 shadow-2xl p-6 space-y-5"
+                >
+                  <div className="flex justify-between items-start border-b border-stone-100 pb-4">
+                    <div>
+                      <div className="flex items-center space-x-2">
+                        <span className="px-2.5 py-0.5 rounded-full bg-amber-100 text-amber-900 text-[10px] font-extrabold uppercase tracking-wider">
+                          HOD Condonation Desk
+                        </span>
+                        <span className="text-xs text-stone-400 font-mono">Session #{overrideTarget.session_id}</span>
+                      </div>
+                      <h3 className="text-lg font-bold text-stone-900 mt-1">
+                        Override Attendance Status
+                      </h3>
+                      <p className="text-xs text-stone-500">
+                        Updating institutional record for <strong className="text-stone-800">{overrideTarget.student_name}</strong> ({overrideTarget.roll_number})
                       </p>
                     </div>
+                    <button
+                      onClick={() => setOverrideTarget(null)}
+                      className="p-2 rounded-full bg-stone-100 hover:bg-stone-200 text-stone-500 transition"
+                    >
+                      <X className="h-4 w-4" />
+                    </button>
+                  </div>
 
-                    <div className="flex gap-2.5 pt-2">
-                      <button
-                        type="button"
-                        onClick={() => setOverrideTarget(null)}
-                        className="flex-1 py-2.5 rounded-2xl bg-stone-100 hover:bg-stone-200 text-stone-700 font-bold transition"
-                      >
-                        Cancel
-                      </button>
-                      <button
-                        type="submit"
-                        disabled={overrideSubmitting}
-                        className="flex-1 py-2.5 rounded-2xl bg-stone-900 hover:bg-stone-800 text-white font-bold transition flex items-center justify-center space-x-1.5 shadow-sm disabled:opacity-50"
-                      >
-                        {overrideSubmitting ? (
-                          <RefreshCw className="h-3.5 w-3.5 animate-spin" />
-                        ) : (
-                          <CheckCircle2 className="h-3.5 w-3.5" />
-                        )}
-                        <span>{overrideSubmitting ? 'Submitting...' : 'Apply Condonation'}</span>
-                      </button>
+                  {overrideSuccessMsg ? (
+                    <div className="p-4 rounded-2xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-bold flex items-center space-x-2">
+                      <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-600" />
+                      <span>{overrideSuccessMsg}</span>
                     </div>
-                  </form>
-                )}
-              </motion.div>
-            </div>
-          )}
-        </AnimatePresence>,
-        document.body
-      )}
+                  ) : (
+                    <form onSubmit={handleOverrideSubmit} className="space-y-4 text-xs">
+                      {overrideError && (
+                        <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 font-medium flex items-center space-x-2">
+                          <AlertCircle className="h-4 w-4 shrink-0 text-rose-500" />
+                          <span>{overrideError}</span>
+                        </div>
+                      )}
+
+                      <div>
+                        <label className="block font-bold text-stone-700 mb-1.5 uppercase text-[10px] tracking-wider">
+                          Select New Attendance Status
+                        </label>
+                        <div className="grid grid-cols-2 gap-2">
+                          {[
+                            { tag: 'PRESENT', label: 'Present', desc: 'Classroom Attended', color: 'border-emerald-300 text-emerald-800 bg-emerald-50/50' },
+                            { tag: 'DUTY_LEAVE', label: 'Duty Leave (OD)', desc: 'Official / Sports / Event', color: 'border-blue-300 text-blue-800 bg-blue-50/50' },
+                            { tag: 'MEDICAL', label: 'Medical Leave', desc: 'Approved Doctor Slip', color: 'border-purple-300 text-purple-800 bg-purple-50/50' },
+                            { tag: 'ABSENT', label: 'Absent', desc: 'Mark Absent', color: 'border-rose-300 text-rose-800 bg-rose-50/50' }
+                          ].map(opt => (
+                            <button
+                              key={opt.tag}
+                              type="button"
+                              onClick={() => setOverrideTag(opt.tag)}
+                              className={`p-3 rounded-2xl border text-left transition-all ${overrideTag === opt.tag
+                                ? `${opt.color} ring-2 ring-stone-900 border-transparent shadow-xs font-bold`
+                                : 'border-stone-200 bg-stone-50/50 hover:bg-stone-100 text-stone-700'
+                                }`}
+                            >
+                              <div className="font-bold text-xs">{opt.label}</div>
+                              <div className="text-[10px] text-stone-500 font-normal">{opt.desc}</div>
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+
+                      <div>
+                        <label className="block font-bold text-stone-700 mb-1.5 uppercase text-[10px] tracking-wider">
+                          Official Justification / Reason <span className="text-rose-500">*</span>
+                        </label>
+                        <textarea
+                          rows={3}
+                          required
+                          value={overrideReason}
+                          onChange={(e) => setOverrideReason(e.target.value)}
+                          placeholder="e.g. Medical Certificate #MED-2024 verified by HOD, or University TechFest duty leave approved."
+                          className="w-full p-3 rounded-2xl bg-stone-50 border border-stone-200 text-stone-900 text-xs focus:outline-none focus:border-stone-900"
+                        />
+                        <p className="text-[10px] text-stone-400 mt-1">
+                          This reason is permanently logged in the institutional security audit trail for NAAC/NBA compliance.
+                        </p>
+                      </div>
+
+                      <div className="flex gap-2.5 pt-2">
+                        <button
+                          type="button"
+                          onClick={() => setOverrideTarget(null)}
+                          className="flex-1 py-2.5 rounded-2xl bg-stone-100 hover:bg-stone-200 text-stone-700 font-bold transition"
+                        >
+                          Cancel
+                        </button>
+                        <button
+                          type="submit"
+                          disabled={overrideSubmitting}
+                          className="flex-1 py-2.5 rounded-2xl bg-stone-900 hover:bg-stone-800 text-white font-bold transition flex items-center justify-center space-x-1.5 shadow-sm disabled:opacity-50"
+                        >
+                          {overrideSubmitting ? (
+                            <RefreshCw className="h-3.5 w-3.5 animate-spin" />
+                          ) : (
+                            <CheckCircle2 className="h-3.5 w-3.5" />
+                          )}
+                          <span>{overrideSubmitting ? 'Submitting...' : 'Apply Condonation'}</span>
+                        </button>
+                      </div>
+                    </form>
+                  )}
+                </motion.div>
+              </div>
+            )}
+          </AnimatePresence>,
+          document.body
+        )}
       </div>
     </AppleDeluxeShell>
   );

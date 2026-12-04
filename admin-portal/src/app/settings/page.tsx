@@ -9,18 +9,15 @@ import {
   Mail, 
   KeyRound, 
   Sliders, 
-  Server, 
   Database, 
-  Activity, 
   Save, 
   RefreshCw, 
   CheckCircle2, 
   AlertCircle, 
   ArrowLeft,
   Calendar,
-  Sparkles,
-  Zap,
-  Lock
+  Lock,
+  Bot
 } from 'lucide-react';
 import { motion } from 'framer-motion';
 import { API_BASE_URL, authFetch } from '@/lib/api';
@@ -44,6 +41,17 @@ export default function AdminSettingsPage() {
   const [currentPassword, setCurrentPassword] = useState('');
   const [newPassword, setNewPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
+
+  // Helpify AI Provider Configuration
+  const [helpifyStatus, setHelpifyStatus] = useState<Record<string, any>>({});
+  const [geminiApiKey, setGeminiApiKey] = useState('');
+  const [groqApiKey, setGroqApiKey] = useState('');
+  const [omnirouteUrl, setOmnirouteUrl] = useState('');
+  const [omnirouteApiKey, setOmnirouteApiKey] = useState('');
+  const [omnirouteModel, setOmnirouteModel] = useState('');
+  const [freellmUrl, setFreellmUrl] = useState('');
+  const [freellmApiKey, setFreellmApiKey] = useState('');
+  const [freellmModel, setFreellmModel] = useState('');
 
   // Danger Zone States
   const [showWipeModal, setShowWipeModal] = useState(false);
@@ -70,10 +78,6 @@ export default function AdminSettingsPage() {
       document.body.style.overflow = '';
     };
   }, [showWipeModal, showResetModal]);
-
-  // System Infrastructure Health (from backend)
-  const [emailServiceStatus, setEmailServiceStatus] = useState('Operational');
-  const [dbEngine, setDbEngine] = useState('SQLite Relational Storage');
 
   const fetchSettings = async () => {
     try {
@@ -121,8 +125,13 @@ export default function AdminSettingsPage() {
         setCurrentTerm(data.current_term || 'Spring 2026 Academic Term');
         setGlobalThreshold(data.global_attendance_threshold !== undefined ? data.global_attendance_threshold : 75.0);
         setConsecutiveAbsentAlert(data.consecutive_absent_alert !== undefined ? data.consecutive_absent_alert : 3);
-        setEmailServiceStatus(data.email_service_status || data.resend_status || 'Operational');
-        setDbEngine(data.database_engine || 'SQLite Relational Storage');
+        if (data.helpify_ai && typeof data.helpify_ai === 'object') {
+          setHelpifyStatus(data.helpify_ai);
+          setOmnirouteUrl(data.helpify_ai.omniroute_url || '');
+          setOmnirouteModel(data.helpify_ai.omniroute_model || '');
+          setFreellmUrl(data.helpify_ai.freellm_url || '');
+          setFreellmModel(data.helpify_ai.freellm_model || '');
+        }
       }
     } catch (err) {
       console.log('Using local/cached admin settings.');
@@ -178,28 +187,43 @@ export default function AdminSettingsPage() {
         payload.new_password = newPassword;
       }
 
-      // Guarantee local persistence immediately
+      // Guarantee non-secret institutional fields in local cache immediately
       if (typeof window !== 'undefined') {
         localStorage.setItem('admin_custom_settings', JSON.stringify(payload));
         localStorage.setItem('admin_name', adminName);
       }
 
+      const aiPayload: Record<string, string> = {};
+      if (geminiApiKey.trim()) aiPayload.gemini_api_key = geminiApiKey.trim();
+      if (groqApiKey.trim()) aiPayload.groq_api_key = groqApiKey.trim();
+      if (omnirouteUrl.trim()) aiPayload.omniroute_url = omnirouteUrl.trim();
+      if (omnirouteApiKey.trim()) aiPayload.omniroute_api_key = omnirouteApiKey.trim();
+      if (omnirouteModel.trim()) aiPayload.omniroute_model = omnirouteModel.trim();
+      if (freellmUrl.trim()) aiPayload.freellm_url = freellmUrl.trim();
+      if (freellmApiKey.trim()) aiPayload.freellm_api_key = freellmApiKey.trim();
+      if (freellmModel.trim()) aiPayload.freellm_model = freellmModel.trim();
+      if (Object.keys(aiPayload).length > 0) {
+        payload.helpify_ai = aiPayload;
+      }
+
       try {
-        const [resSettings] = await Promise.all([
-          authFetch(`${API_BASE_URL}/management/admin/settings`, {
-            method: 'PUT',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(payload)
-          }),
-          authFetch(`${API_BASE_URL}/api/auth/me`, {
-            method: 'PUT',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ full_name: adminName, email: adminEmail })
-          })
-        ]);
+        const resSettings = await authFetch(`${API_BASE_URL}/management/admin/settings`, {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload)
+        });
         if (!resSettings.ok) {
           const err = await resSettings.json().catch(() => ({}));
           throw new Error(err.detail || 'Could not update administrative settings.');
+        }
+        setGeminiApiKey('');
+        setGroqApiKey('');
+        setOmnirouteApiKey('');
+        setFreellmApiKey('');
+        fetchSettings();
+        if (typeof window !== 'undefined') {
+          window.dispatchEvent(new CustomEvent('campus-profile-updated', { detail: { name: adminName } }));
+          window.dispatchEvent(new CustomEvent('campus-live-update', { detail: { domains: ['settings', 'attendance'] } }));
         }
       } catch (e: any) {
         setErrorMessage(e?.message || 'Failed to sync settings with backend.');
@@ -318,25 +342,12 @@ export default function AdminSettingsPage() {
               <Building2 className="h-7 w-7 text-white" />
             </div>
             <div>
-              <div className="flex items-center space-x-2">
-                <h1 className="text-2xl font-bold tracking-tight text-stone-900">
-                  Institutional System Configuration
-                </h1>
-                <span className="text-[10px] uppercase font-bold tracking-widest px-2.5 py-0.5 rounded-full bg-purple-50 text-purple-700 border border-purple-200/70">
-                  Master Authority
-                </span>
-              </div>
+              <h1 className="text-2xl font-bold tracking-tight text-stone-900">
+                Institutional System Configuration
+              </h1>
               <p className="mt-1 text-xs text-stone-500 max-w-xl">
                 Control college-wide academic branding, attendance eligibility baselines, alert thresholds, and master administrator credentials.
               </p>
-            </div>
-          </div>
-
-          <div className="flex items-center space-x-3 bg-stone-50 border border-stone-200/80 rounded-2xl px-4 py-3 shrink-0">
-            <div className="h-2.5 w-2.5 rounded-full bg-emerald-500 animate-pulse" />
-            <div className="text-xs">
-              <div className="font-semibold text-stone-900">Production Infrastructure</div>
-              <div className="text-stone-400 font-mono text-[11px]">{currentTerm}</div>
             </div>
           </div>
         </div>
@@ -500,24 +511,6 @@ export default function AdminSettingsPage() {
                     </span>
                   </div>
                 </div>
-
-                {/* Cloud Services Status Indicator */}
-                <div className="rounded-2xl border border-stone-200/80 bg-stone-50/80 p-4 space-y-2.5">
-                  <div className="text-[11px] font-bold uppercase tracking-wider text-stone-500 flex items-center space-x-2">
-                    <Activity className="h-3.5 w-3.5 text-emerald-600" />
-                    <span>System Infrastructure Status</span>
-                  </div>
-                  <div className="grid grid-cols-2 gap-2 text-xs">
-                    <div className="flex items-center space-x-2 text-stone-600">
-                      <Mail className="h-3.5 w-3.5 text-emerald-600" />
-                      <span>Email Service: <strong className="text-emerald-600">{emailServiceStatus}</strong></span>
-                    </div>
-                    <div className="flex items-center space-x-2 text-stone-600">
-                      <Database className="h-3.5 w-3.5 text-blue-500" />
-                      <span>Storage: <strong className="text-emerald-600">Online</strong></span>
-                    </div>
-                  </div>
-                </div>
               </div>
             </div>
           </div>
@@ -571,6 +564,148 @@ export default function AdminSettingsPage() {
                 className="w-full rounded-2xl border border-stone-200/80 bg-stone-50/80 py-2.5 px-3 text-xs text-stone-900 placeholder-stone-400 focus:bg-white focus:border-stone-400 focus:outline-none focus:ring-1 focus:ring-stone-400 transition"
                 placeholder="Re-enter new password"
               />
+            </div>
+          </div>
+        </div>
+
+        {/* Helpify Multi-Provider AI Engine Configuration */}
+        <div id="helpify-ai" className="rounded-3xl border border-stone-200/80 bg-white/80 p-6 shadow-sm backdrop-blur-xl space-y-5">
+          <div className="flex flex-wrap items-center justify-between gap-3 pb-4 border-b border-stone-100">
+            <div className="flex items-center space-x-2.5">
+              <Bot className="h-5 w-5 text-teal-600" />
+              <div>
+                <h2 className="text-sm font-bold text-stone-900">Helpify AI Providers (Universal + Campus Chat)</h2>
+                <p className="text-xs text-stone-500">
+                  Configure Google Gemini, Groq, OmniRoute, or FreeLLMAPI for automatic failover across all portals.
+                </p>
+              </div>
+            </div>
+            <div className="flex flex-wrap items-center gap-1.5 text-[10px] font-bold">
+              {[
+                { label: 'Gemini', active: helpifyStatus.gemini_configured },
+                { label: 'Groq', active: helpifyStatus.groq_configured },
+                { label: 'OmniRoute', active: helpifyStatus.omniroute_configured },
+                { label: 'FreeLLMAPI', active: helpifyStatus.freellm_configured },
+              ].map((p) => (
+                <span
+                  key={p.label}
+                  className={`px-2.5 py-0.5 rounded-full border ${
+                    p.active
+                      ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                      : 'bg-stone-100 text-stone-500 border-stone-200'
+                  }`}
+                >
+                  {p.label}: {p.active ? 'Active' : 'Not Set'}
+                </span>
+              ))}
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            <div>
+              <label className="block text-xs font-semibold text-stone-600 mb-1.5">
+                Google Gemini API Key
+              </label>
+              <input
+                type="password"
+                value={geminiApiKey}
+                onChange={(e) => setGeminiApiKey(e.target.value)}
+                className="w-full rounded-2xl border border-stone-200/80 bg-stone-50/80 py-2.5 px-3 text-xs text-stone-900 placeholder-stone-400 focus:bg-white focus:border-stone-400 focus:outline-none focus:ring-1 focus:ring-stone-400 transition"
+                placeholder={helpifyStatus.gemini_preview ? `Saved: ${helpifyStatus.gemini_preview}` : 'AIza...'}
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold text-stone-600 mb-1.5">
+                Groq API Key
+              </label>
+              <input
+                type="password"
+                value={groqApiKey}
+                onChange={(e) => setGroqApiKey(e.target.value)}
+                className="w-full rounded-2xl border border-stone-200/80 bg-stone-50/80 py-2.5 px-3 text-xs text-stone-900 placeholder-stone-400 focus:bg-white focus:border-stone-400 focus:outline-none focus:ring-1 focus:ring-stone-400 transition"
+                placeholder={helpifyStatus.groq_preview ? `Saved: ${helpifyStatus.groq_preview}` : 'gsk_...'}
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold text-stone-600 mb-1.5">
+                OmniRoute Endpoint URL
+              </label>
+              <input
+                type="text"
+                value={omnirouteUrl}
+                onChange={(e) => setOmnirouteUrl(e.target.value)}
+                className="w-full rounded-2xl border border-stone-200/80 bg-stone-50/80 py-2.5 px-3 text-xs text-stone-900 placeholder-stone-400 focus:bg-white focus:border-stone-400 focus:outline-none focus:ring-1 focus:ring-stone-400 transition"
+                placeholder="http://127.0.0.1:20128/v1/chat/completions or hosted URL"
+              />
+            </div>
+
+            <div className="grid grid-cols-2 gap-2">
+              <div>
+                <label className="block text-xs font-semibold text-stone-600 mb-1.5">
+                  OmniRoute API Key
+                </label>
+                <input
+                  type="password"
+                  value={omnirouteApiKey}
+                  onChange={(e) => setOmnirouteApiKey(e.target.value)}
+                  className="w-full rounded-2xl border border-stone-200/80 bg-stone-50/80 py-2.5 px-3 text-xs text-stone-900 placeholder-stone-400 focus:bg-white focus:border-stone-400 focus:outline-none focus:ring-1 focus:ring-stone-400 transition"
+                  placeholder={helpifyStatus.omniroute_key_preview || 'Optional key'}
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-stone-600 mb-1.5">
+                  OmniRoute Model
+                </label>
+                <input
+                  type="text"
+                  value={omnirouteModel}
+                  onChange={(e) => setOmnirouteModel(e.target.value)}
+                  className="w-full rounded-2xl border border-stone-200/80 bg-stone-50/80 py-2.5 px-3 text-xs text-stone-900 placeholder-stone-400 focus:bg-white focus:border-stone-400 focus:outline-none focus:ring-1 focus:ring-stone-400 transition"
+                  placeholder="deepseek-ai/DeepSeek-V3"
+                />
+              </div>
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold text-stone-600 mb-1.5">
+                FreeLLMAPI Endpoint URL
+              </label>
+              <input
+                type="text"
+                value={freellmUrl}
+                onChange={(e) => setFreellmUrl(e.target.value)}
+                className="w-full rounded-2xl border border-stone-200/80 bg-stone-50/80 py-2.5 px-3 text-xs text-stone-900 placeholder-stone-400 focus:bg-white focus:border-stone-400 focus:outline-none focus:ring-1 focus:ring-stone-400 transition"
+                placeholder="http://127.0.0.1:3001/v1/chat/completions or hosted URL"
+              />
+            </div>
+
+            <div className="grid grid-cols-2 gap-2">
+              <div>
+                <label className="block text-xs font-semibold text-stone-600 mb-1.5">
+                  FreeLLMAPI Key
+                </label>
+                <input
+                  type="password"
+                  value={freellmApiKey}
+                  onChange={(e) => setFreellmApiKey(e.target.value)}
+                  className="w-full rounded-2xl border border-stone-200/80 bg-stone-50/80 py-2.5 px-3 text-xs text-stone-900 placeholder-stone-400 focus:bg-white focus:border-stone-400 focus:outline-none focus:ring-1 focus:ring-stone-400 transition"
+                  placeholder={helpifyStatus.freellm_key_preview || 'Optional key'}
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-stone-600 mb-1.5">
+                  FreeLLMAPI Model
+                </label>
+                <input
+                  type="text"
+                  value={freellmModel}
+                  onChange={(e) => setFreellmModel(e.target.value)}
+                  className="w-full rounded-2xl border border-stone-200/80 bg-stone-50/80 py-2.5 px-3 text-xs text-stone-900 placeholder-stone-400 focus:bg-white focus:border-stone-400 focus:outline-none focus:ring-1 focus:ring-stone-400 transition"
+                  placeholder="default"
+                />
+              </div>
             </div>
           </div>
         </div>

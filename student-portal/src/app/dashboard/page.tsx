@@ -94,12 +94,13 @@ export default function StudentDashboard() {
     academicYearLabel: '',
     stage: '',
     branch: '',
-    subBatch: 'A1',
+    subBatch: '',
     parentContact: 'None',
     iaMarks: 0,
     iaMax: 5,
     standing: 'Safe Standing',
     photoThumbnail: '',
+    requiredThreshold: 75,
     overallAttendance: 0,
     eligibility: 'Loading status...',
     totalClasses: 0,
@@ -143,6 +144,7 @@ export default function StudentDashboard() {
         }
 
         if (data.metrics) {
+          const reqThreshold = Number(data.metrics.required_threshold ?? 75) || 75;
           setStudentData(prev => ({
             ...prev,
             name: data.profile?.name || prev.name,
@@ -151,19 +153,20 @@ export default function StudentDashboard() {
             section: data.profile?.section || prev.section || 'A',
             academicYear: data.profile?.academic_year ?? prev.academicYear,
             academicYearLabel: data.profile?.academic_year_label || prev.academicYearLabel || `Year ${data.profile?.academic_year || 1}`,
-            stage: data.profile?.stage || prev.stage || 'Academic Batch',
-            branch: data.profile?.branch || prev.branch || 'Engineering',
+            stage: data.profile?.stage || prev.stage || '',
+            branch: data.profile?.branch || prev.branch || '',
             photoThumbnail: data.profile?.photo_thumbnail || prev.photoThumbnail,
-            subBatch: data.profile?.sub_batch || prev.subBatch || 'A1',
+            subBatch: data.profile?.sub_batch || prev.subBatch || '',
             parentContact: data.profile?.parent_contact || prev.parentContact || 'None',
             iaMarks: Number(data.metrics?.ia_marks ?? 0),
             iaMax: Number(data.metrics?.ia_max ?? 5),
             standing: data.metrics?.standing || 'Safe Standing',
+            requiredThreshold: reqThreshold,
             overallAttendance: Number(data.metrics.overall_percentage) || 0,
             totalClasses: Number(data.metrics.total_classes) || 0,
             attendedClasses: Number(data.metrics.attended_classes) || 0,
             absentClasses: Number(data.metrics.absent_classes ?? (data.metrics.total_classes - data.metrics.attended_classes)) || 0,
-            eligibility: Number(data.metrics.total_classes) === 0 ? 'Classes Not Yet Started' : (data.metrics.overall_percentage >= 75 ? 'Eligible for University Exams' : 'Low Attendance Warning (<75%)'),
+            eligibility: Number(data.metrics.total_classes) === 0 ? 'Classes Not Yet Started' : (data.metrics.overall_percentage >= reqThreshold ? 'Eligible for University Exams' : `Low Attendance Warning (<${reqThreshold}%)`),
             subjects: data.subjects || [],
             guestLectures: data.guest_lectures || { total: 0, attended: 0, pct: 0, topics: [] },
             dayWise: data.day_wise || [],
@@ -303,7 +306,7 @@ export default function StudentDashboard() {
       }
     } catch (e: any) {
       console.warn('Error fetching AI advisor:', e);
-      setAiAdvisorError('Could not reach Gemini advisor engine.');
+      setAiAdvisorError('Could not reach Helpify AI advisor engine.');
     } finally {
       setLoadingAi(false);
     }
@@ -356,6 +359,7 @@ export default function StudentDashboard() {
             stage: data.profile?.stage || prev.stage,
             branch: data.profile?.branch || prev.branch,
             photoThumbnail: data.profile?.photo_thumbnail || prev.photoThumbnail,
+            requiredThreshold: Number(data.metrics?.required_threshold ?? prev.requiredThreshold) || 75,
             overallAttendance: data.metrics?.overall_percentage ?? prev.overallAttendance,
             totalClasses: data.metrics?.total_classes ?? prev.totalClasses,
             attendedClasses: data.metrics?.attended_classes ?? prev.attendedClasses,
@@ -372,13 +376,15 @@ export default function StudentDashboard() {
     return () => clearInterval(liveInterval);
   }, []);
 
-  const isAboveThreshold = studentData.overallAttendance >= 75;
+  const requiredThreshold = studentData.requiredThreshold || 75;
+  const thresholdRatio = requiredThreshold / 100;
+  const isAboveThreshold = studentData.overallAttendance >= requiredThreshold;
   const total = studentData.totalClasses;
   const attended = studentData.attendedClasses;
-  const safeAbsences = total > 0 ? Math.max(0, Math.floor(attended / 0.75 - total)) : 0;
-  const neededClasses = (total > 0 && !isAboveThreshold) ? Math.ceil((0.75 * total - attended) / 0.25) : 0;
+  const safeAbsences = total > 0 && thresholdRatio > 0 ? Math.max(0, Math.floor(attended / thresholdRatio - total)) : 0;
+  const neededClasses = (total > 0 && !isAboveThreshold && thresholdRatio < 1) ? Math.ceil((thresholdRatio * total - attended) / (1 - thresholdRatio)) : 0;
   const absentRate = total > 0 ? ((studentData.absentClasses / total) * 100).toFixed(1) : '0.0';
-  const attendanceQuality = studentData.overallAttendance >= 85 ? 'Excellent' : studentData.overallAttendance >= 75 ? 'Good' : 'Needs Attention';
+  const attendanceQuality = studentData.overallAttendance >= 85 ? 'Excellent' : studentData.overallAttendance >= requiredThreshold ? 'Good' : 'Needs Attention';
   const nextSubjectText = studentData.subjects && studentData.subjects.length > 0
     ? `Next Class: ${studentData.subjects[0].name}`
     : 'Academic Schedule Active';
@@ -390,13 +396,13 @@ export default function StudentDashboard() {
   const simulatedTotal = total + Math.abs(simulatorDelta);
   const simulatedPct = simulatedTotal > 0 ? (simulatedAttended / simulatedTotal) * 100 : (total > 0 ? (attended / total) * 100 : 0);
   const pctDiff = simulatedPct - (total > 0 ? (attended / total) * 100 : 0);
-  const isSimulatedSafe = simulatedPct >= 75.0;
+  const isSimulatedSafe = simulatedPct >= requiredThreshold;
 
   return (
     <AppleDeluxeShell
       studentName={studentData.name}
       rollNumber={studentData.roll}
-      semester={`Sem ${studentData.semester} • Sec ${studentData.section} • Batch ${studentData.subBatch || 'A1'} • ${studentData.branch}`}
+      semester={`Sem ${studentData.semester} • Sec ${studentData.section}${studentData.subBatch ? ` • Batch ${studentData.subBatch}` : ''}${studentData.branch ? ` • ${studentData.branch}` : ''}`}
       studentAvatar={studentData.photoThumbnail || undefined}
     >
       <div className="w-full space-y-6">
@@ -547,13 +553,13 @@ export default function StudentDashboard() {
                   No lectures scheduled for {scheduleDay}. Enjoy your academic recess!
                 </div>
               ) : (
-                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-3">
+                <div className="flex md:grid md:grid-cols-2 lg:grid-cols-4 gap-3 overflow-x-auto scrollbar-none pb-1 snap-x">
                   {todaySchedule.map((slot: any) => {
                     const status = getSlotTimingStatus(slot, scheduleDay, isPreviewDay);
                     return (
                       <div
                         key={slot.id}
-                        className={`rounded-2xl p-4 border transition-all flex flex-col justify-between space-y-3 ${status.isOngoing
+                        className={`min-w-[235px] md:min-w-0 snap-start rounded-2xl p-4 border transition-all flex flex-col justify-between space-y-3 shrink-0 ${status.isOngoing
                           ? 'bg-emerald-50/70 border-emerald-300 ring-2 ring-emerald-400/20 shadow-sm'
                           : status.isPast
                             ? 'bg-stone-50/60 border-stone-200/70 opacity-75'
@@ -589,7 +595,7 @@ export default function StudentDashboard() {
                         <div className="pt-2 border-t border-stone-100 flex items-center justify-between text-[11px]">
                           <span className="text-stone-500 font-medium flex items-center space-x-1">
                             <MapPin className="h-3 w-3 text-stone-400" />
-                            <span>{slot.room_number || 'LH-101'}</span>
+                            <span>{slot.room_number || 'Classroom'}</span>
                           </span>
 
                           {status.isOngoing ? (
@@ -614,7 +620,7 @@ export default function StudentDashboard() {
             </div>
 
             {/* 🏆 Top Section: Apple Fitness-Ring Card + 4 Colourful Pastel Squircles (Exact Reference Match) */}
-            <div className="grid grid-cols-1 md:grid-cols-12 gap-4 sm:gap-5 transition-all duration-300 ease-[cubic-bezier(0.16,1,0.3,1)]">
+            <div className="grid grid-cols-1 md:grid-cols-12 gap-4 sm:gap-5 fold-hinge-grid transition-all duration-300 ease-[cubic-bezier(0.16,1,0.3,1)]">
 
               {/* Left Column: Overall Attendance Card (md:col-span-5) */}
               <div className="md:col-span-5 rounded-[28px] bg-white p-5 sm:p-6 border border-stone-200/80 shadow-[0_4px_20px_rgba(0,0,0,0.03)] flex flex-col justify-between transition-all duration-300 ease-[cubic-bezier(0.16,1,0.3,1)]">
@@ -625,19 +631,19 @@ export default function StudentDashboard() {
                     </span>
                     <div className="flex items-center space-x-1.5">
                       <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-blue-50 text-blue-700 border border-blue-200">
-                        Target: 75.0%
+                        Target: {requiredThreshold.toFixed(1)}%
                       </span>
                       <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full border ${isAboveThreshold
                         ? 'text-emerald-700 bg-emerald-50 border-emerald-200'
                         : 'text-rose-700 bg-rose-50 border-rose-200'
                         }`}>
-                        {isAboveThreshold ? 'On Track' : 'Below 75%'}
+                        {isAboveThreshold ? 'On Track' : `Below ${requiredThreshold}%`}
                       </span>
                     </div>
                   </div>
 
                   {/* Fitness Ring Gauge & Percentage Display */}
-                  <div className="flex items-center space-x-6 my-5">
+                  <div className="flex flex-col xs:flex-row sm:flex-row items-center sm:items-center gap-4 sm:gap-6 my-5">
                     {/* SVG Apple Circular Ring */}
                     <div className="relative w-28 h-28 flex items-center justify-center shrink-0">
                       <svg className="w-28 h-28 -rotate-90">
@@ -667,7 +673,7 @@ export default function StudentDashboard() {
                         </span>
                         <span className={`text-[9px] font-bold block mt-0.5 ${isAboveThreshold ? 'text-emerald-600' : 'text-rose-600'
                           }`}>
-                          {isAboveThreshold ? 'On Track' : 'Below 75%'}
+                          {isAboveThreshold ? 'On Track' : `Below ${requiredThreshold}%`}
                         </span>
                       </div>
                     </div>
@@ -675,10 +681,10 @@ export default function StudentDashboard() {
                     {/* Ring Metadata Details */}
                     <div className="space-y-1.5 min-w-0">
                       <h3 className="text-lg font-extrabold text-stone-900 tracking-tight leading-tight">
-                        {studentData.overallAttendance >= 75 ? 'Academic Criteria Satisfied' : 'Low Attendance Alert'}
+                        {isAboveThreshold ? 'Academic Criteria Satisfied' : 'Low Attendance Alert'}
                       </h3>
                       <p className="text-xs text-stone-500 font-medium">
-                        Mandatory Cutoff: <span className="text-stone-800 font-bold">75.0%</span>
+                        Mandatory Cutoff: <span className="text-stone-800 font-bold">{requiredThreshold.toFixed(1)}%</span>
                       </p>
                       <div className={`inline-flex items-center space-x-1.5 text-[11px] font-semibold px-2.5 py-1 rounded-xl border ${isAboveThreshold
                         ? 'text-blue-700 bg-blue-50/80 border-blue-200/60'
@@ -690,7 +696,7 @@ export default function StudentDashboard() {
                             ? 'No classes conducted yet'
                             : isAboveThreshold
                               ? (safeAbsences > 0 ? `Safe Margin: ${safeAbsences} absences allowed` : 'At threshold: attend upcoming classes')
-                              : `Need to attend next ${neededClasses} classes to reach 75%`}
+                              : `Need to attend next ${neededClasses} classes to reach ${requiredThreshold}%`}
                         </span>
                       </div>
                     </div>
@@ -711,7 +717,7 @@ export default function StudentDashboard() {
               </div>
 
               {/* Right Column: 4 Colourful Pastel Squircle Tiles (md:col-span-7) */}
-              <div className="md:col-span-7 grid grid-cols-2 gap-3.5 sm:gap-4 transition-all duration-300 ease-[cubic-bezier(0.16,1,0.3,1)]">
+              <div className="md:col-span-7 grid grid-cols-1 min-[340px]:grid-cols-2 gap-3.5 sm:gap-4 transition-all duration-300 ease-[cubic-bezier(0.16,1,0.3,1)]">
 
                 {/* 🪻 Lilac Squircle: Classes Attended */}
                 <div className="rounded-[26px] bg-[#F3EFFE] border border-[#E5DCFA] p-5 flex flex-col justify-between shadow-2xs hover:shadow-xs transition duration-200">
@@ -752,7 +758,7 @@ export default function StudentDashboard() {
                     </span>
                   </div>
                   <div className="pt-2 border-t border-blue-200/50 flex items-center justify-between text-[11px]">
-                    <span className="text-blue-700 font-semibold">Batch {studentData.subBatch || 'A1'} • Schedule</span>
+                    <span className="text-blue-700 font-semibold">{studentData.subBatch ? `Batch ${studentData.subBatch} • ` : ''}Schedule</span>
                     <span className="font-mono text-blue-900 font-bold truncate max-w-[120px]">{studentData.branch || 'Academic Dept'}</span>
                   </div>
                 </div>
@@ -806,20 +812,20 @@ export default function StudentDashboard() {
               </div>
             </div>
 
-            {/* 🧠 Google Gemini AI Academic Advisor & Smart Insights Widget */}
+            {/* 🧠 Helpify AI Academic Advisor & Smart Insights Widget */}
             <div className="p-[1px] rounded-[30px] bg-gradient-to-r from-purple-500/40 via-sky-500/40 to-emerald-500/40 shadow-[0_8px_30px_rgba(0,0,0,0.04)]">
               <div className="rounded-[29px] bg-white/95 backdrop-blur-xl p-5 sm:p-7 space-y-4">
 
                 {/* AI Advisor Header */}
                 <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 border-b border-stone-100 pb-4">
                   <div className="flex items-center space-x-3.5">
-                    <div className="h-11 w-11 rounded-2xl bg-gradient-to-tr from-purple-600 via-indigo-500 to-cyan-400 text-white flex items-center justify-center shadow-lg shadow-purple-500/20">
+                    <div className="h-11 w-11 rounded-2xl bg-gradient-to-tr from-purple-600 via-indigo-500 to-cyan-400 text-white flex items-center justify-center shadow-lg shadow-purple-500/20 shrink-0">
                       <Sparkles className="h-5 w-5 animate-pulse" />
                     </div>
                     <div>
                       <div className="flex items-center space-x-2">
                         <h3 className="text-base font-extrabold text-stone-900 tracking-tight">
-                          Gemini AI Academic Advisor
+                          Helpify AI Academic Advisor
                         </h3>
                         <span className="text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded-full bg-purple-50 text-purple-700 border border-purple-200/80">
                           Live AI
@@ -833,20 +839,20 @@ export default function StudentDashboard() {
 
                   <div className="flex items-center space-x-2 self-end sm:self-auto">
                     <span className="text-[10px] font-mono text-stone-400 bg-stone-50 px-2.5 py-1 rounded-xl border border-stone-200/60 hidden sm:inline-block">
-                      {aiAdvisor?.source || 'Powered by Google Gemini'}
+                      {aiAdvisor?.source || 'Powered by Helpify AI'}
                     </span>
                     <Link
                       href="/copilot"
                       className="flex items-center space-x-1.5 text-xs font-bold bg-stone-900 hover:bg-stone-800 text-white px-3 py-1.5 rounded-2xl transition shadow-sm"
                     >
                       <Bot className="h-3.5 w-3.5 text-purple-300" />
-                      <span>Chat with Copilot</span>
+                      <span>Chat with Helpify</span>
                     </Link>
                     <button
                       onClick={fetchAiAdvisor}
                       disabled={loadingAi}
                       className="p-2 rounded-xl text-stone-400 hover:text-stone-700 hover:bg-stone-100 transition"
-                      title="Regenerate Gemini Advice"
+                      title="Refresh Helpify Advice"
                     >
                       <RefreshCw className={`h-4 w-4 ${loadingAi ? 'animate-spin text-purple-600' : ''}`} />
                     </button>
@@ -919,7 +925,7 @@ export default function StudentDashboard() {
                         href="/copilot"
                         className="font-bold text-purple-700 hover:text-purple-900 flex items-center gap-1 hover:underline"
                       >
-                        <span>Ask Campus Copilot</span>
+                        <span>Ask Helpify AI</span>
                         <ChevronRight className="h-3.5 w-3.5" />
                       </Link>
                     </div>
@@ -954,13 +960,13 @@ export default function StudentDashboard() {
                     </h2>
                   </div>
                   <p className="text-xs text-stone-500 mt-1">
-                    Calculate exactly how taking rest or attending upcoming classes affects your 75.0% examination criteria.
+                    Calculate exactly how taking rest or attending upcoming classes affects your {requiredThreshold.toFixed(1)}% examination criteria.
                   </p>
                 </div>
 
                 <div className="flex items-center space-x-2">
                   <span className="text-[11px] font-bold px-3 py-1 rounded-full bg-stone-100 border border-stone-200 text-stone-600">
-                    Institutional Cutoff: 75.0%
+                    Institutional Cutoff: {requiredThreshold.toFixed(1)}%
                   </span>
                   {simulatorDelta !== 0 && (
                     <button
@@ -1005,11 +1011,11 @@ export default function StudentDashboard() {
                   <p className="text-xs text-emerald-900/90 leading-relaxed pl-0 sm:pl-[52px]">
                     {safeAbsences > 0 ? (
                       <>
-                        Your current turnout is <strong>{studentData.overallAttendance.toFixed(1)}%</strong>. If you feel unwell or need rest, you can take off for up to <strong>{safeAbsences} consecutive lectures</strong> and your attendance will stay at or above <strong>75.0%</strong> ({((attended / (total + safeAbsences)) * 100).toFixed(1)}% predicted floor) without losing exam eligibility!
+                        Your current turnout is <strong>{studentData.overallAttendance.toFixed(1)}%</strong>. If you feel unwell or need rest, you can take off for up to <strong>{safeAbsences} consecutive lectures</strong> and your attendance will stay at or above <strong>{requiredThreshold.toFixed(1)}%</strong> ({((attended / (total + safeAbsences)) * 100).toFixed(1)}% predicted floor) without losing exam eligibility!
                       </>
                     ) : (
                       <>
-                        You are exactly on the boundary at <strong>{studentData.overallAttendance.toFixed(1)}%</strong>. Missing even a single upcoming class will immediately drop you into the defaulter category (&lt;75%). Make sure to attend your upcoming lectures!
+                        You are exactly on the boundary at <strong>{studentData.overallAttendance.toFixed(1)}%</strong>. Missing even a single upcoming class will immediately drop you into the defaulter category (&lt;{requiredThreshold}%). Make sure to attend your upcoming lectures!
                       </>
                     )}
                   </p>
@@ -1144,9 +1150,9 @@ export default function StudentDashboard() {
                           <>
                             If you take rest for the next <strong>{Math.abs(simulatorDelta)} classes</strong>, your turnout will be <strong>{simulatedPct.toFixed(1)}%</strong> ({attended}/{simulatedTotal} classes).{' '}
                             {isSimulatedSafe ? (
-                              <span className="text-emerald-700 font-bold">You remain safely above the 75% exam cutoff!</span>
+                              <span className="text-emerald-700 font-bold">You remain safely above the {requiredThreshold}% exam cutoff!</span>
                             ) : (
-                              <span className="text-rose-700 font-bold">Warning: This will drop you below the 75% criteria.</span>
+                              <span className="text-rose-700 font-bold">Warning: This will drop you below the {requiredThreshold}% criteria.</span>
                             )}
                           </>
                         ) : simulatorDelta > 0 ? (
@@ -1155,7 +1161,7 @@ export default function StudentDashboard() {
                             {isSimulatedSafe ? (
                               <span className="text-emerald-700 font-bold">You will be in safe standing for semester examinations!</span>
                             ) : (
-                              <span className="text-rose-700 font-bold">You will still need {Math.max(0, neededClasses - simulatorDelta)} more classes to cross 75%.</span>
+                              <span className="text-rose-700 font-bold">You will still need {Math.max(0, neededClasses - simulatorDelta)} more classes to cross {requiredThreshold}%.</span>
                             )}
                           </>
                         ) : (
@@ -1168,7 +1174,7 @@ export default function StudentDashboard() {
 
                     <div className="shrink-0 flex sm:flex-col items-center sm:items-end justify-between sm:justify-center border-t sm:border-t-0 pt-2 sm:pt-0 border-stone-200/60">
                       <span className={`text-[10px] font-bold uppercase tracking-wider ${isSimulatedSafe ? 'text-emerald-700' : 'text-rose-700'}`}>
-                        {isSimulatedSafe ? 'Exam Eligible' : 'Below 75% (At Risk)'}
+                        {isSimulatedSafe ? 'Exam Eligible' : `Below ${requiredThreshold}% (At Risk)`}
                       </span>
                       <span className="text-[11px] font-mono font-medium text-stone-500">
                         {simulatedAttended} / {simulatedTotal} total
@@ -1180,7 +1186,7 @@ export default function StudentDashboard() {
             </div>
 
             {/* 📚 Subject-Wise Attendance Overview Cards */}
-            <div className="rounded-[28px] bg-white p-6 sm:p-7 border border-stone-200/80 shadow-[0_4px_20px_rgba(0,0,0,0.03)] space-y-5">
+            <div id="subjects-section" className="scroll-mt-16 rounded-[28px] bg-white p-4 sm:p-7 border border-stone-200/80 shadow-[0_4px_20px_rgba(0,0,0,0.03)] space-y-5">
               <div className="flex items-center justify-between border-b border-stone-100 pb-4">
                 <div>
                   <h2 className="text-base font-extrabold text-stone-900 tracking-tight flex items-center space-x-2">
@@ -1205,9 +1211,9 @@ export default function StudentDashboard() {
               ) : (
                 <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
                   {studentData.subjects.map((sub) => {
-                    const subSafe = sub.pct >= 75;
-                    const subSafeRest = sub.total > 0 && subSafe ? Math.max(0, Math.floor(sub.attended / 0.75 - sub.total)) : 0;
-                    const subNeeded = sub.total > 0 && !subSafe ? Math.ceil((0.75 * sub.total - sub.attended) / 0.25) : 0;
+                    const subSafe = sub.pct >= requiredThreshold;
+                    const subSafeRest = sub.total > 0 && subSafe && thresholdRatio > 0 ? Math.max(0, Math.floor(sub.attended / thresholdRatio - sub.total)) : 0;
+                    const subNeeded = sub.total > 0 && !subSafe && thresholdRatio < 1 ? Math.ceil((thresholdRatio * sub.total - sub.attended) / (1 - thresholdRatio)) : 0;
                     return (
                       <div key={sub.code} className="p-4 rounded-2xl bg-stone-50/70 border border-stone-200/70 space-y-3 hover:shadow-xs transition">
                         <div className="flex items-center justify-between">
@@ -1279,7 +1285,7 @@ export default function StudentDashboard() {
                         <p className="text-xs font-bold text-stone-900">{d.day_name}, {d.formatted_date || d.date}</p>
                         <p className="text-[11px] text-stone-500">{d.attended_lectures} of {d.total_lectures} attended</p>
                       </div>
-                      <span className={`text-xs font-extrabold px-2.5 py-1 rounded-full border ${d.turnout_pct >= 75
+                      <span className={`text-xs font-extrabold px-2.5 py-1 rounded-full border ${d.turnout_pct >= requiredThreshold
                         ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
                         : 'bg-rose-50 text-rose-700 border-rose-200'
                         }`}>
@@ -1340,7 +1346,40 @@ export default function StudentDashboard() {
                 </div>
               </div>
 
-              <div className="overflow-x-auto">
+              <div className="md:hidden space-y-2.5">
+                {studentData.recentLogs.length === 0 ? (
+                  <div className="py-10 text-center text-stone-400 text-xs">
+                    <Clock className="h-6 w-6 text-stone-300 mx-auto mb-2" />
+                    <span>No attendance records logged yet.</span>
+                  </div>
+                ) : (
+                  studentData.recentLogs.map((log) => {
+                    const isPresent = log.status === 'Present';
+                    return (
+                      <div key={log.id} className="rounded-2xl bg-stone-50/80 border border-stone-200/80 p-3.5 flex items-center justify-between gap-2.5">
+                        <div className="min-w-0">
+                          <p className="text-xs font-bold text-stone-900 truncate">{log.subject}</p>
+                          <p className="text-[10px] text-stone-500 truncate">{log.conducted_by}</p>
+                          <p className="text-[10px] text-stone-400 font-mono mt-0.5">{log.date} • {log.time}</p>
+                        </div>
+                        {isPresent ? (
+                          <span className="inline-flex items-center space-x-1 px-2.5 py-1 rounded-full bg-emerald-50 text-emerald-800 border border-emerald-200 text-[10px] font-bold shrink-0">
+                            <Check className="h-3 w-3 text-emerald-600 stroke-[3]" />
+                            <span>Present</span>
+                          </span>
+                        ) : (
+                          <span className="inline-flex items-center space-x-1 px-2.5 py-1 rounded-full bg-rose-50 text-rose-700 border border-rose-200 text-[10px] font-bold shrink-0">
+                            <AlertTriangle className="h-3 w-3 text-rose-500" />
+                            <span>Absent</span>
+                          </span>
+                        )}
+                      </div>
+                    );
+                  })
+                )}
+              </div>
+
+              <div className="hidden md:block overflow-x-auto">
                 <table className="w-full text-left text-xs">
                   <thead>
                     <tr className="border-b border-stone-200/80 text-stone-400 font-bold uppercase tracking-wider text-[10px]">
@@ -1434,19 +1473,16 @@ export default function StudentDashboard() {
 
       </div>
 
-      {/* 🤖 Floating Apple-Style Campus AI Copilot Button */}
+      {/* 🤖 Floating Helpify AI Assistant Button (Desktop/Tablet — on Mobile Helpify sits in bottom dock) */}
       <Link
         href="/copilot"
-        className="fixed bottom-20 md:bottom-6 right-4 sm:right-6 z-40 flex items-center gap-2.5 bg-stone-900/95 hover:bg-stone-900 text-white px-3.5 py-2 sm:px-4 sm:py-2.5 rounded-full shadow-2xl border border-white/20 transition-all hover:scale-105 group backdrop-blur-xl"
-        title="Open Campus AI Copilot"
+        className="hidden md:flex fixed bottom-6 right-6 z-40 items-center gap-2 bg-stone-900/95 hover:bg-stone-900 text-white px-4 py-2.5 rounded-full shadow-2xl border border-white/20 transition-all hover:scale-105 group backdrop-blur-xl"
+        title="Open Helpify AI Assistant"
       >
         <div className="h-6 w-6 rounded-full bg-gradient-to-tr from-purple-500 via-indigo-500 to-cyan-400 text-white flex items-center justify-center">
           <Sparkles className="h-3.5 w-3.5 animate-pulse" />
         </div>
-        <span className="text-xs font-bold tracking-tight">AI Copilot</span>
-        <span className="text-[10px] bg-purple-500/30 text-purple-200 border border-purple-400/30 px-2 py-0.5 rounded-full font-mono">
-          Online
-        </span>
+        <span className="text-xs font-bold tracking-tight">Helpify AI</span>
       </Link>
     </AppleDeluxeShell>
   );

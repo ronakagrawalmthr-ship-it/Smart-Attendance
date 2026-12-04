@@ -80,8 +80,8 @@ start "Smart Attendance - Mobile App (Expo QR)" cmd /k "cd /d "%~dp0mobile-app" 
 goto MENU
 
 :NGROK
-echo Starting Dedicated Ngrok Cloud Tunnel (monika-monohydroxy-jimmy.ngrok-free.dev)...
-start "Smart Attendance - Ngrok Cloud Tunnel" cmd /k "title Smart Attendance - Ngrok Dedicated Cloud Tunnel && ngrok http 8000 --url=monika-monohydroxy-jimmy.ngrok-free.dev"
+echo Starting Ngrok Cloud Tunnel...
+call "%~dp0start_ngrok.bat"
 goto MENU
 
 :ALL

@@ -363,13 +363,20 @@ def match_encodings_bipartite(known_vectors: dict, live_encodings: list, toleran
     Uses vectorized NumPy batch distance computation for sub-millisecond scaling across thousands of vectors.
     Each detected face and each student can be assigned at most once.
     """
-    known_roll_numbers = list(known_vectors.keys())
-    if not known_roll_numbers or not live_encodings:
+    known_roll_numbers = [
+        r for r, vec in known_vectors.items()
+        if isinstance(vec, (list, tuple, np.ndarray)) and len(vec) == 128
+    ]
+    valid_live = [
+        vec for vec in (live_encodings or [])
+        if isinstance(vec, (list, tuple, np.ndarray)) and len(vec) == 128
+    ]
+    if not known_roll_numbers or not valid_live:
         return {}
 
     # Stack into 2D NumPy matrices for ultra-fast vectorized distance calculation
     known_mat = np.array([known_vectors[r] for r in known_roll_numbers], dtype=np.float32)  # Shape: (K, 128)
-    live_mat = np.array(live_encodings, dtype=np.float32)                                    # Shape: (M, 128)
+    live_mat = np.array(valid_live, dtype=np.float32)                                        # Shape: (M, 128)
 
     # Vectorized Pairwise Euclidean Distance Matrix: Shape (M, K)
     # diff shape: (M, K, 128)

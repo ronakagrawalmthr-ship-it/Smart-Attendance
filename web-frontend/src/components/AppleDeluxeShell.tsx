@@ -135,6 +135,7 @@ export default function AppleDeluxeShell({
   const [displayName, setDisplayName] = useState(facultyName);
   const [displayRole, setDisplayRole] = useState(facultyRole);
   const [isSidebarCollapsed, setIsSidebarCollapsed] = useState(false);
+  const [isCompactMode, setIsCompactMode] = useState(false);
   const [showSignOutConfirm, setShowSignOutConfirm] = useState(false);
 
   const toggleFullscreen = () => {
@@ -304,10 +305,10 @@ export default function AppleDeluxeShell({
   const AlertIcon = currentStyle.icon;
 
   return (
-    <div className="min-h-screen bg-[#FAF7F2] text-stone-900 flex flex-col items-center py-6 px-3 sm:px-6 relative">
+    <div className="min-h-[100dvh] bg-[#FAF7F2] text-stone-900 flex flex-col items-center p-0 md:py-3 md:px-3 lg:py-6 lg:px-6 relative overflow-x-hidden pl-[env(safe-area-inset-left)] pr-[env(safe-area-inset-right)]">
 
       {/* 🏝️ Apple Dynamic Island Top Shield Bar (Protects page titles from overlapping on scroll) */}
-      <div className="fixed top-0 left-0 right-0 h-14 bg-[#FAF7F2]/90 backdrop-blur-xl border-b border-stone-200/50 z-50 flex items-center justify-center px-4 pointer-events-none transition-all">
+      <div className="fixed top-0 left-0 right-0 h-[calc(2.8rem+env(safe-area-inset-top))] pt-[env(safe-area-inset-top)] md:h-14 md:pt-0 bg-[#FAF7F2]/92 backdrop-blur-xl border-b border-stone-200/50 z-50 flex items-center justify-center px-3 sm:px-4 pointer-events-none transition-all">
         <motion.div
           layout
           initial={{ scale: 0.95, opacity: 0 }}
@@ -315,7 +316,7 @@ export default function AppleDeluxeShell({
           transition={{ type: 'spring', stiffness: 450, damping: 32 }}
           onClick={() => { setIsExpanded(prev => !prev); setHistoryOpen(prev => !prev); if (!historyOpen) loadHistory(); }}
           className={`pointer-events-auto bg-[#0B0C0E]/95 text-white backdrop-blur-2xl shadow-[0_8px_24px_rgba(0,0,0,0.25)] border border-white/12 flex items-center justify-between cursor-pointer select-none transition-all duration-300 relative overflow-hidden ${isExpanded
-            ? 'px-4 py-2.5 rounded-[22px] min-w-[340px] sm:min-w-[440px] max-w-lg'
+            ? 'px-3.5 sm:px-4 py-2 sm:py-2.5 rounded-[22px] w-[calc(100vw-1rem)] max-w-md sm:min-w-[420px]'
             : 'px-3.5 py-1.5 rounded-full w-auto hover:scale-105'
             }`}
         >
@@ -424,23 +425,41 @@ export default function AppleDeluxeShell({
         </div>
       )}
 
-      {/* 💻 macOS Floating Deluxe Window Container */}
-      <div className="w-full max-w-7xl mt-16 sm:mt-20 md:mt-20 mb-20 md:mb-6 bg-white/95 rounded-[24px] sm:rounded-[32px] border border-stone-200/80 shadow-[0_25px_60px_-15px_rgba(0,0,0,0.08)] overflow-hidden flex flex-col md:flex-row min-h-[calc(100dvh-5rem)] md:min-h-[calc(100dvh-6rem)] backdrop-blur-xl transition-all duration-300 ease-[cubic-bezier(0.16,1,0.3,1)]">
+      {/* 💻 macOS Floating Deluxe Window Container (Edge-to-edge native app on mobile, floating window on desktop) */}
+      <div className={`w-full max-w-7xl ${isCompactMode ? 'mt-[calc(2.6rem+env(safe-area-inset-top))] md:mt-14 mb-0 md:mb-4' : 'mt-[calc(2.8rem+env(safe-area-inset-top))] md:mt-18 mb-0 md:mb-6'} bg-white/95 rounded-none md:rounded-[32px] border-0 md:border md:border-stone-200/80 md:shadow-[0_25px_60px_-15px_rgba(0,0,0,0.08)] overflow-x-clip md:overflow-hidden flex flex-col md:flex-row min-h-[calc(100dvh-2.8rem-env(safe-area-inset-top))] md:min-h-[calc(100dvh-6rem)] backdrop-blur-xl transition-all duration-300 ease-[cubic-bezier(0.16,1,0.3,1)]`}>
 
-          {/* Mobile / Cover Screen Glass Header (< md) */}
-          <header className="md:hidden w-full flex items-center justify-between px-4 py-3 bg-[#FAF7F2]/80 border-b border-stone-200/70 backdrop-blur-md">
-            <div className="flex items-center space-x-2">
-              <div className="flex items-center space-x-1.5">
-                <span className="h-2.5 w-2.5 rounded-full bg-[#FF5F56] inline-block"></span>
-                <span className="h-2.5 w-2.5 rounded-full bg-[#FFBD2E] inline-block"></span>
-                <span className="h-2.5 w-2.5 rounded-full bg-[#27C93F] inline-block"></span>
+          {/* Mobile / Cover Screen Glass Header (< md, plus compact phone landscape) */}
+          <header className="md:hidden web-landscape-show landscape-slim-bar sticky top-0 z-30 w-full flex items-center justify-between px-3.5 sm:px-4 py-2 bg-[#FAF7F2]/95 border-b border-stone-200/70 backdrop-blur-md">
+            <div className="flex items-center space-x-2 min-w-0">
+              <div className="flex items-center space-x-1.5 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setShowSignOutConfirm(true)}
+                  title="Sign Out / Exit"
+                  aria-label="Sign Out"
+                  className="h-3 w-3 rounded-full bg-[#FF5F56] border border-[#E0443E] inline-flex items-center justify-center text-[7px] font-bold text-stone-900 active:scale-90 transition cursor-pointer"
+                />
+                <button
+                  type="button"
+                  onClick={() => setIsCompactMode(prev => !prev)}
+                  title={isCompactMode ? 'Exit Compact Mode' : 'Compact Focus Mode'}
+                  aria-label="Toggle Compact Mode"
+                  className="h-3 w-3 rounded-full bg-[#FFBD2E] border border-[#DEA123] inline-flex items-center justify-center text-[7px] font-bold text-stone-900 active:scale-90 transition cursor-pointer"
+                />
+                <button
+                  type="button"
+                  onClick={toggleFullscreen}
+                  title="Toggle Fullscreen"
+                  aria-label="Toggle Fullscreen"
+                  className="h-3 w-3 rounded-full bg-[#27C93F] border border-[#1AAB29] inline-flex items-center justify-center text-[7px] font-bold text-stone-900 active:scale-90 transition cursor-pointer"
+                />
               </div>
-              <span className="text-xs font-extrabold text-stone-800 ml-1.5 tracking-tight">
+              <span className="text-xs font-extrabold text-stone-800 ml-1.5 tracking-tight truncate">
                 {navItems.find(i => i.href === pathname)?.label || 'Console'}
               </span>
             </div>
 
-            <div className="flex items-center space-x-2.5">
+            <div className="flex items-center space-x-2 shrink-0">
               <button
                 onClick={() => {
                   if (typeof window !== 'undefined') {
@@ -448,32 +467,34 @@ export default function AppleDeluxeShell({
                     window.dispatchEvent(new CustomEvent('open-spotlight'));
                   }
                 }}
-                className="p-1.5 rounded-xl bg-stone-200/60 active:bg-stone-300 text-stone-700 transition flex items-center space-x-1 text-xs px-2"
+                className="p-1.5 rounded-xl bg-stone-200/70 active:bg-stone-300 text-stone-700 transition flex items-center space-x-1 text-xs px-2 cursor-pointer"
                 title="Quick Search"
               >
                 <Search className="h-3.5 w-3.5" />
-                <span className="text-[10px] font-semibold text-stone-500">⌘K</span>
+                <span className="flip-hide text-[10px] font-semibold text-stone-500">⌘K</span>
               </button>
-              {facultyAvatar && !facultyAvatar.includes('unsplash.com') ? (
-                <img
-                  src={facultyAvatar}
-                  alt={displayName}
-                  className="h-7 w-7 rounded-full object-cover border border-stone-300 shadow-2xs"
-                />
-              ) : (
-                <div className="h-7 w-7 rounded-full bg-stone-800 text-white font-bold text-[10px] flex items-center justify-center shrink-0 border border-stone-300 shadow-2xs">
-                  {(displayName || 'F').split(' ').filter(Boolean).map(n => n[0]).slice(0, 2).join('').toUpperCase()}
-                </div>
-              )}
+              <Link href="/settings" title="Account & Settings" className="rounded-full transition active:scale-95">
+                {facultyAvatar && !facultyAvatar.includes('unsplash.com') ? (
+                  <img
+                    src={facultyAvatar}
+                    alt={displayName}
+                    className="h-7 w-7 rounded-full object-cover border border-stone-300 shadow-2xs"
+                  />
+                ) : (
+                  <div className="h-7 w-7 rounded-full bg-stone-800 text-white font-bold text-[10px] flex items-center justify-center shrink-0 border border-stone-300 shadow-2xs">
+                    {(displayName || 'F').split(' ').filter(Boolean).map(n => n[0]).slice(0, 2).join('').toUpperCase()}
+                  </div>
+                )}
+              </Link>
             </div>
           </header>
 
           {/* Adaptive macOS Rail Sidebar (Hidden on mobile/cover, w-20 on Fold Unfolded / Tablets, w-60 on Desktop) */}
-          <aside className={`hidden md:flex ${isSidebarCollapsed ? 'md:w-16 lg:w-16' : 'md:w-20 lg:w-60'} bg-[#FAF7F2]/60 border-b md:border-b-0 md:border-r border-stone-200/70 p-3 lg:p-5 flex-col justify-between shrink-0 transition-all duration-300 ease-[cubic-bezier(0.16,1,0.3,1)]`}>
+          <aside className={`hidden md:flex web-landscape-hide ${isSidebarCollapsed ? 'md:w-16 lg:w-16' : 'md:w-20 lg:w-60'} bg-[#FAF7F2]/60 border-b md:border-b-0 md:border-r border-stone-200/70 p-3 lg:p-5 flex-col justify-between shrink-0 transition-all duration-300 ease-[cubic-bezier(0.16,1,0.3,1)]`}>
 
             <div>
               {/* Functional macOS Window Traffic Light Controls */}
-              <div className="flex items-center justify-center lg:justify-start space-x-2 mb-8 pt-1 lg:pl-1 group/traffic">
+              <div className={`flex items-center ${isSidebarCollapsed ? 'justify-center' : 'justify-center lg:justify-start'} space-x-2 mb-8 pt-1 ${isSidebarCollapsed ? '' : 'lg:pl-1'} group/traffic`}>
                 {/* Red: Sign Out */}
                 <button
                   type="button"
@@ -503,6 +524,25 @@ export default function AppleDeluxeShell({
                 </button>
               </div>
 
+              {/* Tablet / Foldable & Desktop Spotlight Trigger */}
+              <button
+                type="button"
+                onClick={() => {
+                  if (typeof window !== 'undefined') {
+                    window.dispatchEvent(new CustomEvent('open-spotlight-search'));
+                    window.dispatchEvent(new CustomEvent('open-spotlight'));
+                  }
+                }}
+                title="Quick Search (Cmd+K)"
+                className={`w-full mb-3 flex items-center ${isSidebarCollapsed ? 'justify-center' : 'justify-center lg:justify-between'} px-3 py-2 rounded-2xl bg-white/80 hover:bg-white border border-stone-200/80 text-stone-500 hover:text-stone-900 text-xs font-medium transition shadow-2xs cursor-pointer`}
+              >
+                <span className="flex items-center space-x-2">
+                  <Search className="h-3.5 w-3.5 shrink-0" />
+                  <span className={isSidebarCollapsed ? 'hidden' : 'hidden lg:inline'}>Search</span>
+                </span>
+                <kbd className={`${isSidebarCollapsed ? 'hidden' : 'hidden lg:inline'} px-1.5 py-0.5 rounded-md bg-stone-100 text-[10px] font-mono font-bold text-stone-500`}>⌘K</kbd>
+              </button>
+
               {/* Sidebar Navigation Items */}
               <nav className="space-y-1.5 text-xs font-medium">
                 {navItems.map((item) => {
@@ -513,13 +553,13 @@ export default function AppleDeluxeShell({
                       key={item.label}
                       href={item.href}
                       title={item.label}
-                      className={`flex items-center justify-center lg:justify-start space-x-0 lg:space-x-3 px-3 py-2.5 rounded-2xl transition-all duration-200 group ${isActive
+                      className={`flex items-center ${isSidebarCollapsed ? 'justify-center space-x-0' : 'justify-center lg:justify-start space-x-0 lg:space-x-3'} px-3 py-2.5 rounded-2xl transition-all duration-200 group ${isActive
                         ? 'bg-[#F0ECE4] text-stone-900 font-bold shadow-2xs'
                         : 'text-stone-500 hover:text-stone-900 hover:bg-stone-100/70'
                         }`}
                     >
                       <Icon className={`h-4 w-4 shrink-0 transition-transform duration-200 group-hover:scale-110 ${isActive ? 'text-teal-600' : 'text-stone-400'}`} />
-                      <span className="hidden lg:inline truncate">{item.label}</span>
+                      <span className={`${isSidebarCollapsed ? 'hidden' : 'hidden lg:inline'} truncate`}>{item.label}</span>
                     </Link>
                   );
                 })}
@@ -527,8 +567,8 @@ export default function AppleDeluxeShell({
             </div>
 
             {/* Bottom Faculty Profile Chip & Sign Out */}
-            <div className="pt-4 lg:pt-6 border-t border-stone-200/60 mt-6 flex items-center justify-between transition-all duration-200">
-              <div className="flex items-center space-x-3 min-w-0">
+            <div className={`pt-4 lg:pt-6 border-t border-stone-200/60 mt-6 flex ${isSidebarCollapsed ? 'flex-col items-center gap-2' : 'flex-col lg:flex-row items-center lg:justify-between gap-2'} transition-all duration-200`}>
+              <div className={`flex items-center ${isSidebarCollapsed ? 'space-x-0' : 'lg:space-x-3'} min-w-0`}>
                 {facultyAvatar && !facultyAvatar.includes('unsplash.com') ? (
                   <img
                     src={facultyAvatar}
@@ -540,14 +580,14 @@ export default function AppleDeluxeShell({
                     {(displayName || 'F').split(' ').filter(Boolean).map(n => n[0]).slice(0, 2).join('').toUpperCase()}
                   </div>
                 )}
-                <div className="min-w-0 flex-1 hidden lg:block">
+                <div className={`min-w-0 flex-1 ${isSidebarCollapsed ? 'hidden' : 'hidden lg:block'}`}>
                   <p className="text-xs font-bold text-stone-900 truncate">{displayName}</p>
                   <p className="text-[10px] text-teal-700 font-medium truncate">{displayRole}</p>
                 </div>
               </div>
               <button
                 onClick={() => setShowSignOutConfirm(true)}
-                className="p-1.5 rounded-xl hover:bg-rose-50 text-stone-400 hover:text-rose-600 transition"
+                className="p-1.5 rounded-xl hover:bg-rose-50 text-stone-400 hover:text-rose-600 transition shrink-0"
                 title="Sign Out of Faculty Account"
               >
                 <LogOut className="h-4 w-4" />
@@ -557,15 +597,15 @@ export default function AppleDeluxeShell({
           </aside>
 
           {/* Right Main Content Area */}
-          <main className="flex-1 p-4 sm:p-6 lg:p-8 space-y-6 overflow-y-auto bg-gradient-to-b from-white to-[#FAF7F2]/30 transition-all duration-300 ease-[cubic-bezier(0.16,1,0.3,1)]">
+          <main className={`flex-1 min-w-0 ${isCompactMode ? 'p-2.5 sm:p-5 pb-[calc(4.5rem+env(safe-area-inset-bottom))] md:pb-6' : 'p-3.5 sm:p-6 lg:p-8 pb-[calc(5.25rem+env(safe-area-inset-bottom))] md:pb-8'} space-y-4 sm:space-y-6 overflow-x-hidden overflow-y-auto bg-gradient-to-b from-white to-[#FAF7F2]/30 transition-all duration-300 ease-[cubic-bezier(0.16,1,0.3,1)]`}>
             {children}
           </main>
 
         </div>
 
-        {/* 🍎 Floating Apple Mobile Bottom Dock (< md) with Spring Animation */}
+        {/* 🍎 Floating Apple Mobile Bottom Dock (< md, plus phone landscape) with Spring Animation */}
         <nav
-          className="fixed bottom-3.5 left-1/2 -translate-x-1/2 z-40 bg-[#0B0C0E]/90 backdrop-blur-2xl px-2 py-1.5 rounded-full border border-white/12 shadow-[0_16px_36px_rgba(0,0,0,0.35)] flex items-center space-x-1 sm:space-x-2 md:hidden transition-all duration-300 ease-[cubic-bezier(0.16,1,0.3,1)] max-w-[96vw] overflow-x-auto scrollbar-none"
+          className="landscape-slim-bar fixed bottom-[max(0.5rem,env(safe-area-inset-bottom))] left-1/2 -translate-x-1/2 z-40 bg-[#0B0C0E]/95 backdrop-blur-2xl px-1.5 sm:px-2 py-1.5 rounded-full border border-white/15 shadow-[0_16px_36px_rgba(0,0,0,0.35)] flex items-center justify-between gap-0.5 md:hidden web-landscape-show transition-all duration-300 ease-[cubic-bezier(0.16,1,0.3,1)] w-[calc(100vw-1rem)] max-w-md overflow-x-auto scrollbar-none"
         >
           {navItems.map((item) => {
             const Icon = item.icon;
@@ -574,7 +614,7 @@ export default function AppleDeluxeShell({
               <Link
                 key={item.label}
                 href={item.href}
-                className={`relative px-2 sm:px-2.5 py-1 sm:py-1.5 rounded-full flex flex-col items-center justify-center transition-all duration-200 shrink-0 ${isActive ? 'text-white font-bold' : 'text-stone-400 hover:text-stone-200'
+                className={`relative flex-1 min-w-0 px-1 sm:px-2 py-1 sm:py-1.5 rounded-full flex flex-col items-center justify-center transition-all duration-200 ${isActive ? 'text-white font-bold' : 'text-stone-400 hover:text-stone-200'
                   }`}
               >
                 {isActive && (
@@ -585,17 +625,17 @@ export default function AppleDeluxeShell({
                   />
                 )}
                 <Icon className={`h-4 w-4 relative z-10 ${isActive ? 'text-teal-400' : 'text-stone-400'}`} />
-                <span className="text-[9px] relative z-10 mt-0.5 tracking-tight scale-90">{item.label.split(' ')[0]}</span>
+                <span className="text-[9px] relative z-10 mt-0.5 tracking-tight truncate max-w-full">{item.label.split(' ')[0]}</span>
               </Link>
             );
           })}
           <button
-            onClick={handleSignOut}
-            className="relative px-2 sm:px-2.5 py-1 sm:py-1.5 rounded-full flex flex-col items-center justify-center transition-all duration-200 shrink-0 text-stone-400 hover:text-rose-400"
+            onClick={() => setShowSignOutConfirm(true)}
+            className="relative flex-1 min-w-0 px-1 sm:px-2 py-1 sm:py-1.5 rounded-full flex flex-col items-center justify-center transition-all duration-200 text-stone-400 hover:text-rose-400 cursor-pointer"
             title="Sign Out"
           >
             <LogOut className="h-4 w-4 text-rose-400" />
-            <span className="text-[9px] mt-0.5 tracking-tight scale-90 text-rose-400">Exit</span>
+            <span className="text-[9px] mt-0.5 tracking-tight text-rose-400 truncate max-w-full">Exit</span>
           </button>
         </nav>
 
@@ -636,9 +676,11 @@ export default function AppleDeluxeShell({
         )}
 
         {/* Footer Info */}
-        <footer className="mt-4 md:mt-8 pb-16 md:pb-0 text-center text-xs text-stone-400 font-medium transition-all">
-          Teacher Attendance Portal • Smart Attendance Platform
-        </footer>
+        {!isCompactMode && (
+          <footer className="mt-4 md:mt-8 pb-16 md:pb-0 text-center text-xs text-stone-400 font-medium transition-all">
+            Teacher Attendance Portal • Smart Attendance Platform
+          </footer>
+        )}
 
       </div>
       );

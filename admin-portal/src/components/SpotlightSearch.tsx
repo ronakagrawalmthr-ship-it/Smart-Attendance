@@ -30,6 +30,7 @@ interface SearchItem {
 
 const DEFAULT_COMMANDS: SearchItem[] = [
   { type: 'page', title: 'Dashboard Overview', subtitle: 'Live attendance overview', url: '/dashboard', category: 'Quick Navigation' },
+  { type: 'page', title: 'Helpify AI Assistant', subtitle: 'Universal AI chat & live campus database assistant', url: '/copilot', category: 'Quick Navigation' },
   { type: 'page', title: 'Student & Faculty Directory', subtitle: 'Manage students, faculty & HOD accounts', url: '/directory', category: 'Quick Navigation' },
   { type: 'page', title: 'Engineering Departments', subtitle: 'CSE, IT, ECE & Mechanical departmental data', url: '/departments', category: 'Quick Navigation' },
   { type: 'page', title: 'Defaulter Action Roster (<75%)', subtitle: 'Students below 75% attendance threshold', url: '/defaulters', category: 'Quick Navigation' },
@@ -183,17 +184,18 @@ export default function SpotlightSearch({ isOpen: propIsOpen, onClose: propOnClo
     }
   };
 
-  const getIcon = (type: string) => {
+  const getIcon = (type: string, isSelected = false) => {
+    const selectedCls = isSelected ? 'text-white' : '';
     switch (type) {
       case 'student':
-        return <GraduationCap className="h-4 w-4 text-violet-600" />;
+        return <GraduationCap className={`h-4 w-4 ${selectedCls || 'text-violet-600'}`} />;
       case 'faculty':
-        return <Users className="h-4 w-4 text-sky-600" />;
+        return <Users className={`h-4 w-4 ${selectedCls || 'text-sky-600'}`} />;
       case 'subject':
-        return <BookOpen className="h-4 w-4 text-emerald-600" />;
+        return <BookOpen className={`h-4 w-4 ${selectedCls || 'text-emerald-600'}`} />;
       case 'page':
       default:
-        return <BarChart3 className="h-4 w-4 text-indigo-600" />;
+        return <BarChart3 className={`h-4 w-4 ${selectedCls || 'text-indigo-600'}`} />;
     }
   };
 
@@ -268,7 +270,7 @@ export default function SpotlightSearch({ isOpen: propIsOpen, onClose: propOnClo
                         <div className={`h-8 w-8 rounded-xl flex items-center justify-center shrink-0 transition ${
                           isSelected ? 'bg-indigo-600 text-white' : 'bg-stone-100'
                         }`}>
-                          {getIcon(item.type)}
+                          {getIcon(item.type, isSelected)}
                         </div>
                         <div className="truncate">
                           <div className="font-semibold text-stone-900 text-xs sm:text-sm truncate">
@@ -333,6 +335,12 @@ export function SpotlightTriggerPill({ className = '' }: { className?: string })
   return (
     <div 
       onClick={triggerSpotlight}
+      onKeyDown={(e) => {
+        if (e.key === 'Enter' || e.key === ' ') {
+          e.preventDefault();
+          triggerSpotlight();
+        }
+      }}
       className={`w-full rounded-2xl bg-stone-50/90 hover:bg-white border border-stone-200/80 px-4 py-2.5 flex items-center justify-between cursor-pointer transition shadow-2xs group ${className}`}
       role="button"
       tabIndex={0}

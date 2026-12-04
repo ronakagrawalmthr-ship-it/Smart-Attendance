@@ -21,6 +21,7 @@ import {
   AlertCircle
 } from 'lucide-react';
 import AppleDeluxeShell from '@/components/AppleDeluxeShell';
+import MarkdownText from '@/components/MarkdownText';
 import { API_BASE_URL, authFetch, authFetchWithRetry } from '@/lib/api';
 
 interface ChatMessage {
@@ -38,8 +39,8 @@ export default function CampusCopilotPage() {
     {
       id: 'init-1',
       role: 'model',
-      content: 'Hello! I am your **Campus Academic Copilot**.\n\nI can analyze your live attendance standing, calculate safe absence margins for 75% AICTE cutoff, review your daily lecture schedule, and provide guidance on attendance recovery. How can I assist you today?',
-      source: 'Google Gemini AI',
+      content: 'Hello! I am **Helpify**, your dual-mode **Universal Study Assistant & Live Campus Database Assistant**.\n\n- **Campus Data:** Check live attendance %, subject breakdown, safe absence cushion, today’s schedule & holidays.\n- **Universal Chat:** Explain study concepts, help with coding/math, draft leave applications, or ask anything general!',
+      source: 'Helpify AI',
       timestamp: 'Just now'
     }
   ]);
@@ -138,20 +139,19 @@ export default function CampusCopilotPage() {
           id: `b-${Date.now()}`,
           role: 'model',
           content: data.reply || 'Analysis complete.',
-          source: data.source || 'Google Gemini AI',
+          source: data.source || 'Helpify AI',
           timestamp: new Date().toLocaleTimeString('en-IN', { timeZone: 'Asia/Kolkata', hour: '2-digit', minute: '2-digit' })
         };
         setMessages(prev => [...prev, botMsg]);
       } else {
-        throw new Error('Chat API returned error');
+        throw new Error('Helpify response error');
       }
     } catch {
-      // Actionable retry fallback message
       const fallbackMsg: ChatMessage = {
         id: `fb-${Date.now()}`,
         role: 'model',
-        content: `Network timeout occurred while querying Copilot intelligence.\n\nYour verified attendance is currently **${studentInfo.attendance}%** (Safe Absence Margin: **${studentInfo.safeBunks}** lectures). Please retry your question.`,
-        source: 'Campus Copilot Fallback Engine',
+        content: `Network timeout occurred while querying Helpify.\n\nYour verified attendance is currently **${studentInfo.attendance}%** (Safe Absence Margin: **${studentInfo.safeBunks}** lectures). Please retry your question.`,
+        source: 'Helpify AI',
         timestamp: new Date().toLocaleTimeString('en-IN', { timeZone: 'Asia/Kolkata', hour: '2-digit', minute: '2-digit' }),
         isError: true,
         failedQuery: query
@@ -166,13 +166,13 @@ export default function CampusCopilotPage() {
     "Can I miss a lecture today and stay above 75%?",
     "Show my today's timetable schedule",
     "Upcoming college holidays and dates?",
-    "How to reach 85% attendance?",
-    "Which subjects have lowest attendance?"
+    "Which subjects have lowest attendance?",
+    "Draft a leave application to HOD for today"
   ];
 
   return (
     <AppleDeluxeShell>
-      <div className="flex-1 flex flex-col h-full max-w-5xl mx-auto w-full p-3 sm:p-6 lg:p-8 pb-20 md:pb-6 space-y-3 sm:space-y-4">
+      <div className="flex-1 flex flex-col h-full max-w-5xl mx-auto w-full space-y-3 sm:space-y-4">
 
         {/* Header Navigation & Live Telemetry Bar */}
         <div className="flex flex-wrap items-center justify-between gap-3 pb-4 border-b border-stone-200/80">
@@ -190,14 +190,11 @@ export default function CampusCopilotPage() {
                   <Sparkles className="h-3.5 w-3.5" />
                 </div>
                 <h1 className="text-base sm:text-lg font-extrabold text-stone-900 tracking-tight">
-                  Campus AI Copilot
+                  Helpify AI
                 </h1>
-                <span className="text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded-full bg-purple-50 text-purple-700 border border-purple-200/80">
-                  Google Gemini 3
-                </span>
               </div>
               <p className="text-xs text-stone-500 font-medium mt-0.5">
-                Intelligent conversational assistant for attendance, bunk limits & lecture navigation
+                Universal Study &amp; Chat Assistant • Live Attendance, Bunk Limits &amp; Schedule
               </p>
             </div>
           </div>
@@ -223,7 +220,7 @@ export default function CampusCopilotPage() {
         </div>
 
         {/* Chat Feed Container */}
-        <div className="flex-1 bg-white/80 rounded-[28px] border border-stone-200/80 shadow-sm p-3.5 sm:p-6 overflow-y-auto space-y-3.5 sm:space-y-4 min-h-[300px] max-h-[calc(100dvh-340px)] sm:max-h-[calc(100dvh-290px)]">
+        <div className="landscape-chat-feed flex-1 bg-white/80 rounded-[28px] border border-stone-200/80 shadow-sm p-3.5 sm:p-6 overflow-y-auto space-y-3.5 sm:space-y-4 min-h-[200px] max-h-[calc(100dvh-310px)] sm:max-h-[calc(100dvh-290px)]">
           {messages.map((msg) => {
             const isUser = msg.role === 'user';
             return (
@@ -241,19 +238,23 @@ export default function CampusCopilotPage() {
                   {!isUser && (
                     <div className="flex items-center justify-between gap-2 border-b border-stone-200/60 pb-2 mb-2">
                       <span className="text-[11px] font-bold text-purple-700 flex items-center gap-1.5">
-                        <Bot className="h-3.5 w-3.5" /> Campus Copilot
+                        <Bot className="h-3.5 w-3.5" /> Helpify AI
                       </span>
-                      {msg.source && (
+                      {msg.source && !/^Helpify(\s*AI)?$/i.test(msg.source.trim()) && (
                         <span className="text-[9px] font-mono text-stone-400 bg-white/80 px-2 py-0.5 rounded-full border border-stone-200/50">
-                          {msg.source}
+                          {msg.source.replace(/^Helpify\s*[•·-]\s*/i, '')}
                         </span>
                       )}
                     </div>
                   )}
 
-                  <div className="text-xs sm:text-sm leading-relaxed whitespace-pre-wrap font-medium">
-                    {msg.content}
-                  </div>
+                  {isUser ? (
+                    <div className="text-xs sm:text-sm leading-relaxed whitespace-pre-wrap font-medium">
+                      {msg.content}
+                    </div>
+                  ) : (
+                    <MarkdownText content={msg.content} />
+                  )}
 
                   {msg.isError && msg.failedQuery && (
                     <div className="pt-1.5">
@@ -285,7 +286,7 @@ export default function CampusCopilotPage() {
             >
               <div className="bg-[#F9F7F4] border border-stone-200/80 rounded-[24px] rounded-bl-sm p-4 text-xs text-stone-500 flex items-center space-x-2">
                 <Sparkles className="h-4 w-4 text-purple-600 animate-spin" />
-                <span className="font-semibold">Gemini AI is analyzing attendance & timetable...</span>
+                <span className="font-semibold">Helpify is thinking...</span>
               </div>
             </motion.div>
           )}
@@ -320,7 +321,7 @@ export default function CampusCopilotPage() {
             type="text"
             value={input}
             onChange={(e) => setInput(e.target.value)}
-            placeholder="Ask Copilot: 'Can I bunk today?', 'Next class room?', 'Attendance impact'..."
+            placeholder="Ask Helpify anything — attendance, bunk limit, study doubts, or coding..."
             disabled={loading}
             className="flex-1 bg-transparent px-3 py-2 text-xs sm:text-sm text-stone-900 placeholder-stone-400 focus:outline-none font-medium"
           />

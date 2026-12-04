@@ -1,10 +1,15 @@
 import os
 from pathlib import Path
 from dotenv import load_dotenv
+_backend_dir = Path(__file__).resolve().parent
+_repo_root = _backend_dir.parent
 user_env = Path.home() / ".smart_attendance" / ".env"
 if user_env.exists():
     load_dotenv(user_env, override=False)
-load_dotenv()
+for _env_path in (_backend_dir / ".env", _repo_root / ".env"):
+    if _env_path.exists():
+        load_dotenv(_env_path, override=False)
+load_dotenv(override=False)
 
 from fastapi import FastAPI, Request
 from routers import auth, students, attendance, management, portal, setup, timetable, websockets, notifications, calendar
@@ -126,7 +131,8 @@ cors_kwargs = {
     "allow_credentials": True,
     "allow_methods": ["*"],
     "allow_headers": ["*"],
-    "allow_origin_regex": r"^(https?:\/\/(localhost|127\.0\.0\.1|10\.\d{1,3}\.\d{1,3}\.\d{1,3}|192\.168\.\d{1,3}\.\d{1,3}|172\.(1[6-9]|2\d|3[0-1])\.\d{1,3}\.\d{1,3})(:\d+)?|https:\/\/([a-zA-Z0-9-]+\.)*vercel\.app|https:\/\/([a-zA-Z0-9-]+\.)*ngrok-free\.(dev|app)|https:\/\/([a-zA-Z0-9-]+\.)*ngrok\.io)$",
+    "expose_headers": ["X-Generated-Password"],
+    "allow_origin_regex": r"^(https?:\/\/(localhost|127\.0\.0\.1|[a-zA-Z0-9-]+\.local|10\.\d{1,3}\.\d{1,3}\.\d{1,3}|100\.\d{1,3}\.\d{1,3}\.\d{1,3}|192\.168\.\d{1,3}\.\d{1,3}|172\.(1[6-9]|2\d|3[0-1])\.\d{1,3}\.\d{1,3})(:\d+)?|https:\/\/([a-zA-Z0-9-]+\.)*vercel\.app|https:\/\/([a-zA-Z0-9-]+\.)*ngrok-free\.(dev|app)|https:\/\/([a-zA-Z0-9-]+\.)*ngrok\.(io|app|dev)|https:\/\/([a-zA-Z0-9-]+\.)*trycloudflare\.com)$",
 }
 
 app.add_middleware(CORSMiddleware, **cors_kwargs)
@@ -175,4 +181,5 @@ if __name__ == "__main__":
     import uvicorn
     import os
     is_dev = os.getenv("ENVIRONMENT", "production").lower() in ("development", "dev", "local")
-    uvicorn.run("main:app", host="0.0.0.0", port=8000, reload=is_dev)
+    port = int(os.getenv("PORT", "8000"))
+    uvicorn.run("main:app", host="0.0.0.0", port=port, reload=is_dev)

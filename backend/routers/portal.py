@@ -5,9 +5,23 @@ from datetime import datetime, timedelta
 from collections import defaultdict
 from typing import Optional, List
 from pydantic import BaseModel
+import json
 import logging
 
 logger = logging.getLogger("smart_attendance.portal")
+
+
+def _get_required_threshold(db: Session) -> float:
+    try:
+        row = db.query(models.SystemSetting).filter(models.SystemSetting.key == "admin_system_config").first()
+        if row and row.value:
+            cfg = json.loads(row.value)
+            val = cfg.get("global_attendance_threshold")
+            if val is not None:
+                return max(1.0, min(99.0, float(val)))
+    except Exception:
+        pass
+    return 75.0
 
 try:
     from .. import models, schemas, database, security
@@ -15,10 +29,10 @@ except (ImportError, ValueError):
     import models, schemas, database, security
 from .auth import get_current_user
 try:
-    from ..academic_config import resolve_program_meta, calculate_attendance_ia_marks
+    from ..academic_config import resolve_program_meta, calculate_attendance_ia_marks, branch_filter_clause, departments_match
 except (ImportError, ValueError):
     try:
-        from academic_config import resolve_program_meta, calculate_attendance_ia_marks
+        from academic_config import resolve_program_meta, calculate_attendance_ia_marks, branch_filter_clause, departments_match
     except (ImportError, ValueError):
         def resolve_program_meta(branch=None, db=None):
             return {"duration_years": 4, "total_semesters": 8}
@@ -111,18 +125,21 @@ def get_student_metrics(
         models.AttendanceLog.student_id == student.id
     ).order_by(models.AcademicSession.start_time.desc()).all()
 
+    required_threshold = _get_required_threshold(db)
+    threshold_ratio = required_threshold / 100.0
     total_classes = len(logs_query)
     attended_classes = sum(1 for log, sess in logs_query if log.is_present)
     absent_classes = total_classes - attended_classes
     overall_percentage = round((attended_classes / total_classes * 100), 1) if total_classes > 0 else 0.0
 
-    # Mathematical exact rest/bunk and recovery calculations (75% mandatory university cutoff)
-    if overall_percentage >= 75.0 and total_classes > 0:
-        safe_bunk_margin = max(0, int((attended_classes - 0.75 * total_classes) // 0.75))
+    # Mathematical exact rest/bunk and recovery calculations (uses institutional required_threshold)
+    if overall_percentage >= required_threshold and total_classes > 0:
+        safe_bunk_margin = max(0, int((attended_classes - threshold_ratio * total_classes) // threshold_ratio))
         recovery_goal = 0
-    elif total_classes > 0:
+    elif total_classes > 0 and threshold_ratio < 1.0:
         safe_bunk_margin = 0
-        recovery_goal = max(0, 3 * total_classes - 4 * attended_classes)
+        import math
+        recovery_goal = max(0, math.ceil((threshold_ratio * total_classes - attended_classes) / (1.0 - threshold_ratio)))
     else:
         safe_bunk_margin = 0
         recovery_goal = 0
@@ -182,7 +199,7 @@ def get_student_metrics(
         })
 
     # 2. Subject-Wise Breakdown
-    subjects_db = db.query(models.Subject).filter(models.Subject.branch.ilike(f"%{student.branch}%")).all()
+    subjects_db = db.query(models.Subject).filter(branch_filter_clause(models.Subject.branch, student.branch, db)).all()
     if student.semester:
         sem_subs = [s for s in subjects_db if s.semester == student.semester]
         if sem_subs:
@@ -213,7 +230,7 @@ def get_student_metrics(
             "attended": s_present,
             "absent": s_total - s_present,
             "pct": s_pct,
-            "is_safe": s_pct >= 75.0,
+            "is_safe": s_pct >= required_threshold,
             "teachers": conductors
         })
 
@@ -240,7 +257,7 @@ def get_student_metrics(
             "attended": s_present,
             "absent": s_total - s_present,
             "pct": s_pct,
-            "is_safe": s_pct >= 75.0,
+            "is_safe": s_pct >= required_threshold,
             "teachers": conductors
         })
 
@@ -282,6 +299,7 @@ def get_student_metrics(
             "subject": subj_name,
             "conducted_by": conductor,
             "session_type": sess.session_type.value if hasattr(sess.session_type, 'value') else str(sess.session_type),
+            "is_present": log.is_present,
             "status": "Present" if log.is_present else "Absent",
             "status_tag": log.status_tag or ("PRESENT" if log.is_present else "ABSENT"),
             "confidence": f"{round(log.confidence_score, 1)}%" if (log.is_present and log.confidence_score is not None) else ("100.0%" if log.is_present else "No Match"),
@@ -315,9 +333,10 @@ def get_student_metrics(
             "total_classes": total_classes,
             "attended_classes": attended_classes,
             "absent_classes": absent_classes,
+            "required_threshold": required_threshold,
             "safe_bunk_margin": safe_bunk_margin,
             "recovery_goal": recovery_goal,
-            "eligibility_status": "Eligible" if overall_percentage >= 75.0 else ("Defaulter Risk" if total_classes > 0 else "New Semester"),
+            "eligibility_status": "Eligible" if overall_percentage >= required_threshold else ("Defaulter Risk" if total_classes > 0 else "New Semester"),
             "ia_marks": calculate_attendance_ia_marks(overall_percentage)["ia_marks"],
             "ia_max": 5,
             "standing": calculate_attendance_ia_marks(overall_percentage)["standing"],
@@ -375,7 +394,7 @@ def submit_grievance(
     if current_user.role != models.RoleEnum.student:
         raise HTTPException(status_code=403, detail="Not authorized.")
         
-    final_session_id = (payload.session_id if payload and payload.session_id is not None else session_id) or 1
+    final_session_id = payload.session_id if payload and payload.session_id is not None else session_id
     final_reason = (payload.reason if payload and payload.reason else reason) or "Absence recorded in error"
     final_subject_name = payload.subject_name if payload and payload.subject_name else subject_name
     final_doc_url = payload.document_url if payload and payload.document_url else document_url
@@ -388,9 +407,13 @@ def submit_grievance(
     import uuid
     ticket_id = f"GRV-{uuid.uuid4().hex[:8].upper()}"
     
-    # Resolve real subject name from session if available
+    # Resolve real subject name and valid FK session_id if available
     resolved_subject = final_subject_name
-    sess = db.query(models.AcademicSession).filter(models.AcademicSession.id == final_session_id).first()
+    sess = (
+        db.query(models.AcademicSession).filter(models.AcademicSession.id == final_session_id).first()
+        if final_session_id is not None
+        else None
+    )
     if sess:
         if sess.custom_subject_name:
             resolved_subject = sess.custom_subject_name
@@ -402,7 +425,7 @@ def submit_grievance(
     grievance = models.Grievance(
         ticket_id=ticket_id,
         student_id=student.id if student else None,
-        session_id=final_session_id,
+        session_id=sess.id if sess else None,
         subject_name=resolved_subject,
         reason=final_reason,
         document_url=final_doc_url,
@@ -465,7 +488,7 @@ def get_student_grievances(
     records = db.query(models.Grievance).filter(models.Grievance.student_id == student.id).order_by(models.Grievance.created_at.desc()).all()
     return [{
         "id": g.ticket_id,
-        "date": g.created_at.strftime("%Y-%m-%d"),
+        "date": g.created_at.strftime("%Y-%m-%d") if g.created_at else today_ist_str(),
         "subject": g.subject_name,
         "reason": g.reason,
         "document_url": g.document_url,
@@ -498,22 +521,24 @@ def get_student_profile(
         models.AttendanceLog.student_id == student.id
     ).order_by(models.AcademicSession.start_time.desc()).all()
 
+    required_threshold = _get_required_threshold(db)
+    threshold_ratio = required_threshold / 100.0
     total_classes = len(logs_query)
     attended_classes = sum(1 for log, sess in logs_query if log.is_present)
     absent_classes = total_classes - attended_classes
     overall_percentage = round((attended_classes / total_classes * 100), 1) if total_classes > 0 else 0.0
-    is_defaulter = overall_percentage < 75.0 if total_classes > 0 else False
-    eligibility_status = "Exam Eligible" if overall_percentage >= 75.0 else ("Defaulter Warning" if total_classes > 0 else "New Enrollee")
+    is_defaulter = overall_percentage < required_threshold if total_classes > 0 else False
+    eligibility_status = "Exam Eligible" if overall_percentage >= required_threshold else ("Defaulter Warning" if total_classes > 0 else "New Enrollee")
 
-    # Classes needed to reach 75% threshold
+    # Classes needed to reach institutional required_threshold
     classes_needed = 0
-    if is_defaulter:
-        # formula: (attended + x) / (total + x) >= 0.75  =>  x >= 3*total - 4*attended
-        classes_needed = max(0, 3 * total_classes - 4 * attended_classes)
+    if is_defaulter and threshold_ratio < 1.0:
+        import math
+        classes_needed = max(0, math.ceil((threshold_ratio * total_classes - attended_classes) / (1.0 - threshold_ratio)))
 
     # Subject-wise attendance breakdown
     subjects_db = db.query(models.Subject).filter(
-        models.Subject.branch.ilike(f"%{student.branch}%"),
+        branch_filter_clause(models.Subject.branch, student.branch, db),
         models.Subject.semester == student.semester
     ).all()
 
@@ -537,7 +562,7 @@ def get_student_profile(
             "attended": s_present,
             "absent": s_total - s_present,
             "pct": s_pct,
-            "is_safe": s_pct >= 75.0,
+            "is_safe": s_pct >= required_threshold,
             "teachers": conductors
         })
 
@@ -584,6 +609,7 @@ def get_student_profile(
         "photo_thumbnail": student.photo_thumbnail,
         "is_active": current_user.is_active,
         # Live Attendance Details & IA Marks Weightage
+        "required_threshold": required_threshold,
         "overall_percentage": overall_percentage,
         "total_classes": total_classes,
         "attended_classes": attended_classes,
@@ -623,7 +649,7 @@ def update_student_profile(
     # Update Email if changed
     if payload.email and payload.email.strip() and payload.email.strip().lower() != current_user.email.lower():
         new_email = payload.email.strip().lower()
-        existing_user = db.query(models.User).filter(models.User.email == new_email).first()
+        existing_user = db.query(models.User).filter(func.lower(func.trim(models.User.email)) == new_email).first()
         if existing_user and existing_user.id != current_user.id:
             raise HTTPException(status_code=400, detail="This email address is already in use.")
         current_user.email = new_email
@@ -757,7 +783,7 @@ def get_student_live_notifications(
     today_str = now.strftime("%Y-%m-%d")
     holidays = db.query(models.Holiday).filter(models.Holiday.date >= today_str).order_by(models.Holiday.date.asc()).limit(2).all()
     for h in holidays:
-        if h.department == "all" or student_branch.lower() in (h.department or "").lower():
+        if departments_match(student_branch, h.department, db=db, allow_all=True):
             notifications.append({
                 "id": f"hol-{h.id}",
                 "type": "holiday_alert",

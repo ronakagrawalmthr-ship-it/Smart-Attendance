@@ -11,6 +11,7 @@ Dynamic multi-degree institutional structure supporting variable duration progra
 import json
 import re
 from typing import Dict, Any, List, Optional
+from sqlalchemy import func, or_
 
 STANDARD_PROGRAM_CATALOG = {
     "mbbs": {
@@ -243,7 +244,8 @@ def resolve_program_meta(branch_or_dept: Optional[str], db=None, custom_override
                 dept = dept_map.get(norm_text)
             else:
                 dept = db.query(Department).filter(
-                    (Department.name.ilike(raw_text)) | (Department.code.ilike(raw_text))
+                    (func.lower(func.trim(Department.name)) == norm_text)
+                    | (func.lower(func.trim(Department.code)) == norm_text)
                 ).first()
             if dept:
                 years = dept.duration_years or 4
@@ -353,6 +355,113 @@ def resolve_program_meta(branch_or_dept: Optional[str], db=None, custom_override
     target = matched_entry or DEFAULT_PROGRAM
     return _format_program_meta(target, raw_text)
 
+
+
+def _load_dept_rows(db=None, dept_rows: Optional[List[Any]] = None) -> List[Any]:
+    if dept_rows is not None:
+        return list(dept_rows)
+    if not db:
+        return []
+    try:
+        try:
+            from .models import Department
+        except (ImportError, ValueError):
+            from models import Department
+        return db.query(Department).all()
+    except Exception:
+        return []
+
+
+def get_department_aliases(
+    branch_or_dept: Optional[str],
+    db=None,
+    dept_rows: Optional[List[Any]] = None,
+) -> List[str]:
+    """
+    Return exact lowercase identifiers belonging to a single canonical Department
+    (its exact name and exact code), preventing substring clashes such as 'CS'
+    matching 'CSE' / 'Electronics' / 'Mathematics' or 'IT' matching 'Biotechnology'.
+    """
+    clean = (branch_or_dept or "").strip()
+    if not clean:
+        return []
+    norm = clean.lower()
+    rows = _load_dept_rows(db, dept_rows)
+    for d in rows:
+        d_name = (getattr(d, "name", None) or "").strip()
+        d_code = (getattr(d, "code", None) or "").strip()
+        if norm in (d_name.lower(), d_code.lower()):
+            aliases = [v.lower() for v in (d_name, d_code, clean) if v and v.strip()]
+            return list(dict.fromkeys(aliases))
+    return [norm]
+
+
+def departments_match(
+    scope_branch: Optional[str],
+    candidate_branch: Optional[str],
+    db=None,
+    dept_rows: Optional[List[Any]] = None,
+    allow_all: bool = False,
+) -> bool:
+    """
+    Return True strictly when two department/branch labels refer to the same canonical
+    department (or when scope is empty/global). Never matches partial substrings across
+    different departments.
+    """
+    if not scope_branch:
+        return True
+    if not candidate_branch:
+        return False
+
+    c_clean = candidate_branch.strip().lower()
+    if not c_clean:
+        return False
+    if allow_all and c_clean == "all":
+        return True
+
+    rows = _load_dept_rows(db, dept_rows)
+    s_aliases = set(get_department_aliases(scope_branch, db=None, dept_rows=rows))
+    if allow_all and "," in c_clean:
+        for part in c_clean.split(","):
+            tok = part.strip()
+            if tok and (set(get_department_aliases(tok, db=None, dept_rows=rows)) & s_aliases):
+                return True
+        return False
+
+    c_aliases = set(get_department_aliases(candidate_branch, db=None, dept_rows=rows))
+    return bool(s_aliases & c_aliases)
+
+
+def branch_filter_clause(
+    column: Any,
+    branch_or_dept: Optional[str],
+    db=None,
+    dept_rows: Optional[List[Any]] = None,
+):
+    """Exact case-insensitive SQL predicate scoped cleanly to a single department's aliases."""
+    aliases = get_department_aliases(branch_or_dept, db=db, dept_rows=dept_rows)
+    norm_col = func.lower(func.trim(column))
+    if not aliases:
+        return norm_col == "__no_match__"
+    if len(aliases) == 1:
+        return norm_col == aliases[0]
+    return norm_col.in_(aliases)
+
+
+def holiday_department_filter_clause(
+    column: Any,
+    branch_or_dept: Optional[str],
+    db=None,
+    dept_rows: Optional[List[Any]] = None,
+):
+    """Exact SQL predicate matching campus-wide ('all') holidays or the target department."""
+    norm_col = func.lower(func.trim(column))
+    if not branch_or_dept:
+        return norm_col == "all"
+    return or_(
+        norm_col == "all",
+        branch_filter_clause(column, branch_or_dept, db=db, dept_rows=dept_rows),
+    )
 
 
 def get_program_total_semesters(branch_or_dept: Optional[str], db=None) -> int:

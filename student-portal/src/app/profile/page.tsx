@@ -81,6 +81,7 @@ export default function StudentProfilePage() {
   const [parentEmail, setParentEmail] = useState('');
 
   // Live Attendance State
+  const [requiredThreshold, setRequiredThreshold] = useState<number>(75);
   const [attendance, setAttendance] = useState<{
     overallPercentage: number;
     totalClasses: number;
@@ -179,13 +180,15 @@ export default function StudentProfilePage() {
         if (data.parent_email && data.parent_email !== 'None') setParentEmail(data.parent_email);
 
         // Update live attendance metrics
+        const reqThresh = Number(data.required_threshold ?? 75) || 75;
+        setRequiredThreshold(reqThresh);
         setAttendance({
           overallPercentage: data.overall_percentage ?? 0,
           totalClasses: data.total_classes ?? 0,
           attendedClasses: data.attended_classes ?? 0,
           absentClasses: data.absent_classes ?? 0,
           isDefaulter: Boolean(data.is_defaulter),
-          eligibilityStatus: data.eligibility_status || (data.overall_percentage >= 75 ? 'Exam Eligible' : 'Defaulter Warning'),
+          eligibilityStatus: data.eligibility_status || (data.overall_percentage >= reqThresh ? 'Exam Eligible' : 'Defaulter Warning'),
           classesNeeded: data.classes_needed ?? 0,
           subjectWise: data.subject_wise || [],
           recentLogs: data.recent_logs || []
@@ -265,9 +268,12 @@ export default function StudentProfilePage() {
         throw new Error(err.detail || 'Failed to update profile.');
       }
 
-      if (typeof window !== 'undefined' && academicInfo.fullName.trim()) {
-        localStorage.setItem('student_name', academicInfo.fullName.trim());
+      if (typeof window !== 'undefined') {
+        if (academicInfo.fullName.trim()) localStorage.setItem('student_name', academicInfo.fullName.trim());
+        if (email.trim()) localStorage.setItem('student_email', email.trim());
+        window.dispatchEvent(new CustomEvent('campus-live-update', { detail: { topic: 'students' } }));
       }
+      await fetchProfile(true);
       setSaveSuccess('Profile and contact settings updated successfully!');
       setCurrentPassword('');
       setNewPassword('');
@@ -382,7 +388,7 @@ export default function StudentProfilePage() {
                   <ShieldCheck className="h-3.5 w-3.5" /> Verified Student
                 </span>
                 <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-semibold bg-stone-100 text-stone-800 border border-stone-200">
-                  Sem {academicInfo.semester} • Sec {academicInfo.section} • Batch {academicInfo.subBatch || 'A1'}
+                  Sem {academicInfo.semester} • Sec {academicInfo.section}{academicInfo.subBatch ? ` • Batch ${academicInfo.subBatch}` : ''}
                 </span>
               </div>
 
@@ -390,7 +396,7 @@ export default function StudentProfilePage() {
                 Roll Number: <span className="text-stone-900 font-bold">{academicInfo.rollNumber}</span> • <span className="text-stone-700 font-medium">{academicInfo.branch}</span>
               </p>
 
-              <div className="flex flex-wrap items-center justify-center sm:justify-start gap-3 pt-2 text-xs">
+              <div className="flex flex-wrap items-center justify-center sm:justify-start gap-2.5 pt-2 text-xs">
                 {academicInfo.hasFaceEnrolled ? (
                   <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-emerald-50 border border-emerald-200/70 text-emerald-700 font-medium">
                     <ScanFace className="h-3.5 w-3.5" /> Face Recognition Enrolled
@@ -408,6 +414,14 @@ export default function StudentProfilePage() {
                   <ScanFace className="h-3.5 w-3.5" />
                   <span>Update Biometric Signature</span>
                   <ExternalLink className="h-3 w-3" />
+                </Link>
+
+                <Link
+                  href="/settings"
+                  className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-stone-900 text-white hover:bg-stone-800 font-bold transition shadow-2xs"
+                >
+                  <KeyRound className="h-3 w-3 text-teal-400" />
+                  <span>Account Settings</span>
                 </Link>
               </div>
             </div>
@@ -444,20 +458,20 @@ export default function StudentProfilePage() {
             <div className="rounded-2xl bg-stone-50 border border-stone-200/80 p-4 space-y-2">
               <span className="text-[11px] font-bold uppercase tracking-wider text-stone-500">Overall Turnout</span>
               <div className="flex items-baseline space-x-1.5">
-                <span className={`text-3xl font-bold font-mono ${attendance.overallPercentage >= 75 ? 'text-emerald-700' : 'text-rose-600'
-                  }`}>
-                  {attendance.overallPercentage}%
-                </span>
-              </div>
-              {/* Progress Bar */}
-              <div className="w-full bg-stone-200 h-2 rounded-full overflow-hidden">
-                <div
-                  className={`h-full transition-all duration-500 ${attendance.overallPercentage >= 75 ? 'bg-emerald-500' : 'bg-rose-500'
-                    }`}
-                  style={{ width: `${Math.min(100, attendance.overallPercentage)}%` }}
-                />
-              </div>
-              <p className="text-[10px] text-stone-400">Institutional target: 75.0%</p>
+              <span className={`text-3xl font-bold font-mono ${attendance.overallPercentage >= requiredThreshold ? 'text-emerald-700' : 'text-rose-600'
+                }`}>
+                {attendance.overallPercentage}%
+              </span>
+            </div>
+            {/* Progress Bar */}
+            <div className="w-full bg-stone-200 h-2 rounded-full overflow-hidden">
+              <div
+                className={`h-full transition-all duration-500 ${attendance.overallPercentage >= requiredThreshold ? 'bg-emerald-500' : 'bg-rose-500'
+                  }`}
+                style={{ width: `${Math.min(100, attendance.overallPercentage)}%` }}
+              />
+            </div>
+            <p className="text-[10px] text-stone-400">Institutional target: {requiredThreshold.toFixed(1)}%</p>
             </div>
 
             {/* Classes Attended */}
@@ -489,7 +503,7 @@ export default function StudentProfilePage() {
                 )}
               </div>
               <p className="text-[10px] text-stone-400">
-                {attendance.isDefaulter ? 'To restore 75% exam threshold' : 'Eligible for end-term examinations'}
+                {attendance.isDefaulter ? `To restore ${requiredThreshold}% exam threshold` : 'Eligible for end-term examinations'}
               </p>
             </div>
           </div>
@@ -522,7 +536,7 @@ export default function StudentProfilePage() {
                           <p className="text-[10px] text-stone-500 mt-0.5">Faculty: {sub.teachers.join(', ')}</p>
                         )}
                       </div>
-                      <span className={`text-xs font-bold font-mono px-2.5 py-0.5 rounded-full ${sub.pct >= 75 ? 'bg-emerald-50 text-emerald-700 border border-emerald-200' : 'bg-rose-50 text-rose-700 border border-rose-200'
+                      <span className={`text-xs font-bold font-mono px-2.5 py-0.5 rounded-full ${sub.pct >= requiredThreshold ? 'bg-emerald-50 text-emerald-700 border border-emerald-200' : 'bg-rose-50 text-rose-700 border border-rose-200'
                         }`}>
                         {sub.pct}%
                       </span>
@@ -530,14 +544,14 @@ export default function StudentProfilePage() {
 
                     <div className="flex items-center justify-between text-[11px] text-stone-500">
                       <span>Attended: <strong className="text-stone-800">{sub.attended}</strong> / {sub.total}</span>
-                      <span className={sub.pct >= 75 ? 'text-emerald-700 font-semibold' : 'text-rose-600 font-semibold'}>
-                        {sub.pct >= 75 ? '● Satisfactory' : '▲ Below 75%'}
+                      <span className={sub.pct >= requiredThreshold ? 'text-emerald-700 font-semibold' : 'text-rose-600 font-semibold'}>
+                        {sub.pct >= requiredThreshold ? '● Satisfactory' : `▲ Below ${requiredThreshold}%`}
                       </span>
                     </div>
 
                     <div className="w-full bg-stone-200 h-1.5 rounded-full overflow-hidden">
                       <div
-                        className={`h-full ${sub.pct >= 75 ? 'bg-teal-500' : 'bg-rose-500'}`}
+                        className={`h-full ${sub.pct >= requiredThreshold ? 'bg-teal-500' : 'bg-rose-500'}`}
                         style={{ width: `${Math.min(100, sub.pct)}%` }}
                       />
                     </div>

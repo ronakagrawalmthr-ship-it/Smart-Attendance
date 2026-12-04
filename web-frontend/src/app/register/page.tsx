@@ -79,26 +79,67 @@ export default function RegisterStudent() {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const [streamActive, setStreamActive] = useState(false);
 
+  React.useEffect(() => {
+    return () => {
+      if (videoRef.current && videoRef.current.srcObject) {
+        const s = videoRef.current.srcObject as MediaStream;
+        s.getTracks().forEach(track => track.stop());
+      }
+    };
+  }, []);
+
   const handleInputChange = (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement>) => {
     setFormData({ ...formData, [e.target.name]: e.target.value });
   };
 
   const startCamera = async () => {
+    if (typeof window !== 'undefined' && !window.isSecureContext) {
+      setStatus('error');
+      setErrorMessage("Live webcam requires HTTPS or localhost. On HTTP LAN, tap 'Upload / Take Photo' below.");
+      return;
+    }
+    if (typeof navigator === 'undefined' || !navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      setStatus('error');
+      setErrorMessage("Camera API unavailable in this browser. Use 'Upload / Take Photo' below.");
+      return;
+    }
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ video: true });
       if (videoRef.current) {
         videoRef.current.srcObject = stream;
+        setStatus('idle');
+        setErrorMessage(null);
         setStreamActive(true);
       }
     } catch (err) {
       console.error("Error accessing camera:", err);
       setStatus('error');
-      setErrorMessage("Could not access camera. Please ensure camera permissions are granted in your browser.");
+      setErrorMessage("Could not access camera. Please grant permissions or use 'Upload / Take Photo' below.");
     }
+  };
+
+  const handlePhotoUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === 'string') {
+        setCapturedImage(reader.result);
+        stopCamera();
+        setStatus('idle');
+        setErrorMessage(null);
+      }
+    };
+    reader.readAsDataURL(file);
   };
 
   const capturePhoto = () => {
     if (videoRef.current && canvasRef.current) {
+      if (!videoRef.current.videoWidth || !videoRef.current.videoHeight) {
+        setStatus('error');
+        setErrorMessage("Camera frame is still loading. Please wait a second and tap capture again.");
+        return;
+      }
       const context = canvasRef.current.getContext('2d');
       if (context) {
         canvasRef.current.width = videoRef.current.videoWidth;
@@ -408,9 +449,15 @@ export default function RegisterStudent() {
                       <User size={32} />
                     </div>
                     <p className="text-xs text-stone-500 mb-4 max-w-xs">A clear, well-lit selfie is required to register your face recognition.</p>
-                    <button onClick={startCamera} type="button" className="inline-flex items-center px-4 py-2.5 bg-stone-900 hover:bg-stone-800 text-white rounded-2xl text-xs font-bold transition-all shadow-sm">
-                      <Camera size={16} className="mr-2" /> Start Camera
-                    </button>
+                    <div className="flex flex-wrap justify-center gap-2">
+                      <button onClick={startCamera} type="button" className="inline-flex items-center px-4 py-2.5 bg-stone-900 hover:bg-stone-800 text-white rounded-2xl text-xs font-bold transition-all shadow-sm cursor-pointer">
+                        <Camera size={16} className="mr-2" /> Start Camera
+                      </button>
+                      <label className="inline-flex items-center px-4 py-2.5 bg-white hover:bg-stone-200 text-stone-800 border border-stone-200 rounded-2xl text-xs font-bold transition-all shadow-sm cursor-pointer">
+                        <Upload size={16} className="mr-2" /> Upload / Take Photo
+                        <input type="file" accept="image/*" capture="user" onChange={handlePhotoUpload} className="sr-only" />
+                      </label>
+                    </div>
                   </div>
                 )}
 
@@ -418,6 +465,7 @@ export default function RegisterStudent() {
                   ref={videoRef}
                   autoPlay
                   playsInline
+                  muted
                   className={`w-full h-full object-cover ${!streamActive ? 'hidden' : 'block'}`}
                 />
                 <canvas ref={canvasRef} className="hidden" />

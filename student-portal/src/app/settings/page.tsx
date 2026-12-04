@@ -161,9 +161,12 @@ export default function StudentSettingsPage() {
         throw new Error(errData.detail || 'Failed to update student profile on server.');
       }
 
-      if (typeof window !== 'undefined' && fullName.trim()) {
-        localStorage.setItem('student_name', fullName.trim());
+      if (typeof window !== 'undefined') {
+        if (fullName.trim()) localStorage.setItem('student_name', fullName.trim());
+        if (email.trim()) localStorage.setItem('student_email', email.trim());
+        window.dispatchEvent(new CustomEvent('campus-live-update', { detail: { domains: ['settings'] } }));
       }
+      await fetchStudentSettings();
       setSuccessMessage('Student preferences, notification thresholds & profile saved successfully!');
       setCurrentPassword('');
       setNewPassword('');

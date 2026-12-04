@@ -28,7 +28,9 @@ except (ImportError, ValueError):
         from services.email_service import send_system_email
     except (ImportError, ValueError):
         from backend.services.email_service import send_system_email
-        from backend.time_utils import now_ist_naive, today_ist_str
+
+if "now_ist_naive" not in globals():
+    from backend.time_utils import now_ist_naive, today_ist_str
 
 # Resend email service (already configured via .env RESEND_API_KEY)
 try:

@@ -25,6 +25,7 @@ import {
 import { API_BASE_URL, authFetchWithRetry } from '@/lib/api';
 import { useLiveSyncRefresh } from '@/lib/liveSync';
 import AppleDeluxeShell from '@/components/AppleDeluxeShell';
+import AppleSelect from '@/components/AppleSelect';
 
 const DAYS_ORDER = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
 const DURATION_PRESETS = [30, 40, 45, 50, 60, 75, 90, 120, 180];
@@ -140,11 +141,45 @@ export default function HODTimetablePage() {
     setTimeout(() => setNotice(null), 5000);
   };
 
+  const findBranchProgram = (branchName: string) => {
+    if (!branchName) return null;
+    if (branchPrograms[branchName]) return branchPrograms[branchName];
+    const norm = branchName.trim().toLowerCase();
+    for (const [k, v] of Object.entries(branchPrograms)) {
+      if (
+        k.trim().toLowerCase() === norm ||
+        (v?.program_name && String(v.program_name).trim().toLowerCase() === norm) ||
+        (v?.program_code && String(v.program_code).trim().toLowerCase() === norm)
+      ) {
+        return v;
+      }
+    }
+    return null;
+  };
+
   const availableSemesters = useMemo(() => {
-    const bp = branchPrograms[selectedBranch];
+    const bp = findBranchProgram(selectedBranch);
     if (bp && Array.isArray(bp.semesters) && bp.semesters.length > 0) return bp.semesters as number[];
     return [1, 2, 3, 4, 5, 6, 7, 8];
   }, [branchPrograms, selectedBranch]);
+
+  const availableSections = useMemo(() => {
+    const bp = findBranchProgram(selectedBranch);
+    if (bp && Array.isArray(bp.sections) && bp.sections.length > 0) return bp.sections as string[];
+    return sections;
+  }, [branchPrograms, selectedBranch, sections]);
+
+  useEffect(() => {
+    if (availableSemesters.length > 0 && !availableSemesters.includes(selectedSemester)) {
+      setSelectedSemester(availableSemesters[0]);
+    }
+  }, [availableSemesters, selectedSemester]);
+
+  useEffect(() => {
+    if (availableSections.length > 0 && !availableSections.includes(selectedSection)) {
+      setSelectedSection(availableSections[0]);
+    }
+  }, [availableSections, selectedSection]);
 
   const filteredSubjects = useMemo(() => {
     return subjects.filter(
@@ -156,46 +191,47 @@ export default function HODTimetablePage() {
     );
   }, [subjects, selectedBranch, selectedSemester]);
 
-  useEffect(() => {
-    const loadMetadata = async () => {
-      try {
-        const [metaRes, subjRes, teachRes] = await Promise.all([
-          authFetchWithRetry(`${API_BASE_URL}/attendance/departments-meta`),
-          authFetchWithRetry(`${API_BASE_URL}/management/crud/subjects`),
-          authFetchWithRetry(`${API_BASE_URL}/management/crud/teachers`),
-        ]);
-        if (metaRes.ok) {
-          const m = await metaRes.json();
-          if (Array.isArray(m.branches) && m.branches.length > 0) {
-            setBranches(m.branches);
-            setSelectedBranch((prev) => {
-              if (prev && m.branches.includes(prev)) return prev;
-              const match = prev
-                ? m.branches.find(
-                    (b: string) =>
-                      b.toLowerCase().includes(prev.toLowerCase()) ||
-                      prev.toLowerCase().includes(b.toLowerCase())
-                  )
-                : null;
-              return match || m.branches[0];
-            });
-          }
-          if (m.branch_programs) setBranchPrograms(m.branch_programs);
-          if (Array.isArray(m.sections) && m.sections.length > 0) setSections(m.sections);
-          if (Array.isArray(m.subjects) && m.subjects.length > 0) setSubjects(m.subjects);
+  const loadMetadata = async () => {
+    try {
+      const [metaRes, subjRes, teachRes] = await Promise.all([
+        authFetchWithRetry(`${API_BASE_URL}/attendance/departments-meta`, { cache: 'no-store' }),
+        authFetchWithRetry(`${API_BASE_URL}/management/crud/subjects`),
+        authFetchWithRetry(`${API_BASE_URL}/management/crud/teachers`),
+      ]);
+      if (metaRes.ok) {
+        const m = await metaRes.json();
+        if (Array.isArray(m.branches) && m.branches.length > 0) {
+          setBranches(m.branches);
+          setSelectedBranch((prev) => {
+            if (prev && m.branches.includes(prev)) return prev;
+            const match = prev
+              ? m.branches.find(
+                (b: string) =>
+                  b.toLowerCase().includes(prev.toLowerCase()) ||
+                  prev.toLowerCase().includes(b.toLowerCase())
+              )
+              : null;
+            return match || m.branches[0];
+          });
         }
-        if (subjRes.ok) {
-          const sj = await subjRes.json();
-          if (Array.isArray(sj.subjects) && sj.subjects.length > 0) setSubjects(sj.subjects);
-        }
-        if (teachRes.ok) {
-          const tj = await teachRes.json();
-          if (Array.isArray(tj.teachers)) setTeachers(tj.teachers);
-        }
-      } catch {
-        showNotice('error', 'Unable to load academic metadata.');
+        if (m.branch_programs) setBranchPrograms(m.branch_programs);
+        if (Array.isArray(m.sections) && m.sections.length > 0) setSections(m.sections);
+        if (Array.isArray(m.subjects) && m.subjects.length > 0) setSubjects(m.subjects);
       }
-    };
+      if (subjRes.ok) {
+        const sj = await subjRes.json();
+        if (Array.isArray(sj.subjects) && sj.subjects.length > 0) setSubjects(sj.subjects);
+      }
+      if (teachRes.ok) {
+        const tj = await teachRes.json();
+        if (Array.isArray(tj.teachers)) setTeachers(tj.teachers);
+      }
+    } catch {
+      showNotice('error', 'Unable to load academic metadata.');
+    }
+  };
+
+  useEffect(() => {
     loadMetadata();
   }, []);
 
@@ -233,8 +269,9 @@ export default function HODTimetablePage() {
   }, [selectedBranch, selectedSemester, selectedSection]);
 
   useLiveSyncRefresh(() => {
+    loadMetadata();
     fetchConfigAndTimetable();
-  }, ['timetable', 'operations', 'calendar']);
+  }, ['timetable', 'operations', 'calendar', 'departments', 'directory']);
 
   const handleSaveConfig = async (applyToExisting: boolean) => {
     if (!selectedBranch) return;
@@ -453,11 +490,10 @@ export default function HODTimetablePage() {
 
         {notice && (
           <div
-            className={`rounded-2xl border p-4 flex items-center justify-between text-xs font-semibold shadow-sm ${
-              notice.type === 'success'
-                ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
-                : 'bg-rose-50 border-rose-200 text-rose-800'
-            }`}
+            className={`rounded-2xl border p-4 flex items-center justify-between text-xs font-semibold shadow-sm ${notice.type === 'success'
+              ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+              : 'bg-rose-50 border-rose-200 text-rose-800'
+              }`}
           >
             <div className="flex items-center space-x-2">
               {notice.type === 'success' ? <CheckCircle2 className="h-4 w-4" /> : <AlertCircle className="h-4 w-4" />}
@@ -501,11 +537,10 @@ export default function HODTimetablePage() {
                     key={mins}
                     type="button"
                     onClick={() => setDefaultLectureMins(mins)}
-                    className={`px-3 py-2 rounded-xl text-xs font-bold transition ${
-                      defaultLectureMins === mins
-                        ? 'bg-stone-900 text-white shadow-sm'
-                        : 'bg-stone-50 border border-stone-200 text-stone-700 hover:bg-stone-100'
-                    }`}
+                    className={`px-3 py-2 rounded-xl text-xs font-bold transition ${defaultLectureMins === mins
+                      ? 'bg-stone-900 text-white shadow-sm'
+                      : 'bg-stone-50 border border-stone-200 text-stone-700 hover:bg-stone-100'
+                      }`}
                   >
                     {mins} min
                   </button>
@@ -640,48 +675,38 @@ export default function HODTimetablePage() {
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-            <div>
-              <label className="block text-[10px] font-bold uppercase tracking-wider text-stone-400 mb-1.5">Department / Branch</label>
-              <select
-                value={selectedBranch}
-                onChange={(e) => setSelectedBranch(e.target.value)}
-                className="w-full bg-stone-50 border border-stone-200 rounded-2xl px-3.5 py-2.5 text-xs font-semibold text-stone-800"
-              >
-                {branches.map((b) => (
-                  <option key={b} value={b}>
-                    {b}
-                  </option>
-                ))}
-              </select>
-            </div>
-            <div>
-              <label className="block text-[10px] font-bold uppercase tracking-wider text-stone-400 mb-1.5">Semester</label>
-              <select
-                value={selectedSemester}
-                onChange={(e) => setSelectedSemester(Number(e.target.value))}
-                className="w-full bg-stone-50 border border-stone-200 rounded-2xl px-3.5 py-2.5 text-xs font-semibold text-stone-800"
-              >
-                {availableSemesters.map((sem) => (
-                  <option key={sem} value={sem}>
-                    Semester {sem}
-                  </option>
-                ))}
-              </select>
-            </div>
-            <div>
-              <label className="block text-[10px] font-bold uppercase tracking-wider text-stone-400 mb-1.5">Section</label>
-              <select
-                value={selectedSection}
-                onChange={(e) => setSelectedSection(e.target.value)}
-                className="w-full bg-stone-50 border border-stone-200 rounded-2xl px-3.5 py-2.5 text-xs font-semibold text-stone-800"
-              >
-                {sections.map((sec) => (
-                  <option key={sec} value={sec}>
-                    Section {sec}
-                  </option>
-                ))}
-              </select>
-            </div>
+            <AppleSelect
+              label="Department / Branch"
+              value={selectedBranch}
+              onChange={(val) => setSelectedBranch(String(val))}
+              options={branches.map((b) => {
+                const badge = b.replace(/&/g, '').split(' ').filter(Boolean).map((w) => w[0]).join('').toUpperCase().slice(0, 4) || 'DEPT';
+                return { value: b, label: b, badge };
+              })}
+              placeholder="Select Department"
+            />
+            <AppleSelect
+              label="Semester"
+              value={String(selectedSemester)}
+              onChange={(val) => setSelectedSemester(Number(val))}
+              options={availableSemesters.map((sem) => ({
+                value: String(sem),
+                label: `Semester ${sem}`,
+                badge: `Sem ${sem}`
+              }))}
+              placeholder="Select Semester"
+            />
+            <AppleSelect
+              label="Section"
+              value={selectedSection}
+              onChange={(val) => setSelectedSection(String(val))}
+              options={availableSections.map((sec) => ({
+                value: sec,
+                label: `Section ${sec}`,
+                badge: `Sec ${sec}`
+              }))}
+              placeholder="Select Section"
+            />
           </div>
 
           {/* Day Tabs */}
@@ -694,17 +719,15 @@ export default function HODTimetablePage() {
                   key={day}
                   type="button"
                   onClick={() => setSelectedDayTab(day)}
-                  className={`flex items-center gap-2 px-4 py-2 rounded-2xl text-xs font-bold transition shrink-0 ${
-                    active
-                      ? 'bg-stone-900 text-white shadow-sm'
-                      : 'bg-stone-50 border border-stone-200 text-stone-600 hover:bg-stone-100'
-                  }`}
+                  className={`flex items-center gap-2 px-4 py-2 rounded-2xl text-xs font-bold transition shrink-0 ${active
+                    ? 'bg-stone-900 text-white shadow-sm'
+                    : 'bg-stone-50 border border-stone-200 text-stone-600 hover:bg-stone-100'
+                    }`}
                 >
                   <span>{day}</span>
                   <span
-                    className={`text-[10px] px-1.5 py-0.5 rounded-full font-mono ${
-                      active ? 'bg-stone-700 text-stone-200' : 'bg-white text-stone-500 border border-stone-200'
-                    }`}
+                    className={`text-[10px] px-1.5 py-0.5 rounded-full font-mono ${active ? 'bg-stone-700 text-stone-200' : 'bg-white text-stone-500 border border-stone-200'
+                      }`}
                   >
                     {count}
                   </span>
@@ -725,9 +748,6 @@ export default function HODTimetablePage() {
             <div className="p-10 text-center rounded-2xl border border-dashed border-stone-300 bg-stone-50/70">
               <Clock className="h-8 w-8 text-stone-300 mx-auto mb-2" />
               <h3 className="text-sm font-bold text-stone-700">No slots configured for {selectedDayTab}</h3>
-              <p className="text-xs text-stone-500 mt-1">
-                Add classes manually (with {defaultLectureMins} min or any custom duration) or upload your weekly CSV.
-              </p>
               <button
                 type="button"
                 onClick={() => openAddModal(selectedDayTab)}
@@ -812,245 +832,244 @@ export default function HODTimetablePage() {
           <div className="fixed inset-0 z-[9999] bg-stone-900/50 backdrop-blur-sm flex items-center justify-center p-4">
             <div className="fixed inset-0" onClick={() => setIsSlotModalOpen(false)} />
             <div className="relative z-10 bg-white rounded-3xl border border-stone-200 shadow-2xl max-w-lg w-full p-6 max-h-[92vh] overflow-y-auto">
-            <div className="flex items-center justify-between pb-4 border-b border-stone-100">
-              <h3 className="font-extrabold text-stone-900 text-sm flex items-center gap-2">
-                <Clock className="h-4 w-4 text-teal-600" />
-                <span>{editingSlotId ? 'Edit Timetable Slot' : 'Add Timetable Class Slot'}</span>
-              </h3>
-              <button
-                type="button"
-                onClick={() => setIsSlotModalOpen(false)}
-                className="text-stone-400 hover:text-stone-700 p-1 rounded-lg"
-              >
-                <X className="h-4 w-4" />
-              </button>
-            </div>
-
-            <form onSubmit={handleSaveSlot} className="space-y-4 pt-4">
-              <div className="text-[11px] font-semibold text-stone-600 bg-stone-50 p-3 rounded-2xl border border-stone-200">
-                Class: <span className="font-bold text-stone-900">{selectedBranch}</span> • Sem {selectedSemester} • Sec {selectedSection}
-              </div>
-
-              <div className="grid grid-cols-3 gap-3">
-                <div>
-                  <label className="block text-[10px] font-bold uppercase tracking-wider text-stone-400 mb-1">Day</label>
-                  <select
-                    value={slotDay}
-                    onChange={(e) => setSlotDay(e.target.value)}
-                    className="w-full bg-stone-50 border border-stone-200 rounded-xl px-3 py-2 text-xs font-semibold text-stone-800"
-                  >
-                    {DAYS_ORDER.map((d) => (
-                      <option key={d} value={d}>{d}</option>
-                    ))}
-                  </select>
-                </div>
-                <div>
-                  <label className="block text-[10px] font-bold uppercase tracking-wider text-stone-400 mb-1">Type</label>
-                  <select
-                    value={slotType}
-                    onChange={(e) => {
-                      const next = e.target.value;
-                      setSlotType(next);
-                      if (!editingSlotId) {
-                        const targetDur = next === 'practical' ? defaultLabMins : (next === 'tutorial' ? defaultTutorialMins : defaultLectureMins);
-                        updateModalDuration(targetDur);
-                      }
-                    }}
-                    className="w-full bg-stone-50 border border-stone-200 rounded-xl px-3 py-2 text-xs font-semibold text-stone-800"
-                  >
-                    <option value="lecture">Lecture</option>
-                    <option value="practical">Practical / Lab</option>
-                    <option value="tutorial">Tutorial</option>
-                  </select>
-                </div>
-                <div>
-                  <label className="block text-[10px] font-bold uppercase tracking-wider text-stone-400 mb-1">Period #</label>
-                  <input
-                    type="number"
-                    min={1}
-                    max={15}
-                    value={slotIndex}
-                    onChange={(e) => setSlotIndex(parseInt(e.target.value, 10) || 1)}
-                    className="w-full bg-stone-50 border border-stone-200 rounded-xl px-3 py-2 text-xs font-semibold text-stone-800"
-                  />
-                </div>
-              </div>
-
-              {/* Duration Quick Picker */}
-              <div className="space-y-1.5">
-                <label className="block text-[10px] font-bold uppercase tracking-wider text-stone-400">
-                  Lecture Duration (Auto-calculates End Time)
-                </label>
-                <div className="flex flex-wrap items-center gap-1.5">
-                  {DURATION_PRESETS.map((mins) => (
-                    <button
-                      key={mins}
-                      type="button"
-                      onClick={() => updateModalDuration(mins)}
-                      className={`px-2.5 py-1 rounded-xl text-[11px] font-bold transition ${
-                        slotDurationMins === mins
-                          ? 'bg-stone-900 text-white shadow-xs'
-                          : 'bg-stone-50 border border-stone-200 text-stone-700 hover:bg-stone-100'
-                      }`}
-                    >
-                      {mins}m
-                    </button>
-                  ))}
-                  <div className="inline-flex items-center gap-1 bg-stone-50 border border-stone-200 rounded-xl px-2 py-1">
-                    <input
-                      type="number"
-                      min={10}
-                      max={480}
-                      value={slotDurationMins}
-                      onChange={(e) => updateModalDuration(parseInt(e.target.value, 10) || 50)}
-                      className="w-12 bg-white border border-stone-200 rounded px-1 py-0.5 text-[11px] font-bold text-center text-stone-900"
-                    />
-                    <span className="text-[10px] font-bold text-stone-500">min</span>
-                  </div>
-                </div>
-              </div>
-
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-[10px] font-bold uppercase tracking-wider text-stone-400 mb-1">Start Time</label>
-                  <input
-                    type="text"
-                    required
-                    value={slotStartTime}
-                    onChange={(e) => updateModalStartTime(e.target.value)}
-                    placeholder="09:00 AM"
-                    className="w-full bg-stone-50 border border-stone-200 rounded-xl px-3 py-2 text-xs font-semibold text-stone-800"
-                  />
-                </div>
-                <div>
-                  <label className="block text-[10px] font-bold uppercase tracking-wider text-stone-400 mb-1">End Time</label>
-                  <input
-                    type="text"
-                    required
-                    value={slotEndTime}
-                    onChange={(e) => updateModalEndTime(e.target.value)}
-                    placeholder="09:50 AM"
-                    className="w-full bg-stone-50 border border-stone-200 rounded-xl px-3 py-2 text-xs font-semibold text-stone-800"
-                  />
-                </div>
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-[10px] font-bold uppercase tracking-wider text-stone-400 mb-1">Select Subject</label>
-                  <select
-                    value={slotSubjectId}
-                    onChange={(e) => {
-                      setSlotSubjectId(e.target.value);
-                      if (e.target.value) setSlotCustomSubject('');
-                    }}
-                    className="w-full bg-stone-50 border border-stone-200 rounded-xl px-3 py-2 text-xs font-semibold text-stone-800"
-                  >
-                    <option value="">-- Custom / Manual Subject --</option>
-                    {filteredSubjects.map((sub) => (
-                      <option key={sub.id} value={String(sub.id)}>
-                        {sub.name} ({sub.code})
-                      </option>
-                    ))}
-                  </select>
-                </div>
-                <div>
-                  <label className="block text-[10px] font-bold uppercase tracking-wider text-stone-400 mb-1">Or Type Subject Name</label>
-                  <input
-                    type="text"
-                    required={!slotSubjectId}
-                    value={slotCustomSubject}
-                    onChange={(e) => {
-                      setSlotCustomSubject(e.target.value);
-                      if (e.target.value) setSlotSubjectId('');
-                    }}
-                    placeholder="e.g. Operating Systems"
-                    className="w-full bg-stone-50 border border-stone-200 rounded-xl px-3 py-2 text-xs font-semibold text-stone-800"
-                  />
-                </div>
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-[10px] font-bold uppercase tracking-wider text-stone-400 mb-1">Select Faculty</label>
-                  <select
-                    value={slotTeacherId}
-                    onChange={(e) => {
-                      setSlotTeacherId(e.target.value);
-                      if (e.target.value) setSlotCustomTeacher('');
-                    }}
-                    className="w-full bg-stone-50 border border-stone-200 rounded-xl px-3 py-2 text-xs font-semibold text-stone-800"
-                  >
-                    <option value="">-- Custom / Manual Faculty --</option>
-                    {teachers.map((t) => (
-                      <option key={t.id} value={String(t.id)}>
-                        {t.full_name}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-                <div>
-                  <label className="block text-[10px] font-bold uppercase tracking-wider text-stone-400 mb-1">Or Type Faculty Name</label>
-                  <input
-                    type="text"
-                    value={slotCustomTeacher}
-                    onChange={(e) => {
-                      setSlotCustomTeacher(e.target.value);
-                      if (e.target.value) setSlotTeacherId('');
-                    }}
-                    placeholder="Faculty Full Name"
-                    className="w-full bg-stone-50 border border-stone-200 rounded-xl px-3 py-2 text-xs font-semibold text-stone-800"
-                  />
-                </div>
-              </div>
-
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-[10px] font-bold uppercase tracking-wider text-stone-400 mb-1">Room / Hall</label>
-                  <input
-                    type="text"
-                    value={slotRoom}
-                    onChange={(e) => setSlotRoom(e.target.value)}
-                    placeholder="LH-101"
-                    className="w-full bg-stone-50 border border-stone-200 rounded-xl px-3 py-2 text-xs font-semibold text-stone-800"
-                  />
-                </div>
-                <div>
-                  <label className="block text-[10px] font-bold uppercase tracking-wider text-stone-400 mb-1">Sub-Batch</label>
-                  <select
-                    value={slotSubBatch}
-                    onChange={(e) => setSlotSubBatch(e.target.value)}
-                    className="w-full bg-stone-50 border border-stone-200 rounded-xl px-3 py-2 text-xs font-semibold text-stone-800"
-                  >
-                    {['All', 'A1', 'A2', 'A3', 'B1', 'B2'].map((sb) => (
-                      <option key={sb} value={sb}>{sb}</option>
-                    ))}
-                  </select>
-                </div>
-              </div>
-
-              <div className="pt-2 flex items-center justify-end gap-2">
+              <div className="flex items-center justify-between pb-4 border-b border-stone-100">
+                <h3 className="font-extrabold text-stone-900 text-sm flex items-center gap-2">
+                  <Clock className="h-4 w-4 text-teal-600" />
+                  <span>{editingSlotId ? 'Edit Timetable Slot' : 'Add Timetable Class Slot'}</span>
+                </h3>
                 <button
                   type="button"
                   onClick={() => setIsSlotModalOpen(false)}
-                  className="px-4 py-2 rounded-2xl text-xs font-bold text-stone-600 hover:text-stone-900"
+                  className="text-stone-400 hover:text-stone-700 p-1 rounded-lg"
                 >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  disabled={savingSlot}
-                  className="px-5 py-2.5 rounded-2xl bg-stone-900 hover:bg-stone-800 text-white text-xs font-bold shadow-sm transition disabled:opacity-50"
-                >
-                  {savingSlot ? 'Saving...' : editingSlotId ? 'Update Slot' : 'Save Slot'}
+                  <X className="h-4 w-4" />
                 </button>
               </div>
-            </form>
+
+              <form onSubmit={handleSaveSlot} className="space-y-4 pt-4">
+                <div className="text-[11px] font-semibold text-stone-600 bg-stone-50 p-3 rounded-2xl border border-stone-200">
+                  Class: <span className="font-bold text-stone-900">{selectedBranch}</span> • Sem {selectedSemester} • Sec {selectedSection}
+                </div>
+
+                <div className="grid grid-cols-3 gap-3">
+                  <div>
+                    <label className="block text-[10px] font-bold uppercase tracking-wider text-stone-400 mb-1">Day</label>
+                    <select
+                      value={slotDay}
+                      onChange={(e) => setSlotDay(e.target.value)}
+                      className="w-full bg-stone-50 border border-stone-200 rounded-xl px-3 py-2 text-xs font-semibold text-stone-800"
+                    >
+                      {DAYS_ORDER.map((d) => (
+                        <option key={d} value={d}>{d}</option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-[10px] font-bold uppercase tracking-wider text-stone-400 mb-1">Type</label>
+                    <select
+                      value={slotType}
+                      onChange={(e) => {
+                        const next = e.target.value;
+                        setSlotType(next);
+                        if (!editingSlotId) {
+                          const targetDur = next === 'practical' ? defaultLabMins : (next === 'tutorial' ? defaultTutorialMins : defaultLectureMins);
+                          updateModalDuration(targetDur);
+                        }
+                      }}
+                      className="w-full bg-stone-50 border border-stone-200 rounded-xl px-3 py-2 text-xs font-semibold text-stone-800"
+                    >
+                      <option value="lecture">Lecture</option>
+                      <option value="practical">Practical / Lab</option>
+                      <option value="tutorial">Tutorial</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-[10px] font-bold uppercase tracking-wider text-stone-400 mb-1">Period #</label>
+                    <input
+                      type="number"
+                      min={1}
+                      max={15}
+                      value={slotIndex}
+                      onChange={(e) => setSlotIndex(parseInt(e.target.value, 10) || 1)}
+                      className="w-full bg-stone-50 border border-stone-200 rounded-xl px-3 py-2 text-xs font-semibold text-stone-800"
+                    />
+                  </div>
+                </div>
+
+                {/* Duration Quick Picker */}
+                <div className="space-y-1.5">
+                  <label className="block text-[10px] font-bold uppercase tracking-wider text-stone-400">
+                    Lecture Duration (Auto-calculates End Time)
+                  </label>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {DURATION_PRESETS.map((mins) => (
+                      <button
+                        key={mins}
+                        type="button"
+                        onClick={() => updateModalDuration(mins)}
+                        className={`px-2.5 py-1 rounded-xl text-[11px] font-bold transition ${slotDurationMins === mins
+                          ? 'bg-stone-900 text-white shadow-xs'
+                          : 'bg-stone-50 border border-stone-200 text-stone-700 hover:bg-stone-100'
+                          }`}
+                      >
+                        {mins}m
+                      </button>
+                    ))}
+                    <div className="inline-flex items-center gap-1 bg-stone-50 border border-stone-200 rounded-xl px-2 py-1">
+                      <input
+                        type="number"
+                        min={10}
+                        max={480}
+                        value={slotDurationMins}
+                        onChange={(e) => updateModalDuration(parseInt(e.target.value, 10) || 50)}
+                        className="w-12 bg-white border border-stone-200 rounded px-1 py-0.5 text-[11px] font-bold text-center text-stone-900"
+                      />
+                      <span className="text-[10px] font-bold text-stone-500">min</span>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-[10px] font-bold uppercase tracking-wider text-stone-400 mb-1">Start Time</label>
+                    <input
+                      type="text"
+                      required
+                      value={slotStartTime}
+                      onChange={(e) => updateModalStartTime(e.target.value)}
+                      placeholder="09:00 AM"
+                      className="w-full bg-stone-50 border border-stone-200 rounded-xl px-3 py-2 text-xs font-semibold text-stone-800"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[10px] font-bold uppercase tracking-wider text-stone-400 mb-1">End Time</label>
+                    <input
+                      type="text"
+                      required
+                      value={slotEndTime}
+                      onChange={(e) => updateModalEndTime(e.target.value)}
+                      placeholder="09:50 AM"
+                      className="w-full bg-stone-50 border border-stone-200 rounded-xl px-3 py-2 text-xs font-semibold text-stone-800"
+                    />
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-[10px] font-bold uppercase tracking-wider text-stone-400 mb-1">Select Subject</label>
+                    <select
+                      value={slotSubjectId}
+                      onChange={(e) => {
+                        setSlotSubjectId(e.target.value);
+                        if (e.target.value) setSlotCustomSubject('');
+                      }}
+                      className="w-full bg-stone-50 border border-stone-200 rounded-xl px-3 py-2 text-xs font-semibold text-stone-800"
+                    >
+                      <option value="">-- Custom / Manual Subject --</option>
+                      {filteredSubjects.map((sub) => (
+                        <option key={sub.id} value={String(sub.id)}>
+                          {sub.name} ({sub.code})
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-[10px] font-bold uppercase tracking-wider text-stone-400 mb-1">Or Type Subject Name</label>
+                    <input
+                      type="text"
+                      required={!slotSubjectId}
+                      value={slotCustomSubject}
+                      onChange={(e) => {
+                        setSlotCustomSubject(e.target.value);
+                        if (e.target.value) setSlotSubjectId('');
+                      }}
+                      placeholder="e.g. Operating Systems"
+                      className="w-full bg-stone-50 border border-stone-200 rounded-xl px-3 py-2 text-xs font-semibold text-stone-800"
+                    />
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-[10px] font-bold uppercase tracking-wider text-stone-400 mb-1">Select Faculty</label>
+                    <select
+                      value={slotTeacherId}
+                      onChange={(e) => {
+                        setSlotTeacherId(e.target.value);
+                        if (e.target.value) setSlotCustomTeacher('');
+                      }}
+                      className="w-full bg-stone-50 border border-stone-200 rounded-xl px-3 py-2 text-xs font-semibold text-stone-800"
+                    >
+                      <option value="">-- Custom / Manual Faculty --</option>
+                      {teachers.map((t) => (
+                        <option key={t.id} value={String(t.id)}>
+                          {t.full_name}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-[10px] font-bold uppercase tracking-wider text-stone-400 mb-1">Or Type Faculty Name</label>
+                    <input
+                      type="text"
+                      value={slotCustomTeacher}
+                      onChange={(e) => {
+                        setSlotCustomTeacher(e.target.value);
+                        if (e.target.value) setSlotTeacherId('');
+                      }}
+                      placeholder="Faculty Full Name"
+                      className="w-full bg-stone-50 border border-stone-200 rounded-xl px-3 py-2 text-xs font-semibold text-stone-800"
+                    />
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-[10px] font-bold uppercase tracking-wider text-stone-400 mb-1">Room / Hall</label>
+                    <input
+                      type="text"
+                      value={slotRoom}
+                      onChange={(e) => setSlotRoom(e.target.value)}
+                      placeholder="LH-101"
+                      className="w-full bg-stone-50 border border-stone-200 rounded-xl px-3 py-2 text-xs font-semibold text-stone-800"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[10px] font-bold uppercase tracking-wider text-stone-400 mb-1">Sub-Batch</label>
+                    <select
+                      value={slotSubBatch}
+                      onChange={(e) => setSlotSubBatch(e.target.value)}
+                      className="w-full bg-stone-50 border border-stone-200 rounded-xl px-3 py-2 text-xs font-semibold text-stone-800"
+                    >
+                      {Array.from(new Set(['All', ...availableSections.flatMap((sec) => [`${sec}1`, `${sec}2`, `${sec}3`]), ...(slotSubBatch ? [slotSubBatch] : [])])).map((sb) => (
+                        <option key={sb} value={sb}>{sb}</option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+
+                <div className="pt-2 flex items-center justify-end gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setIsSlotModalOpen(false)}
+                    className="px-4 py-2 rounded-2xl text-xs font-bold text-stone-600 hover:text-stone-900"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={savingSlot}
+                    className="px-5 py-2.5 rounded-2xl bg-stone-900 hover:bg-stone-800 text-white text-xs font-bold shadow-sm transition disabled:opacity-50"
+                  >
+                    {savingSlot ? 'Saving...' : editingSlotId ? 'Update Slot' : 'Save Slot'}
+                  </button>
+                </div>
+              </form>
+            </div>
           </div>
-        </div>
-      ) : null,
-      document.body
-    )}
+        ) : null,
+        document.body
+      )}
 
       {/* MODAL: BULK CSV UPLOAD (Portalled to document.body) */}
       {mounted && typeof document !== 'undefined' && createPortal(

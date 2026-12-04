@@ -12,7 +12,7 @@ export default function AdminForgotPasswordPage() {
   const [otp, setOtp] = useState('');
   const [newPassword, setNewPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
-  
+
   const [isLoading, setIsLoading] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
@@ -54,8 +54,8 @@ export default function AdminForgotPasswordPage() {
       return;
     }
 
-    if (newPassword.length < 4) {
-      setErrorMessage('Password must be at least 4 characters.');
+    if (newPassword.length < 8) {
+      setErrorMessage('Password must be at least 8 characters long.');
       return;
     }
 
@@ -64,11 +64,11 @@ export default function AdminForgotPasswordPage() {
     try {
       const res = await fetch(`${API_BASE_URL}/api/auth/reset-password`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', 'ngrok-skip-browser-warning': 'true' },
         body: JSON.stringify({ identifier, otp, new_password: newPassword })
       });
 
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       if (!res.ok) {
         throw new Error(data.detail || 'Failed to reset password.');
       }
@@ -96,9 +96,9 @@ export default function AdminForgotPasswordPage() {
           </p>
         </div>
 
-        <motion.div 
-          
-          
+        <motion.div
+
+
           className="rounded-3xl bg-white/90 border border-stone-200/80 p-8 backdrop-blur-xl shadow-sm space-y-5"
         >
           {errorMessage && (

@@ -23,15 +23,14 @@ import AppleDeluxeShell from '@/components/AppleDeluxeShell';
 export default function HODGrievanceResolution() {
   const [actionNotice, setActionNotice] = useState<string | null>(null);
   const [grievances, setGrievances] = useState<any[]>([]);
+  const [resolvingId, setResolvingId] = useState<string | null>(null);
 
   const fetchGrievances = async () => {
     try {
       const res = await authFetch(`${API_BASE_URL}/management/grievances`);
       if (res.ok) {
         const data = await res.json();
-        if (data && data.length > 0) {
-          setGrievances(data);
-        }
+        setGrievances(Array.isArray(data) ? data : []);
       }
     } catch {
       console.log("Using cached grievances.");
@@ -47,6 +46,8 @@ export default function HODGrievanceResolution() {
   }, ['grievances', 'attendance']);
 
   const handleResolve = async (id: string, decision: 'Granted' | 'Rejected', student: string) => {
+    if (resolvingId) return;
+    setResolvingId(id);
     try {
       const res = await authFetch(`${API_BASE_URL}/management/grievances/resolve?ticket_id=${id}&decision=${decision}`, {
         method: 'POST'
@@ -69,6 +70,8 @@ export default function HODGrievanceResolution() {
     } catch (e) {
       console.log("Resolve sync error:", e);
       setActionNotice(`Network error: Unable to resolve grievance. Please check your connection.`);
+    } finally {
+      setResolvingId(null);
     }
 
     setTimeout(() => setActionNotice(null), 4500);
@@ -80,7 +83,7 @@ export default function HODGrievanceResolution() {
         <div className="flex items-center justify-between">
           <Link
             href="/dashboard"
-            className="inline-flex items-center space-x-2 text-xs font-semibold text-slate-400 hover:text-white transition"
+            className="inline-flex items-center space-x-2 text-xs font-semibold text-stone-500 hover:text-stone-900 transition"
           >
             <ArrowLeft className="h-4 w-4" />
             <span>Back to Department Overview</span>
@@ -98,17 +101,26 @@ export default function HODGrievanceResolution() {
 
         {actionNotice && (
           <motion.div
-
-
-            className="p-4 rounded-2xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-semibold flex items-center space-x-3 shadow-sm"
+            className={`p-4 rounded-2xl border text-xs font-semibold flex items-center space-x-3 shadow-sm ${actionNotice.startsWith('Error:') || actionNotice.startsWith('Network error:')
+                ? 'bg-rose-50 border-rose-200 text-rose-800'
+                : 'bg-emerald-50 border-emerald-200 text-emerald-800'
+              }`}
           >
-            <CheckCircle2 className="h-5 w-5 shrink-0 text-emerald-600" />
+            {actionNotice.startsWith('Error:') || actionNotice.startsWith('Network error:') ? (
+              <XCircle className="h-5 w-5 shrink-0 text-rose-600" />
+            ) : (
+              <CheckCircle2 className="h-5 w-5 shrink-0 text-emerald-600" />
+            )}
             <span>{actionNotice}</span>
           </motion.div>
         )}
 
         <div className="space-y-4">
-          {grievances.map((g) => {
+          {grievances.length === 0 ? (
+            <div className="rounded-3xl bg-white/85 border border-stone-200/80 p-8 text-center text-xs text-stone-400 shadow-sm">
+              No student attendance grievances or OD requests pending right now.
+            </div>
+          ) : grievances.map((g) => {
             const isPending = g.status === 'Pending HOD Decision';
             return (
               <div key={g.id} className="rounded-3xl bg-white/85 border border-stone-200/80 p-6 backdrop-blur-xl shadow-sm space-y-4 transition hover:shadow-md">
@@ -172,17 +184,19 @@ export default function HODGrievanceResolution() {
                   <div className="flex justify-end space-x-3 pt-2">
                     <button
                       onClick={() => handleResolve(g.id, 'Rejected', g.studentName)}
-                      className="px-4 py-2 rounded-full bg-rose-50 hover:bg-rose-100 text-rose-700 text-xs font-bold border border-rose-200 transition flex items-center space-x-1.5 shadow-sm"
+                      disabled={resolvingId !== null}
+                      className="px-4 py-2 rounded-full bg-rose-50 hover:bg-rose-100 disabled:opacity-50 disabled:cursor-not-allowed text-rose-700 text-xs font-bold border border-rose-200 transition flex items-center space-x-1.5 shadow-sm"
                     >
                       <XCircle className="h-4 w-4" />
-                      <span>Decline Request</span>
+                      <span>{resolvingId === g.id ? 'Processing...' : 'Decline Request'}</span>
                     </button>
                     <button
                       onClick={() => handleResolve(g.id, 'Granted', g.studentName)}
-                      className="px-4 py-2 rounded-full bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shadow-md shadow-emerald-600/20 transition flex items-center space-x-1.5"
+                      disabled={resolvingId !== null}
+                      className="px-4 py-2 rounded-full bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 disabled:cursor-not-allowed text-white text-xs font-bold shadow-md shadow-emerald-600/20 transition flex items-center space-x-1.5"
                     >
                       <CheckCircle2 className="h-4 w-4" />
-                      <span>Approve & Grant Attendance</span>
+                      <span>{resolvingId === g.id ? 'Processing...' : 'Approve & Grant Attendance'}</span>
                     </button>
                   </div>
                 )}

@@ -9,10 +9,20 @@ const nextConfig: NextConfig = {
     "10.41.253.38",
     "10.*",
     "192.168.*",
+    "172.*",
+    "*.local",
+    "*.ngrok-free.dev",
     "localhost",
     "127.0.0.1",
   ],
-  /* config options here */
+  async rewrites() {
+    return [
+      {
+        source: '/api/:path*',
+        destination: 'http://127.0.0.1:8000/api/:path*',
+      },
+    ];
+  },
 };
 
 export default nextConfig;

@@ -136,11 +136,45 @@ export default function AdminTimetablePage() {
     setTimeout(() => setNotice(null), 5000);
   };
 
+  const findBranchProgram = (branchName: string) => {
+    if (!branchName) return null;
+    if (branchPrograms[branchName]) return branchPrograms[branchName];
+    const norm = branchName.trim().toLowerCase();
+    for (const [k, v] of Object.entries(branchPrograms)) {
+      if (
+        k.trim().toLowerCase() === norm ||
+        (v?.program_name && String(v.program_name).trim().toLowerCase() === norm) ||
+        (v?.program_code && String(v.program_code).trim().toLowerCase() === norm)
+      ) {
+        return v;
+      }
+    }
+    return null;
+  };
+
   const availableSemesters = useMemo(() => {
-    const bp = branchPrograms[selectedBranch];
+    const bp = findBranchProgram(selectedBranch);
     if (bp && Array.isArray(bp.semesters) && bp.semesters.length > 0) return bp.semesters as number[];
     return [1, 2, 3, 4, 5, 6, 7, 8];
   }, [branchPrograms, selectedBranch]);
+
+  const availableSections = useMemo(() => {
+    const bp = findBranchProgram(selectedBranch);
+    if (bp && Array.isArray(bp.sections) && bp.sections.length > 0) return bp.sections as string[];
+    return sections;
+  }, [branchPrograms, selectedBranch, sections]);
+
+  useEffect(() => {
+    if (availableSemesters.length > 0 && !availableSemesters.includes(selectedSemester)) {
+      setSelectedSemester(availableSemesters[0]);
+    }
+  }, [availableSemesters, selectedSemester]);
+
+  useEffect(() => {
+    if (availableSections.length > 0 && !availableSections.includes(selectedSection)) {
+      setSelectedSection(availableSections[0]);
+    }
+  }, [availableSections, selectedSection]);
 
   const filteredSubjects = useMemo(() => {
     return subjects.filter(
@@ -152,36 +186,37 @@ export default function AdminTimetablePage() {
     );
   }, [subjects, selectedBranch, selectedSemester]);
 
-  useEffect(() => {
-    const loadMetadata = async () => {
-      try {
-        const [metaRes, subjRes, teachRes] = await Promise.all([
-          authFetchWithRetry(`${API_BASE_URL}/attendance/departments-meta`),
-          authFetchWithRetry(`${API_BASE_URL}/management/crud/subjects`),
-          authFetchWithRetry(`${API_BASE_URL}/management/crud/teachers`),
-        ]);
-        if (metaRes.ok) {
-          const m = await metaRes.json();
-          if (Array.isArray(m.branches) && m.branches.length > 0) {
-            setBranches(m.branches);
-            setSelectedBranch((prev) => (prev && m.branches.includes(prev) ? prev : m.branches[0]));
-          }
-          if (m.branch_programs) setBranchPrograms(m.branch_programs);
-          if (Array.isArray(m.sections) && m.sections.length > 0) setSections(m.sections);
-          if (Array.isArray(m.subjects) && m.subjects.length > 0) setSubjects(m.subjects);
+  const loadMetadata = async () => {
+    try {
+      const [metaRes, subjRes, teachRes] = await Promise.all([
+        authFetchWithRetry(`${API_BASE_URL}/attendance/departments-meta`, { cache: 'no-store' }),
+        authFetchWithRetry(`${API_BASE_URL}/management/crud/subjects`),
+        authFetchWithRetry(`${API_BASE_URL}/management/crud/teachers`),
+      ]);
+      if (metaRes.ok) {
+        const m = await metaRes.json();
+        if (Array.isArray(m.branches) && m.branches.length > 0) {
+          setBranches(m.branches);
+          setSelectedBranch((prev) => (prev && m.branches.includes(prev) ? prev : m.branches[0]));
         }
-        if (subjRes.ok) {
-          const sj = await subjRes.json();
-          if (Array.isArray(sj.subjects) && sj.subjects.length > 0) setSubjects(sj.subjects);
-        }
-        if (teachRes.ok) {
-          const tj = await teachRes.json();
-          if (Array.isArray(tj.teachers)) setTeachers(tj.teachers);
-        }
-      } catch {
-        showNotice('error', 'Unable to load institutional metadata.');
+        if (m.branch_programs) setBranchPrograms(m.branch_programs);
+        if (Array.isArray(m.sections) && m.sections.length > 0) setSections(m.sections);
+        if (Array.isArray(m.subjects) && m.subjects.length > 0) setSubjects(m.subjects);
       }
-    };
+      if (subjRes.ok) {
+        const sj = await subjRes.json();
+        if (Array.isArray(sj.subjects) && sj.subjects.length > 0) setSubjects(sj.subjects);
+      }
+      if (teachRes.ok) {
+        const tj = await teachRes.json();
+        if (Array.isArray(tj.teachers)) setTeachers(tj.teachers);
+      }
+    } catch {
+      showNotice('error', 'Unable to load institutional metadata.');
+    }
+  };
+
+  useEffect(() => {
     loadMetadata();
   }, []);
 
@@ -220,8 +255,9 @@ export default function AdminTimetablePage() {
   }, [selectedBranch, selectedSemester, selectedSection, applyInstitutionWide]);
 
   useLiveSyncRefresh(() => {
+    loadMetadata();
     fetchConfigAndTimetable();
-  }, ['timetable', 'operations', 'calendar']);
+  }, ['timetable', 'operations', 'calendar', 'departments', 'directory']);
 
   const handleSaveConfig = async (applyToExisting: boolean) => {
     if (!selectedBranch && !applyInstitutionWide) return;
@@ -459,9 +495,6 @@ export default function AdminTimetablePage() {
                 <h1 className="text-lg font-extrabold text-stone-900">
                   Institution Lecture Duration & Timetable Control
                 </h1>
-                <p className="text-xs text-stone-500 mt-0.5">
-                  Configure lecture period length (40, 45, 50, 60 min or custom) per department or institution-wide.
-                </p>
               </div>
             </div>
             <label className="inline-flex items-center space-x-2 text-xs font-bold text-stone-700 bg-stone-50 border border-stone-200 px-3 py-1.5 rounded-xl cursor-pointer">
@@ -471,7 +504,7 @@ export default function AdminTimetablePage() {
                 onChange={(e) => setApplyInstitutionWide(e.target.checked)}
                 className="rounded border-stone-300"
               />
-              <span>All Departments (Campus-Wide Default)</span>
+              <span>All Departments</span>
             </label>
           </div>
 
@@ -655,7 +688,7 @@ export default function AdminTimetablePage() {
                 onChange={(e) => setSelectedSection(e.target.value)}
                 className="w-full bg-stone-50 border border-stone-200 rounded-2xl px-3.5 py-2.5 text-xs font-semibold text-stone-800"
               >
-                {sections.map((sec) => (
+                {availableSections.map((sec) => (
                   <option key={sec} value={sec}>Section {sec}</option>
                 ))}
               </select>
@@ -948,7 +981,7 @@ export default function AdminTimetablePage() {
                 <div>
                   <label className="block text-[10px] font-bold uppercase tracking-wider text-stone-400 mb-1">Sub-Batch</label>
                   <select value={slotSubBatch} onChange={(e) => setSlotSubBatch(e.target.value)} className="w-full bg-stone-50 border border-stone-200 rounded-xl px-3 py-2 text-xs font-semibold text-stone-800">
-                    {['All', 'A1', 'A2', 'A3', 'B1', 'B2'].map((sb) => (
+                    {Array.from(new Set(['All', ...availableSections.flatMap((sec) => [`${sec}1`, `${sec}2`, `${sec}3`]), ...(slotSubBatch ? [slotSubBatch] : [])])).map((sb) => (
                       <option key={sb} value={sb}>{sb}</option>
                     ))}
                   </select>

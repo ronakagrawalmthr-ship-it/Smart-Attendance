@@ -51,7 +51,7 @@ export default function HODDefaultersPage() {
               attendance_pct: pct,
               phone: d.phone || '',
               parent_email: d.parent_email || d.email || '',
-              status: pct < 65 ? 'Critical (<65%)' : 'Low (65-75%)'
+              status: pct < Math.max(0, threshold - 10) ? `Critical (<${Math.max(0, threshold - 10)}%)` : `Below ${threshold}%`
             };
           });
           // Sort strictly by roll number in ascending order
@@ -101,10 +101,11 @@ export default function HODDefaultersPage() {
         }
         fetchAlertLogs();
       } else {
-        setNotificationSent(`HOD Official Warning dispatched to guardian of ${name} (${roll}).`);
+        const err = await res.json().catch(() => ({}));
+        setNotificationSent(`Error: ${err?.detail || `Could not dispatch notice to guardian of ${name} (${roll}).`}`);
       }
     } catch {
-      setNotificationSent(`Dispatched warning notice to guardian of ${name} (${roll}).`);
+      setNotificationSent(`Error: Network error while dispatching notice to guardian of ${name} (${roll}).`);
     } finally {
       setDispatching(false);
       setTimeout(() => setNotificationSent(null), 4500);
@@ -138,10 +139,11 @@ export default function HODDefaultersPage() {
         }
         fetchAlertLogs();
       } else {
-        setNotificationSent(`Department-wide attendance warning emails broadcasted to student guardians.`);
+        const err = await res.json().catch(() => ({}));
+        setNotificationSent(`Error: ${err?.detail || 'Failed to broadcast department warning notices.'}`);
       }
     } catch {
-      setNotificationSent(`Broadcasted attendance warning emails to all department defaulters.`);
+      setNotificationSent(`Error: Network error while broadcasting department warning emails.`);
     } finally {
       setDispatching(false);
       setTimeout(() => setNotificationSent(null), 4500);
@@ -206,7 +208,7 @@ export default function HODDefaultersPage() {
     }
     const finalPhone = cleanPhone.length === 10 ? '91' + cleanPhone : cleanPhone;
     const currentDept = typeof window !== 'undefined' ? localStorage.getItem('hod_department') || 'Department' : 'Department';
-    const msg = `🚨 *${(institutionName || 'UNIVERSITY').toUpperCase()} ATTENDANCE ALERT*\n\nDear Parent/Guardian,\nYour child *${name}* (Roll: *${roll}*) was marked *ABSENT* for classes today.\n\n⚠️ *Overall Attendance:* ${pct.toFixed(1)}%\n⚠️ *Status:* Attendance Alert (Below 75%)\n\nPlease make sure your child attends upcoming classes so they stay eligible for semester exams.\n\n— *${currentDept} Office*`;
+    const msg = `🚨 *${(institutionName || 'UNIVERSITY').toUpperCase()} ATTENDANCE ALERT*\n\nDear Parent/Guardian,\nYour child *${name}* (Roll: *${roll}*) was marked *ABSENT* for classes today.\n\n⚠️ *Overall Attendance:* ${pct.toFixed(1)}%\n⚠️ *Status:* Attendance Alert (Below ${threshold}%)\n\nPlease make sure your child attends upcoming classes so they stay eligible for semester exams.\n\n— *${currentDept} Office*`;
     const encoded = encodeURIComponent(msg);
     const waUrl = `https://wa.me/${finalPhone}?text=${encoded}`;
     window.open(waUrl, '_blank');
@@ -324,7 +326,46 @@ export default function HODDefaultersPage() {
             <span className="text-xs text-stone-400 font-mono">1-Click WhatsApp & Email Alerts</span>
           </div>
 
-          <div className="overflow-x-auto">
+          {/* Mobile Cards (< md) */}
+          <div className="md:hidden grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+            {defaulters.map((d) => (
+              <div key={d.roll_number} className="rounded-2xl bg-stone-50/80 border border-stone-200/80 p-3.5 space-y-2.5">
+                <div className="flex items-start justify-between gap-2">
+                  <div className="min-w-0">
+                    <p className="text-xs font-bold text-stone-900 truncate">{d.name}</p>
+                    <p className="text-[10px] text-stone-500 font-mono truncate">{d.roll_number} • Sem {d.semester} (Sec {d.section})</p>
+                  </div>
+                  <span className="font-extrabold text-xs px-2.5 py-0.5 rounded-full bg-rose-100 text-rose-700 font-mono shrink-0">
+                    {(Number(d.attendance_pct) || 0).toFixed(1)}%
+                  </span>
+                </div>
+                <div className="flex items-center justify-between gap-2 pt-1">
+                  <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full border ${(Number(d.attendance_pct) || 0) < 65
+                    ? 'bg-rose-50 text-rose-700 border-rose-200'
+                    : 'bg-amber-50 text-amber-800 border-amber-200'
+                    }`}>
+                    {d.status}
+                  </span>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      onClick={() => handleWhatsAppParent(d.name, d.roll_number, Number(d.attendance_pct) || 0, d.phone)}
+                      className="px-2.5 py-1 rounded-full bg-emerald-50 text-emerald-800 border border-emerald-200 text-[11px] font-bold"
+                    >
+                      💬 WhatsApp
+                    </button>
+                    <button
+                      onClick={() => handleNotifyParent(d.name, d.roll_number, d.parent_email)}
+                      className="px-2.5 py-1 rounded-full bg-white text-stone-700 border border-stone-200 text-[11px] font-semibold"
+                    >
+                      Email
+                    </button>
+                  </div>
+                </div>
+              </div>
+            ))}
+          </div>
+
+          <div className="hidden md:block overflow-x-auto">
             <table className="w-full text-left text-xs">
               <thead>
                 <tr className="border-b border-stone-200 text-stone-500 uppercase tracking-wider font-bold">
@@ -406,7 +447,30 @@ export default function HODDefaultersPage() {
             </button>
           </div>
 
-          <div className="overflow-x-auto">
+          {/* Mobile Cards for Alert Logs (< md) */}
+          <div className="md:hidden space-y-2.5">
+            {alertLogs.length > 0 ? (
+              alertLogs.map((log) => (
+                <div key={log.id} className="rounded-2xl bg-stone-50/80 border border-stone-200/80 p-3.5 space-y-1.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-bold text-stone-900 truncate">{log.student_name} <span className="font-mono text-[10px] text-stone-400">({log.student_roll})</span></span>
+                    <span className="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-900 border border-emerald-300 text-[10px] font-bold shrink-0">✓ {log.status}</span>
+                  </div>
+                  <p className="text-[11px] text-amber-800 font-medium">{log.trigger_reason}</p>
+                  <div className="flex items-center justify-between text-[10px] font-mono text-stone-500">
+                    <span>{log.channel} • {log.parent_phone && log.parent_phone !== 'None' ? log.parent_phone : 'Unlisted'}</span>
+                    <span>{log.timestamp}</span>
+                  </div>
+                </div>
+              ))
+            ) : (
+              <div className="py-6 text-center text-xs text-stone-400">
+                No automated parent dispatches recorded yet.
+              </div>
+            )}
+          </div>
+
+          <div className="hidden md:block overflow-x-auto">
             <table className="w-full text-left text-xs">
               <thead>
                 <tr className="border-b border-stone-200 text-stone-500 uppercase tracking-wider font-bold">

@@ -22,7 +22,7 @@ if exist "%APPDATA%\npm\node_modules\ngrok\bin\ngrok.exe" (
 ) else if exist "%APPDATA%\npm\node_modules\@expo\ngrok\node_modules\@expo\ngrok-bin-win32-x64\ngrok.exe" (
     set "NGROK_BIN=%APPDATA%\npm\node_modules\@expo\ngrok\node_modules\@expo\ngrok-bin-win32-x64\ngrok.exe"
 )
-start "Smart Attendance - Ngrok Dedicated Cloud Tunnel" cmd /k "title Smart Attendance - Ngrok Dedicated Cloud Tunnel & \"%NGROK_BIN%\" http 8000 --url=monika-monohydroxy-jimmy.ngrok-free.dev --host-header=rewrite"
+start "Smart Attendance - Ngrok Cloud Tunnel" cmd /k "title Smart Attendance - Ngrok Cloud Tunnel && "%NGROK_BIN%" http 8000 --url=monika-monohydroxy-jimmy.ngrok-free.dev --host-header=rewrite"
 
 echo Waiting 2 seconds for tunnel sync...
 ping 127.0.0.1 -n 3 >nul

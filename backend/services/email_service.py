@@ -61,7 +61,11 @@ def send_system_email(
             msg["To"] = ", ".join(recipients)
             msg.attach(MIMEText(html_content, "html"))
 
-            with smtplib.SMTP_SSL(smtp_host, smtp_port, timeout=12) as server:
+            with (smtplib.SMTP_SSL(smtp_host, smtp_port, timeout=12) if smtp_port == 465 else smtplib.SMTP(smtp_host, smtp_port, timeout=12)) as server:
+                if smtp_port != 465:
+                    server.ehlo()
+                    server.starttls()
+                    server.ehlo()
                 server.login(smtp_user, clean_pass)
                 server.sendmail(smtp_user, recipients, msg.as_string())
 
@@ -71,13 +75,17 @@ def send_system_email(
             smtp_err = str(e)
             logger.warning("Email dispatch to %s failed via SMTP: %s", recipients, smtp_err)
             # Fall through to Resend fallback
+    else:
+        smtp_err = None
 
     # 2. Fallback: Resend API
     resend_key = os.environ.get("RESEND_API_KEY")
+    resend_err = None
     if resend and resend_key:
         try:
             resend.api_key = resend_key
-            from_sender = f"{sender_name} <onboarding@resend.dev>"
+            from_addr = (os.environ.get("RESEND_FROM_EMAIL") or "onboarding@resend.dev").strip()
+            from_sender = f"{sender_name} <{from_addr}>"
             
             for recipient in recipients:
                 resend.Emails.send({
@@ -92,8 +100,12 @@ def send_system_email(
             resend_err = str(e)
             logger.warning("Email dispatch to %s failed via Resend: %s", recipients, resend_err)
 
-    # If Resend failed and no SMTP was configured
+    # Return actual downstream failure details rather than a hardcoded sandbox string
+    if resend_err:
+        return False, f"Email delivery failed via Resend: {resend_err}"
+    if smtp_err:
+        return False, f"Email delivery failed via SMTP: {smtp_err}"
     if resend_key:
-        return False, "Resend sandbox delivery restricted to verified account owner email."
+        return False, "Resend SDK is not installed or unavailable."
     
     return False, "No email provider configured (set RESEND_API_KEY or SMTP_USER/SMTP_PASSWORD in .env)."

@@ -9,6 +9,9 @@ echo.
 echo Starting all backend, frontend, ngrok tunnel, and mobile services...
 echo.
 
+echo Clearing any previous Smart Attendance ports (3000-3003, 8000, 8081)...
+powershell -NoProfile -Command "Get-NetTCPConnection -LocalPort 8000,8081,3000,3001,3002,3003 -ErrorAction SilentlyContinue | Select-Object -ExpandProperty OwningProcess -Unique | ForEach-Object { Stop-Process -Id $_ -Force -ErrorAction SilentlyContinue }" >nul 2>&1
+
 :: 1. Start Backend Server (FastAPI on Port 8000)
 echo [1/7] Booting Central Backend & AI Biometrics Engine (Port 8000)...
 start "Smart Attendance - Backend API (8000)" "%~dp0start_backend.bat"

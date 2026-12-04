@@ -12,7 +12,7 @@ import AppleDeluxeShell from '@/components/AppleDeluxeShell';
 export default function GrievanceDesk() {
   const [sessionId, setSessionId] = useState('1');
   const [subjectName, setSubjectName] = useState('');
-  const [date, setDate] = useState(() => getTodayISTString());
+  const [date, setDate] = useState('');
   const [reason, setReason] = useState('');
   const [documentUrl, setDocumentUrl] = useState<string | null>(null);
   const [documentName, setDocumentName] = useState<string | null>(null);
@@ -104,6 +104,7 @@ export default function GrievanceDesk() {
   };
 
   useEffect(() => {
+    setDate(prev => prev || getTodayISTString());
     fetchStudentContext();
     fetchPastGrievances();
   }, []);
@@ -239,7 +240,7 @@ export default function GrievanceDesk() {
                 />
               </div>
 
-              <div className="grid grid-cols-2 gap-4">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
                   <label className="block text-xs font-semibold text-stone-600 mb-2">
                     Session Date
@@ -281,26 +282,61 @@ export default function GrievanceDesk() {
               {/* Document Proof Attachment */}
               <div>
                 <label className="block text-xs font-semibold text-stone-600 mb-2">
+                  Supporting Document Proof (Optional — PDF, PNG, JPG, max 5MB)
+                </label>
+                {!documentName ? (
+                  <label className="flex items-center justify-center gap-2 w-full px-4 py-3 rounded-2xl border border-dashed border-stone-300 bg-stone-50/70 hover:bg-stone-100/80 text-stone-600 text-xs font-semibold cursor-pointer transition">
+                    <Upload className="h-4 w-4 text-stone-500" />
+                    <span>Attach Medical / On-Duty Proof</span>
+                    <input
+                      type="file"
+                      accept="image/*,.pdf"
+                      onChange={handleFileChange}
+                      className="sr-only"
+                    />
+                  </label>
+                ) : (
+                  <div className="flex items-center justify-between px-4 py-2.5 rounded-2xl bg-blue-50 border border-blue-200/80 text-xs">
+                    <span className="flex items-center gap-2 text-blue-900 font-semibold truncate">
+                      <Paperclip className="h-3.5 w-3.5 text-blue-600 shrink-0" />
+                      <span className="truncate">{documentName}</span>
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => { setDocumentName(null); setDocumentUrl(null); }}
+                      className="text-blue-600 hover:text-blue-900 p-1 rounded-lg"
+                      title="Remove attachment"
+                    >
+                      <X className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              {/* Session Reference */}
+              <div>
+                <label className="block text-xs font-semibold text-stone-600 mb-2">
                   Session to Dispute
                 </label>
                 {recentSessions.length > 0 ? (
-                  <select
+                  <AppleSelect
                     value={sessionId}
-                    onChange={(e) => {
-                      setSessionId(e.target.value);
-                      const matched = recentSessions.find(s => String(s.session_id || s.id) === e.target.value);
+                    onChange={(val) => {
+                      setSessionId(val);
+                      const matched = recentSessions.find(s => String(s.session_id || s.id) === val);
                       if (matched && matched.date) setDate(matched.date);
                       if (matched && (matched.subject || matched.subject_name)) setSubjectName(matched.subject || matched.subject_name);
                     }}
-                    className="w-full px-4 py-2.5 rounded-2xl bg-stone-50/80 border border-stone-200/80 text-stone-900 text-xs font-medium focus:outline-none focus:bg-white focus:border-stone-400 transition"
-                  >
-                    <option value="">Select past session...</option>
-                    {recentSessions.map((s: any) => (
-                      <option key={s.session_id || s.id} value={s.session_id || s.id}>
-                        {s.date} - {s.subject_name || s.subject || `Session #${s.session_id || s.id}`} ({s.is_present ? 'Present' : 'Absent'})
-                      </option>
-                    ))}
-                  </select>
+                    placeholder="Select past session..."
+                    options={[
+                      { value: '', label: 'Select past session...', badge: 'Optional' },
+                      ...recentSessions.map((s: any) => ({
+                        value: String(s.session_id || s.id),
+                        label: `${s.date} - ${s.subject_name || s.subject || `Session #${s.session_id || s.id}`}`,
+                        badge: s.is_present ? 'Present' : 'Absent'
+                      }))
+                    ]}
+                  />
                 ) : (
                   <input
                     type="text"

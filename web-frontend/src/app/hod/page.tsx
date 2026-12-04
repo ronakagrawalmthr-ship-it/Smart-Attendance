@@ -240,7 +240,7 @@ export default function HODDashboard() {
 
       const res = await fetch(`${API_BASE_URL}/management/defaulters/notify`, {
         method: 'POST',
-        headers,
+        headers: { ...headers, 'ngrok-skip-browser-warning': 'true' },
         body: JSON.stringify({
           branch: ttBranch || 'All',
           threshold: 75.0,
@@ -251,10 +251,10 @@ export default function HODDashboard() {
       if (res.ok) {
         showNotice(`✓ Warning notice dispatched to ${student.name} (${student.roll_number}) via email.`, 'success');
       } else {
-        showNotice(data.detail || `Warning notice logged for ${student.name} (${student.roll_number}).`, 'success');
+        showNotice(data.detail || `Failed to dispatch warning notice for ${student.name} (${student.roll_number}).`, 'error');
       }
     } catch {
-      showNotice(`Warning notice recorded for ${student.name} (${student.roll_number}).`, 'success');
+      showNotice(`Network error while sending warning notice for ${student.name} (${student.roll_number}).`, 'error');
     }
   };
 
@@ -317,10 +317,13 @@ export default function HODDashboard() {
     e.preventDefault();
     if (!holidayDate || !holidayReason) return;
     try {
-      const token = typeof window !== 'undefined' ? (localStorage.getItem('hod_token') || localStorage.getItem('token') || '') : '';
+      const token = typeof window !== 'undefined' ? (localStorage.getItem('hod_token') || localStorage.getItem('admin_token') || localStorage.getItem('token') || '') : '';
       const res = await fetch(`${API_BASE_URL}/management/holiday?holiday_date=${holidayDate}&reason=${encodeURIComponent(holidayReason)}`, {
         method: 'POST',
-        headers: token ? { 'Authorization': `Bearer ${token}` } : {}
+        headers: {
+          'ngrok-skip-browser-warning': 'true',
+          ...(token ? { 'Authorization': `Bearer ${token}` } : {}),
+        },
       });
       if (!res.ok) {
         const err = await res.json().catch(() => ({}));
@@ -339,10 +342,13 @@ export default function HODDashboard() {
     if (!confirm("Are you sure you want to initialize semester archiving? This will freeze records.")) return;
     setIsArchiving(true);
     try {
-      const token = typeof window !== 'undefined' ? (localStorage.getItem('admin_token') || localStorage.getItem('token') || '') : '';
+      const token = typeof window !== 'undefined' ? (localStorage.getItem('admin_token') || localStorage.getItem('hod_token') || localStorage.getItem('token') || '') : '';
       const res = await fetch(`${API_BASE_URL}/management/archive`, {
         method: 'POST',
-        headers: token ? { 'Authorization': `Bearer ${token}` } : {}
+        headers: {
+          'ngrok-skip-browser-warning': 'true',
+          ...(token ? { 'Authorization': `Bearer ${token}` } : {}),
+        },
       });
       if (!res.ok) {
         const err = await res.json().catch(() => ({}));
@@ -358,18 +364,30 @@ export default function HODDashboard() {
   };
 
   const exportHODReport = () => {
-    const csvContent = "data:text/csv;charset=utf-8,"
+    const safeCell = (v: any) => {
+      const s = String(v ?? '');
+      const neutralized = /^[=+\-@\t\r]/.test(s) ? `'${s}` : s;
+      return `"${neutralized.replace(/"/g, '""')}"`;
+    };
+    const csvContent = "\uFEFF"
       + "Roll Number,Student Name,Section,Attendance %\n"
-      + defaultersList.map(d => `${d.roll_number},"${d.name}",${d.section},${d.attendance_pct}%`).join("\n");
-    const encodedUri = encodeURI(csvContent);
+      + defaultersList.map(d => [
+        safeCell(d.roll_number),
+        safeCell(d.name),
+        safeCell(d.section),
+        safeCell(`${d.attendance_pct}%`)
+      ].join(',')).join("\n");
+    const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
     const link = document.createElement("a");
-    link.setAttribute("href", encodedUri);
+    link.href = url;
     const deptPrefix = (typeof window !== 'undefined' && localStorage.getItem('hod_department')) || ttBranch || 'Department';
     const istDate = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata' }).format(new Date());
     link.setAttribute("download", `${deptPrefix.replace(/\s+/g, '_')}_Report_${istDate}.csv`);
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
     setAdminNotice("Department Attendance report downloaded successfully.");
   };
 
@@ -733,7 +751,29 @@ export default function HODDashboard() {
               <h2 className="text-lg font-bold flex items-center text-rose-600">
                 <AlertTriangle className="mr-2 h-5 w-5" /> Critical Defaulters (&lt; 75%)
               </h2>
-              <div className="bg-white/90 border border-stone-200/80 rounded-3xl overflow-x-auto shadow-sm">
+              {/* Mobile Cards (< md) */}
+              <div className="md:hidden space-y-2.5">
+                {defaultersList.length === 0 ? (
+                  <div className="bg-white/90 border border-stone-200/80 rounded-3xl p-6 text-center text-xs text-stone-400 shadow-sm">
+                    No defaulters below 75% cutoff. All students meet compliance!
+                  </div>
+                ) : (
+                  defaultersList.map((d, i) => (
+                    <div key={i} className="bg-white/90 border border-stone-200/80 rounded-2xl p-3.5 shadow-sm flex items-center justify-between gap-2">
+                      <div className="min-w-0">
+                        <p className="text-xs font-bold text-stone-900 truncate">{d.name}</p>
+                        <p className="text-[10px] font-mono text-stone-500">{d.roll_number} • Sec {d.section}</p>
+                      </div>
+                      <div className="flex items-center gap-2 shrink-0">
+                        <span className="text-xs font-extrabold text-rose-600 font-mono">{d.attendance_pct}%</span>
+                        <button onClick={() => handleSendIndividualWarning(d)} className="text-[11px] bg-rose-50 text-rose-700 border border-rose-200 px-2.5 py-1 rounded-xl font-bold hover:bg-rose-100 transition cursor-pointer">Warn</button>
+                      </div>
+                    </div>
+                  ))
+                )}
+              </div>
+
+              <div className="hidden md:block bg-white/90 border border-stone-200/80 rounded-3xl overflow-x-auto shadow-sm">
                 <table className="w-full text-left text-xs text-stone-600">
                   <thead className="bg-stone-50 text-[10px] uppercase font-bold tracking-wider text-stone-500 border-b border-stone-100">
                     <tr>
