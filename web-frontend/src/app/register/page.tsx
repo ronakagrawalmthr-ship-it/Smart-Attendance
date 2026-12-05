@@ -182,9 +182,11 @@ export default function RegisterStudent() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ email: formData.email.trim(), purpose: 'registration' })
       });
-      const data = await res.json();
-      if (!res.ok) {
-        throw new Error(data.detail || 'Could not send verification code.');
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || (data.delivery_status && data.delivery_status !== 'sent' && !data.otp)) {
+        setOtpSent(false);
+        setOtpMessage(null);
+        throw new Error(data.detail || data.message || 'Could not send verification code. Leave Email blank to register with Roll No. & Password.');
       }
       setOtpSent(true);
       if (data.otp) setOtp(data.otp);

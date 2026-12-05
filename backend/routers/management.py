@@ -4464,6 +4464,7 @@ class AdminSettingsUpdate(BaseModel):
     current_password: Optional[str] = None
     new_password: Optional[str] = None
     helpify_ai: Optional[Dict[str, str]] = None
+    email_delivery: Optional[Dict[str, str]] = None
 
 DEFAULT_ADMIN_CONFIG = {
     "institution_name": "National Institute of Advanced Engineering & Technology",
@@ -4482,6 +4483,16 @@ def _get_helpify_status_safe(db: Session) -> Dict[str, Any]:
     except Exception:
         return {"any_llm_configured": False}
 
+def _get_email_status_safe(db: Session) -> Dict[str, Any]:
+    try:
+        try:
+            from ..services.email_service import get_email_provider_status
+        except (ImportError, ValueError):
+            from services.email_service import get_email_provider_status
+        return get_email_provider_status(db)
+    except Exception:
+        return {"any_email_configured": False}
+
 @router.get("/admin/settings")
 def get_admin_settings(
     db: Session = Depends(database.get_db),
@@ -4495,6 +4506,7 @@ def get_admin_settings(
 
     inst_setting = db.query(models.SystemSetting).filter(models.SystemSetting.key == "institution_name").first()
     inst_name = inst_setting.value if inst_setting and inst_setting.value else cfg.get("institution_name", "Institution")
+    email_stat = _get_email_status_safe(db)
 
     return {
         "admin_name": admin_name,
@@ -4503,9 +4515,10 @@ def get_admin_settings(
         "current_term": cfg.get("current_term", DEFAULT_ADMIN_CONFIG["current_term"]),
         "global_attendance_threshold": cfg.get("global_attendance_threshold", 75.0),
         "consecutive_absent_alert": cfg.get("consecutive_absent_alert", 3),
-        "resend_status": "Operational",
+        "resend_status": "Operational" if email_stat.get("any_email_configured") else "Not Configured",
         "database_engine": "SQLite Relational Storage",
         "helpify_ai": _get_helpify_status_safe(db),
+        "email_delivery": email_stat,
     }
 
 @router.put("/admin/settings")
@@ -4594,6 +4607,28 @@ def update_admin_settings(
                 elif k.endswith("_url") or k.endswith("_model"):
                     ai_cfg[k] = clean_v
         set_db_setting(db, "helpify_ai_config", ai_cfg)
+
+    if data.email_delivery and isinstance(data.email_delivery, dict):
+        allowed_email_keys = {
+            "smtp_user",
+            "smtp_password",
+            "smtp_host",
+            "smtp_port",
+            "resend_api_key",
+            "resend_from_email",
+        }
+        email_cfg = get_db_setting(db, "email_delivery_config", {})
+        if not isinstance(email_cfg, dict):
+            email_cfg = {}
+        for k, v in data.email_delivery.items():
+            if k in allowed_email_keys and v is not None:
+                clean_v = str(v).strip()
+                if k in ("smtp_password", "resend_api_key"):
+                    if clean_v and "••••" not in clean_v:
+                        email_cfg[k] = clean_v
+                else:
+                    email_cfg[k] = clean_v
+        set_db_setting(db, "email_delivery_config", email_cfg)
 
     db.commit()
     

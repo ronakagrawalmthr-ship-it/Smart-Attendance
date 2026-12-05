@@ -167,14 +167,26 @@ app.include_router(calendar.router, prefix="/api")
 @app.get("/health")
 @app.get("/api/health")
 def read_root():
-    resend_key = os.getenv("RESEND_API_KEY", "")
-    has_email = bool(resend_key and resend_key != "re_mock_key_for_dev")
+    try:
+        from services.email_service import get_email_provider_status
+        email_stat = get_email_provider_status()
+        if email_stat.get("smtp_configured"):
+            email_label = "Active (SMTP)"
+        elif email_stat.get("resend_configured"):
+            email_label = "Active (Resend)"
+        else:
+            email_label = "Not Configured"
+    except Exception:
+        resend_key = os.getenv("RESEND_API_KEY", "")
+        has_smtp = bool(os.getenv("SMTP_USER") and os.getenv("SMTP_PASSWORD"))
+        has_resend = bool(resend_key and resend_key != "re_mock_key_for_dev")
+        email_label = "Active" if (has_smtp or has_resend) else "Not Configured"
     return {
         "message": "Smart Face-Authentication Attendance API Online",
         "status": "healthy",
         "service": "Smart Attendance API",
         "version": "1.0.0",
-        "email_service": "Active" if has_email else "Configured (System Ready)"
+        "email_service": email_label
     }
 
 if __name__ == "__main__":

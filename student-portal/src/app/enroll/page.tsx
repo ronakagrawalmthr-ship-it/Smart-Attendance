@@ -226,8 +226,10 @@ export default function StudentEnrollment() {
         body: JSON.stringify({ email: formData.email.trim(), purpose: 'registration' })
       });
       const data = await res.json().catch(() => ({}));
-      if (!res.ok) {
-        throw new Error(data.detail || "Failed to send OTP.");
+      if (!res.ok || (data.delivery_status && data.delivery_status !== 'sent' && !data.otp)) {
+        setOtpSent(false);
+        setOtpMessage(null);
+        throw new Error(data.detail || data.message || "Email OTP could not be delivered. Leave Email blank to enroll with Roll No. & Password, or ask admin to configure SMTP.");
       }
       setOtpSent(true);
       if (data.otp) setOtp(data.otp);
@@ -564,47 +566,51 @@ export default function StudentEnrollment() {
 
                 <div>
                   <label className="block text-xs font-semibold text-stone-600 mb-2">
-                    Official Student Email * (OTP Verification Required)
+                    Student Email (Optional — Verify via OTP if provided)
                   </label>
                   <input
                     type="email"
                     name="email"
                     id="email"
                     autoComplete="email"
-                    placeholder="e.g. student@university.edu"
+                    placeholder="e.g. student@university.edu (or leave blank)"
                     value={formData.email}
                     onChange={handleInputChange}
                     className="w-full px-4 py-2.5 rounded-2xl bg-stone-50/80 border border-stone-200/80 text-stone-900 text-xs font-medium placeholder-stone-400 focus:outline-none focus:bg-white focus:border-stone-400 transition mb-2"
                   />
-                  <div className="flex items-center gap-2 mb-3">
-                    <button
-                      type="button"
-                      onClick={handleSendOtp}
-                      disabled={isSendingOtp || !formData.email}
-                      className="px-3.5 py-1.5 rounded-xl bg-stone-900 hover:bg-stone-800 disabled:opacity-50 text-white text-xs font-semibold transition"
-                    >
-                      {isSendingOtp ? 'Sending OTP...' : otpSent ? 'Resend OTP' : 'Send Verification OTP'}
-                    </button>
-                    {otpSent && <span className="text-[11px] text-emerald-600 font-medium">OTP Sent to inbox!</span>}
-                  </div>
-                  {otpMessage && (
-                    <p className="text-[11px] text-emerald-700 bg-emerald-50 p-2 rounded-xl border border-emerald-200 mb-2">
-                      {otpMessage}
-                    </p>
+                  {formData.email.trim().includes('@') && (
+                    <>
+                      <div className="flex items-center gap-2 mb-3">
+                        <button
+                          type="button"
+                          onClick={handleSendOtp}
+                          disabled={isSendingOtp || !formData.email}
+                          className="px-3.5 py-1.5 rounded-xl bg-stone-900 hover:bg-stone-800 disabled:opacity-50 text-white text-xs font-semibold transition"
+                        >
+                          {isSendingOtp ? 'Sending OTP...' : otpSent ? 'Resend OTP' : 'Send Verification OTP'}
+                        </button>
+                        {otpSent && <span className="text-[11px] text-emerald-600 font-medium">OTP Sent to inbox!</span>}
+                      </div>
+                      {otpMessage && (
+                        <p className="text-[11px] text-emerald-700 bg-emerald-50 p-2 rounded-xl border border-emerald-200 mb-2">
+                          {otpMessage}
+                        </p>
+                      )}
+                      <div className="p-3 rounded-2xl bg-stone-100/70 border border-stone-200/70">
+                        <label className="block text-[11px] font-semibold text-stone-700 mb-1">
+                          Enter 6-Digit Email OTP Code <span className="text-emerald-600">*</span>
+                        </label>
+                        <input
+                          type="text"
+                          maxLength={6}
+                          placeholder="e.g. 123456"
+                          value={otp}
+                          onChange={(e) => setOtp(e.target.value.trim())}
+                          className="w-full px-4 py-2 rounded-xl bg-white border border-stone-200 text-stone-900 text-xs font-mono tracking-widest text-center font-bold placeholder-stone-300 focus:outline-none focus:border-emerald-500 transition"
+                        />
+                      </div>
+                    </>
                   )}
-                  <div className="p-3 rounded-2xl bg-stone-100/70 border border-stone-200/70">
-                    <label className="block text-[11px] font-semibold text-stone-700 mb-1">
-                      Enter 6-Digit Email OTP Code <span className="text-emerald-600">*</span>
-                    </label>
-                    <input
-                      type="text"
-                      maxLength={6}
-                      placeholder="e.g. 123456"
-                      value={otp}
-                      onChange={(e) => setOtp(e.target.value.trim())}
-                      className="w-full px-4 py-2 rounded-xl bg-white border border-stone-200 text-stone-900 text-xs font-mono tracking-widest text-center font-bold placeholder-stone-300 focus:outline-none focus:border-emerald-500 transition"
-                    />
-                  </div>
                 </div>
 
                 <div className="grid grid-cols-2 gap-4">

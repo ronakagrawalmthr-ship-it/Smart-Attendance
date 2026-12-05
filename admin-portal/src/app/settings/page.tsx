@@ -53,6 +53,15 @@ export default function AdminSettingsPage() {
   const [freellmApiKey, setFreellmApiKey] = useState('');
   const [freellmModel, setFreellmModel] = useState('');
 
+  // Email & OTP Delivery Configuration
+  const [emailStatus, setEmailStatus] = useState<Record<string, any>>({});
+  const [smtpUser, setSmtpUser] = useState('');
+  const [smtpPassword, setSmtpPassword] = useState('');
+  const [smtpHost, setSmtpHost] = useState('smtp.gmail.com');
+  const [smtpPort, setSmtpPort] = useState('465');
+  const [resendApiKey, setResendApiKey] = useState('');
+  const [resendFromEmail, setResendFromEmail] = useState('');
+
   // Danger Zone States
   const [showWipeModal, setShowWipeModal] = useState(false);
   const [wipeConfirmText, setWipeConfirmText] = useState('');
@@ -132,6 +141,13 @@ export default function AdminSettingsPage() {
           setFreellmUrl(data.helpify_ai.freellm_url || '');
           setFreellmModel(data.helpify_ai.freellm_model || '');
         }
+        if (data.email_delivery && typeof data.email_delivery === 'object') {
+          setEmailStatus(data.email_delivery);
+          if (data.email_delivery.smtp_user) setSmtpUser(data.email_delivery.smtp_user);
+          if (data.email_delivery.smtp_host) setSmtpHost(data.email_delivery.smtp_host);
+          if (data.email_delivery.smtp_port) setSmtpPort(data.email_delivery.smtp_port);
+          if (data.email_delivery.resend_from_email) setResendFromEmail(data.email_delivery.resend_from_email);
+        }
       }
     } catch (err) {
       console.log('Using local/cached admin settings.');
@@ -159,8 +175,8 @@ export default function AdminSettingsPage() {
         setErrorMessage('New password and confirmation do not match.');
         return;
       }
-      if (newPassword.length < 6) {
-        setErrorMessage('New password must be at least 6 characters in length.');
+      if (newPassword.length < 8) {
+        setErrorMessage('New password must be at least 8 characters in length.');
         return;
       }
     }
@@ -204,6 +220,17 @@ export default function AdminSettingsPage() {
       if (freellmModel.trim()) aiPayload.freellm_model = freellmModel.trim();
       if (Object.keys(aiPayload).length > 0) {
         payload.helpify_ai = aiPayload;
+      }
+
+      const emailPayload: Record<string, string> = {};
+      if (smtpUser.trim()) emailPayload.smtp_user = smtpUser.trim();
+      if (smtpPassword.trim()) emailPayload.smtp_password = smtpPassword.trim();
+      if (smtpHost.trim()) emailPayload.smtp_host = smtpHost.trim();
+      if (smtpPort.trim()) emailPayload.smtp_port = smtpPort.trim();
+      if (resendApiKey.trim()) emailPayload.resend_api_key = resendApiKey.trim();
+      if (resendFromEmail.trim()) emailPayload.resend_from_email = resendFromEmail.trim();
+      if (Object.keys(emailPayload).length > 0) {
+        payload.email_delivery = emailPayload;
       }
 
       try {
@@ -704,6 +731,120 @@ export default function AdminSettingsPage() {
                   onChange={(e) => setFreellmModel(e.target.value)}
                   className="w-full rounded-2xl border border-stone-200/80 bg-stone-50/80 py-2.5 px-3 text-xs text-stone-900 placeholder-stone-400 focus:bg-white focus:border-stone-400 focus:outline-none focus:ring-1 focus:ring-stone-400 transition"
                   placeholder="default"
+                />
+              </div>
+            </div>
+          </div>
+        </div>
+
+        {/* Email & OTP Delivery Configuration */}
+        <div id="email-delivery" className="rounded-3xl border border-stone-200/80 bg-white/80 p-6 shadow-sm backdrop-blur-xl space-y-5">
+          <div className="flex flex-wrap items-center justify-between gap-3 pb-4 border-b border-stone-100">
+            <div className="flex items-center space-x-2.5">
+              <Mail className="h-5 w-5 text-indigo-600" />
+              <div>
+                <h2 className="text-sm font-bold text-stone-900">Email &amp; OTP Delivery (Gmail SMTP / Resend)</h2>
+                <p className="text-xs text-stone-500">
+                  Required to deliver student OTP codes and password reset emails to external inboxes. Gmail App Password works free with any recipient.
+                </p>
+              </div>
+            </div>
+            <div className="flex flex-wrap items-center gap-1.5 text-[10px] font-bold">
+              {[
+                { label: 'SMTP', active: emailStatus.smtp_configured },
+                { label: 'Resend', active: emailStatus.resend_configured },
+              ].map((p) => (
+                <span
+                  key={p.label}
+                  className={`px-2.5 py-0.5 rounded-full border ${
+                    p.active
+                      ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                      : 'bg-stone-100 text-stone-500 border-stone-200'
+                  }`}
+                >
+                  {p.label}: {p.active ? 'Active' : 'Not Set'}
+                </span>
+              ))}
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            <div>
+              <label className="block text-xs font-semibold text-stone-600 mb-1.5">
+                SMTP Email / Gmail Address
+              </label>
+              <input
+                type="email"
+                value={smtpUser}
+                onChange={(e) => setSmtpUser(e.target.value)}
+                className="w-full rounded-2xl border border-stone-200/80 bg-stone-50/80 py-2.5 px-3 text-xs text-stone-900 placeholder-stone-400 focus:bg-white focus:border-stone-400 focus:outline-none focus:ring-1 focus:ring-stone-400 transition"
+                placeholder="your-college-email@gmail.com"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold text-stone-600 mb-1.5">
+                SMTP / Gmail 16-Digit App Password
+              </label>
+              <input
+                type="password"
+                value={smtpPassword}
+                onChange={(e) => setSmtpPassword(e.target.value)}
+                className="w-full rounded-2xl border border-stone-200/80 bg-stone-50/80 py-2.5 px-3 text-xs text-stone-900 placeholder-stone-400 focus:bg-white focus:border-stone-400 focus:outline-none focus:ring-1 focus:ring-stone-400 transition"
+                placeholder={emailStatus.smtp_password_preview ? `Saved: ${emailStatus.smtp_password_preview}` : 'xxxx xxxx xxxx xxxx'}
+              />
+            </div>
+
+            <div className="grid grid-cols-2 gap-2">
+              <div>
+                <label className="block text-xs font-semibold text-stone-600 mb-1.5">
+                  SMTP Host
+                </label>
+                <input
+                  type="text"
+                  value={smtpHost}
+                  onChange={(e) => setSmtpHost(e.target.value)}
+                  className="w-full rounded-2xl border border-stone-200/80 bg-stone-50/80 py-2.5 px-3 text-xs text-stone-900 placeholder-stone-400 focus:bg-white focus:border-stone-400 focus:outline-none focus:ring-1 focus:ring-stone-400 transition"
+                  placeholder="smtp.gmail.com"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-stone-600 mb-1.5">
+                  SMTP Port
+                </label>
+                <input
+                  type="text"
+                  value={smtpPort}
+                  onChange={(e) => setSmtpPort(e.target.value)}
+                  className="w-full rounded-2xl border border-stone-200/80 bg-stone-50/80 py-2.5 px-3 text-xs text-stone-900 placeholder-stone-400 focus:bg-white focus:border-stone-400 focus:outline-none focus:ring-1 focus:ring-stone-400 transition"
+                  placeholder="465"
+                />
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 gap-2">
+              <div>
+                <label className="block text-xs font-semibold text-stone-600 mb-1.5">
+                  Resend API Key (Optional)
+                </label>
+                <input
+                  type="password"
+                  value={resendApiKey}
+                  onChange={(e) => setResendApiKey(e.target.value)}
+                  className="w-full rounded-2xl border border-stone-200/80 bg-stone-50/80 py-2.5 px-3 text-xs text-stone-900 placeholder-stone-400 focus:bg-white focus:border-stone-400 focus:outline-none focus:ring-1 focus:ring-stone-400 transition"
+                  placeholder={emailStatus.resend_preview ? `Saved: ${emailStatus.resend_preview}` : 're_...'}
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-stone-600 mb-1.5">
+                  Resend Verified From Email
+                </label>
+                <input
+                  type="email"
+                  value={resendFromEmail}
+                  onChange={(e) => setResendFromEmail(e.target.value)}
+                  className="w-full rounded-2xl border border-stone-200/80 bg-stone-50/80 py-2.5 px-3 text-xs text-stone-900 placeholder-stone-400 focus:bg-white focus:border-stone-400 focus:outline-none focus:ring-1 focus:ring-stone-400 transition"
+                  placeholder="noreply@yourdomain.com"
                 />
               </div>
             </div>
