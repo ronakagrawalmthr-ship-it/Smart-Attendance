@@ -240,12 +240,10 @@ export default function DefaultersPage() {
         <div className="flex items-center space-x-3">
           <button
             onClick={handleNotifyAll}
-            className="px-4 py-2.5 rounded-2xl bg-stone-900 hover:bg-stone-800 text-white font-medium text-xs shadow-sm transition flex items-center space-x-2"
             disabled={dispatching}
             className="px-4 py-2.5 rounded-2xl bg-stone-900 hover:bg-stone-800 disabled:opacity-50 text-white font-medium text-xs shadow-sm transition flex items-center space-x-2 cursor-pointer"
           >
             <Send className="h-3.5 w-3.5" />
-            <span>Broadcast Warning Notices</span>
             <span>{dispatching ? 'Broadcasting...' : 'Broadcast Warning Notices'}</span>
           </button>
         </div>
@@ -253,10 +251,6 @@ export default function DefaultersPage() {
 
       {/* Notification Toast */}
       {notificationSent && (
-        <motion.div 
-          
-          
-          className="p-4 rounded-2xl bg-emerald-50 border border-emerald-200/80 flex items-center space-x-3 text-emerald-900 text-xs font-semibold shadow-sm"
         <motion.div
           className={`p-4 rounded-2xl border flex items-center space-x-3 text-xs font-semibold shadow-sm ${
             notificationSent.startsWith('Error:')

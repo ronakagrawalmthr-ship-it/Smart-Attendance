@@ -252,7 +252,6 @@ export default function AdminDashboard() {
   const ringOffset = 251.2 * (1 - Math.min(Math.max(turnoutFloat / 100, 0), 1));
 
   const exportCSV = () => {
-    const csvContent = "data:text/csv;charset=utf-8,"
     const safeCell = (v: any) => {
       const s = String(v ?? '');
       const neutralized = /^[=+\-@\t\r]/.test(s) ? `'${s}` : s;
@@ -260,13 +259,10 @@ export default function AdminDashboard() {
     };
     const csvContent = "\uFEFF"
       + "Branch,Total Logs,Present Count,Attendance Percentage\n"
-      + matrices.map(e => `${e.branch},${e.total_logs},${e.present_count},${e.attendance_percentage}%`).join("\n");
-    const encodedUri = encodeURI(csvContent);
-    + matrices.map(e => [safeCell(e.branch), e.total_logs, e.present_count, safeCell(`${e.attendance_percentage}%`)].join(',')).join("\n");
+      + matrices.map(e => [safeCell(e.branch), e.total_logs, e.present_count, safeCell(`${e.attendance_percentage}%`)].join(',')).join("\n");
     const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
     const url = URL.createObjectURL(blob);
     const link = document.createElement("a");
-    link.setAttribute("href", encodedUri);
     link.href = url;
     const istDate = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata' }).format(new Date());
     link.setAttribute("download", `Attendance_Matrix_${istDate}.csv`);
