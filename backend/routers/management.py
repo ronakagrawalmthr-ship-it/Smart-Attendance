@@ -4614,6 +4614,10 @@ def update_admin_settings(
             "smtp_password",
             "smtp_host",
             "smtp_port",
+            "brevo_api_key",
+            "brevo_sender_email",
+            "email_webhook_url",
+            "email_webhook_secret",
             "resend_api_key",
             "resend_from_email",
         }
@@ -4623,7 +4627,7 @@ def update_admin_settings(
         for k, v in data.email_delivery.items():
             if k in allowed_email_keys and v is not None:
                 clean_v = str(v).strip()
-                if k in ("smtp_password", "resend_api_key"):
+                if k in ("smtp_password", "resend_api_key", "brevo_api_key", "email_webhook_secret"):
                     if clean_v and "••••" not in clean_v:
                         email_cfg[k] = clean_v
                 else:

@@ -51,11 +51,16 @@ def _read_db_email_config(db=None) -> Dict[str, str]:
 
 def _resolve_email_credentials(db=None) -> Dict[str, str]:
     db_cfg = _read_db_email_config(db)
+    smtp_user = (os.environ.get("SMTP_USER") or db_cfg.get("smtp_user") or "").strip()
     return {
-        "smtp_user": (os.environ.get("SMTP_USER") or db_cfg.get("smtp_user") or "").strip(),
+        "smtp_user": smtp_user,
         "smtp_password": (os.environ.get("SMTP_PASSWORD") or db_cfg.get("smtp_password") or "").strip(),
         "smtp_host": (os.environ.get("SMTP_HOST") or db_cfg.get("smtp_host") or "smtp.gmail.com").strip(),
         "smtp_port": (os.environ.get("SMTP_PORT") or db_cfg.get("smtp_port") or "465").strip(),
+        "brevo_api_key": (os.environ.get("BREVO_API_KEY") or db_cfg.get("brevo_api_key") or "").strip(),
+        "brevo_sender_email": (os.environ.get("BREVO_SENDER_EMAIL") or db_cfg.get("brevo_sender_email") or smtp_user).strip(),
+        "email_webhook_url": (os.environ.get("EMAIL_WEBHOOK_URL") or db_cfg.get("email_webhook_url") or "").strip(),
+        "email_webhook_secret": (os.environ.get("EMAIL_WEBHOOK_SECRET") or db_cfg.get("email_webhook_secret") or "").strip(),
         "resend_api_key": (os.environ.get("RESEND_API_KEY") or db_cfg.get("resend_api_key") or "").strip(),
         "resend_from_email": (os.environ.get("RESEND_FROM_EMAIL") or db_cfg.get("resend_from_email") or "onboarding@resend.dev").strip(),
     }
@@ -64,6 +69,8 @@ def _resolve_email_credentials(db=None) -> Dict[str, str]:
 def get_email_provider_status(db=None) -> Dict[str, Any]:
     creds = _resolve_email_credentials(db)
     smtp_ok = bool(creds["smtp_user"] and creds["smtp_password"])
+    brevo_ok = bool(creds["brevo_api_key"])
+    webhook_ok = bool(creds["email_webhook_url"])
     resend_key = creds["resend_api_key"]
     resend_ok = bool(resend_key and resend_key != "re_mock_key_for_dev")
     return {
@@ -72,10 +79,14 @@ def get_email_provider_status(db=None) -> Dict[str, Any]:
         "smtp_password_preview": _mask_secret(creds["smtp_password"]) if creds["smtp_password"] else "",
         "smtp_host": creds["smtp_host"],
         "smtp_port": creds["smtp_port"],
+        "brevo_configured": brevo_ok,
+        "brevo_preview": _mask_secret(creds["brevo_api_key"]) if brevo_ok else "",
+        "brevo_sender_email": creds["brevo_sender_email"],
+        "webhook_configured": webhook_ok,
         "resend_configured": resend_ok,
         "resend_preview": _mask_secret(resend_key) if resend_ok else "",
         "resend_from_email": creds["resend_from_email"],
-        "any_email_configured": smtp_ok or resend_ok,
+        "any_email_configured": smtp_ok or brevo_ok or webhook_ok or resend_ok,
     }
 
 try:
@@ -97,6 +108,11 @@ try:
 except ImportError:
     resend = None
 
+try:
+    import httpx
+except ImportError:
+    httpx = None
+
 def send_system_email(
     to_email: Union[str, List[str]],
     subject: str,
@@ -104,10 +120,12 @@ def send_system_email(
     sender_name: str = "Smart Attendance System"
 ) -> Tuple[bool, Optional[str]]:
     """
-    Centralized email delivery engine supporting:
-    1. Resend API (via RESEND_API_KEY)
-    2. SMTP Fallback (e.g. Gmail App Password via SMTP_USER & SMTP_PASSWORD in .env)
-    
+    Centralized email delivery engine supporting HTTPS (port 443) and SMTP:
+    1. Brevo HTTP API (BREVO_API_KEY - works on Render Free Tier)
+    2. HTTPS Email Webhook / Google Apps Script (EMAIL_WEBHOOK_URL - port 443)
+    3. Resend HTTP API (RESEND_API_KEY - port 443)
+    4. Standard SMTP (SMTP_USER & SMTP_PASSWORD - blocked on Render Free Tier, works locally/VPS)
+
     Returns (success: bool, error_message: Optional[str]).
     """
     recipients = [to_email] if isinstance(to_email, str) else to_email
@@ -117,8 +135,92 @@ def send_system_email(
         return False, "No valid recipient email address provided."
 
     creds = _resolve_email_credentials()
+    errors: List[str] = []
 
-    # 1. Primary: Standard SMTP (e.g., Gmail SMTP with App Password)
+    # 1. Brevo HTTP API (port 443 - works on Render Free Tier without custom domain)
+    if creds["brevo_api_key"] and creds["brevo_sender_email"] and httpx:
+        try:
+            r = httpx.post(
+                "https://api.brevo.com/v3/smtp/email",
+                headers={
+                    "api-key": creds["brevo_api_key"],
+                    "Content-Type": "application/json",
+                    "Accept": "application/json",
+                },
+                json={
+                    "sender": {"name": sender_name, "email": creds["brevo_sender_email"]},
+                    "to": [{"email": e} for e in recipients],
+                    "subject": subject,
+                    "htmlContent": html_content,
+                },
+                timeout=12.0,
+            )
+            if 200 <= r.status_code < 300:
+                logger.info("Email dispatched to %s via Brevo HTTPS API", recipients)
+                return True, None
+            errors.append(f"Brevo API ({r.status_code}): {r.text[:180]}")
+        except Exception as e:
+            errors.append(f"Brevo API error: {e}")
+
+    # 2. HTTPS Email Webhook / Google Apps Script relay (port 443)
+    if creds["email_webhook_url"] and httpx:
+        try:
+            payload = {
+                "to": ", ".join(recipients),
+                "recipients": recipients,
+                "subject": subject,
+                "html": html_content,
+                "sender_name": sender_name,
+            }
+            if creds["email_webhook_secret"]:
+                payload["secret"] = creds["email_webhook_secret"]
+            r = httpx.post(
+                creds["email_webhook_url"],
+                json=payload,
+                follow_redirects=True,
+                timeout=15.0,
+            )
+            if 200 <= r.status_code < 300:
+                try:
+                    j = r.json()
+                    if isinstance(j, dict) and j.get("ok") is False:
+                        errors.append(f"Webhook error: {j.get('error') or r.text[:150]}")
+                    else:
+                        logger.info("Email dispatched to %s via HTTPS Webhook", recipients)
+                        return True, None
+                except Exception:
+                    logger.info("Email dispatched to %s via HTTPS Webhook", recipients)
+                    return True, None
+            else:
+                errors.append(f"Webhook ({r.status_code}): {r.text[:150]}")
+        except Exception as e:
+            errors.append(f"Webhook error: {e}")
+
+    # 3. Resend HTTP API (port 443)
+    resend_key = creds["resend_api_key"]
+    if resend and resend_key and resend_key != "re_mock_key_for_dev":
+        try:
+            resend.api_key = resend_key
+            from_addr = (creds["resend_from_email"] or "onboarding@resend.dev").strip()
+            from_sender = f"{sender_name} <{from_addr}>"
+
+            for recipient in recipients:
+                resend.Emails.send({
+                    "from": from_sender,
+                    "to": recipient,
+                    "subject": subject,
+                    "html": html_content
+                })
+            logger.info("Email dispatched to %s via Resend | Subject: %s", recipients, subject)
+            return True, None
+        except Exception as e:
+            resend_err = str(e)
+            if "only send testing emails to your own email address" in resend_err.lower():
+                resend_err = f"{resend_err} (Verify a custom domain in Resend, or use Brevo / Google Apps Script webhook over HTTPS.)"
+            logger.warning("Email dispatch to %s failed via Resend: %s", recipients, resend_err)
+            errors.append(f"Resend: {resend_err}")
+
+    # 4. Standard SMTP (works locally/VPS; blocked on Render Free Tier ports 25/465/587)
     smtp_user = creds["smtp_user"]
     smtp_pass = creds["smtp_password"]
     if smtp_user and smtp_pass:
@@ -126,7 +228,7 @@ def send_system_email(
             clean_pass = smtp_pass.replace(" ", "").strip()
             smtp_host = creds["smtp_host"] or "smtp.gmail.com"
             smtp_port = int(creds["smtp_port"] or 465)
-            
+
             msg = MIMEMultipart("alternative")
             msg["Subject"] = subject
             msg["From"] = f"{sender_name} <{smtp_user}>"
@@ -145,41 +247,14 @@ def send_system_email(
             return True, None
         except Exception as e:
             smtp_err = str(e)
+            if "101" in smtp_err or "network is unreachable" in smtp_err.lower():
+                smtp_err = f"{smtp_err} (Cloud host blocks outbound SMTP ports 465/587; set BREVO_API_KEY or EMAIL_WEBHOOK_URL over HTTPS 443.)"
             logger.warning("Email dispatch to %s failed via SMTP: %s", recipients, smtp_err)
-            # Fall through to Resend fallback
-    else:
-        smtp_err = None
+            errors.append(f"SMTP: {smtp_err}")
 
-    # 2. Fallback: Resend API
-    resend_key = creds["resend_api_key"]
-    resend_err = None
-    if resend and resend_key and resend_key != "re_mock_key_for_dev":
-        try:
-            resend.api_key = resend_key
-            from_addr = (creds["resend_from_email"] or "onboarding@resend.dev").strip()
-            from_sender = f"{sender_name} <{from_addr}>"
-            
-            for recipient in recipients:
-                resend.Emails.send({
-                    "from": from_sender,
-                    "to": recipient,
-                    "subject": subject,
-                    "html": html_content
-                })
-            logger.info("Email dispatched to %s via Resend | Subject: %s", recipients, subject)
-            return True, None
-        except Exception as e:
-            resend_err = str(e)
-            if "only send testing emails to your own email address" in resend_err.lower():
-                resend_err = f"{resend_err} (Verify a custom domain in Resend or configure Gmail SMTP App Password.)"
-            logger.warning("Email dispatch to %s failed via Resend: %s", recipients, resend_err)
-
-    # Return actual downstream failure details rather than a hardcoded sandbox string
-    if resend_err:
-        return False, f"Email delivery failed via Resend: {resend_err}"
-    if smtp_err:
-        return False, f"Email delivery failed via SMTP: {smtp_err}"
+    if errors:
+        return False, "Email delivery failed via " + " | ".join(errors)
     if resend_key and resend_key != "re_mock_key_for_dev":
         return False, "Resend SDK is not installed or unavailable."
-    
-    return False, "No email provider configured (set SMTP_USER/SMTP_PASSWORD or RESEND_API_KEY in Render Environment or Admin Portal Settings)."
+
+    return False, "No email provider configured (set BREVO_API_KEY, EMAIL_WEBHOOK_URL, RESEND_API_KEY, or SMTP credentials)."

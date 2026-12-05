@@ -170,10 +170,14 @@ def read_root():
     try:
         from services.email_service import get_email_provider_status
         email_stat = get_email_provider_status()
-        if email_stat.get("smtp_configured"):
-            email_label = "Active (SMTP)"
+        if email_stat.get("brevo_configured"):
+            email_label = "Active (Brevo HTTPS)"
+        elif email_stat.get("webhook_configured"):
+            email_label = "Active (Webhook HTTPS)"
         elif email_stat.get("resend_configured"):
-            email_label = "Active (Resend)"
+            email_label = "Active (Resend HTTPS)"
+        elif email_stat.get("smtp_configured"):
+            email_label = "Active (SMTP)"
         else:
             email_label = "Not Configured"
     except Exception:
