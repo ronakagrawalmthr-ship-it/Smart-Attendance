@@ -329,8 +329,8 @@ export default function AcademicOperationsPage() {
         <AnimatePresence>
           {toastMessage && (
             <motion.div
-
-
+              initial={{ opacity: 0, y: -12 }}
+              animate={{ opacity: 1, y: 0 }}
               exit={{ opacity: 0, y: -20 }}
               className={`fixed top-16 right-4 sm:right-6 z-50 px-5 py-3 rounded-2xl ${/error|failed|unable|invalid|please select|required/i.test(toastMessage)
                 ? 'bg-rose-600'
@@ -342,16 +342,6 @@ export default function AcademicOperationsPage() {
             </motion.div>
           )}
         </AnimatePresence>
-
-
-        exit={{ opacity: 0, y: -20 }}
-        className="fixed top-16 right-4 sm:right-6 z-50 px-5 py-3 rounded-2xl bg-emerald-600 text-white font-semibold text-xs shadow-2xl flex items-center space-x-2 max-w-[calc(100vw-2rem)]"
-            >
-        <CheckCircle2 className="h-4 w-4" />
-        <span>{toastMessage}</span>
-      </motion.div>
-          )}
-    </AnimatePresence>
 
         {/* Header */ }
   <header className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 border-b border-stone-200/80 pb-6">
@@ -485,18 +475,8 @@ export default function AcademicOperationsPage() {
           </form>
         </div>
 
-        <button
-          type="submit"
-          className="w-full py-3 rounded-2xl bg-stone-900 hover:bg-stone-800 text-white font-bold transition flex items-center justify-center space-x-2 shadow-sm"
-        >
-          <CheckCircle2 className="h-4 w-4 text-stone-300" />
-          <span>Grant Verified OD Attendance</span>
-        </button>
-      </form>
-            </div >
-
-      {/* Audit Records Table */ }
-      < div className = "lg:col-span-2 bg-white/90 border border-stone-200/80 rounded-3xl p-6 space-y-4 shadow-sm backdrop-blur-xl" >
+      {/* Audit Records Table */}
+      <div className="lg:col-span-2 bg-white/90 border border-stone-200/80 rounded-3xl p-6 space-y-4 shadow-sm backdrop-blur-xl">
         <h3 className="font-bold text-stone-900 text-sm flex items-center space-x-2">
           <FileCheck2 className="h-4 w-4 text-emerald-600" />
           <span>Official Duty Leave (OD) Audit Trail</span>
