@@ -165,11 +165,14 @@ def send_system_email(
     # 2. HTTPS Email Webhook / Google Apps Script relay (port 443)
     if creds["email_webhook_url"] and httpx:
         try:
+            import re as _re
+            plain_text = _re.sub(r"\s+", " ", _re.sub(r"<[^>]+>", " ", html_content)).strip()
             payload = {
                 "to": ", ".join(recipients),
                 "recipients": recipients,
                 "subject": subject,
                 "html": html_content,
+                "text": plain_text,
                 "sender_name": sender_name,
             }
             if creds["email_webhook_secret"]:
@@ -223,6 +226,8 @@ def send_system_email(
     smtp_pass = creds["smtp_password"]
     if smtp_user and smtp_pass:
         try:
+            import re as _re
+            plain_text = _re.sub(r"\s+", " ", _re.sub(r"<[^>]+>", " ", html_content)).strip()
             clean_pass = smtp_pass.replace(" ", "").strip()
             smtp_host = creds["smtp_host"] or "smtp.gmail.com"
             smtp_port = int(creds["smtp_port"] or 465)
@@ -231,6 +236,7 @@ def send_system_email(
             msg["Subject"] = subject
             msg["From"] = f"{sender_name} <{smtp_user}>"
             msg["To"] = ", ".join(recipients)
+            msg.attach(MIMEText(plain_text, "plain"))
             msg.attach(MIMEText(html_content, "html"))
 
             with (smtplib.SMTP_SSL(smtp_host, smtp_port, timeout=12) if smtp_port == 465 else smtplib.SMTP(smtp_host, smtp_port, timeout=12)) as server:

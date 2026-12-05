@@ -190,7 +190,7 @@ export default function RegisterStudent() {
       }
       setOtpSent(true);
       if (data.otp) setOtp(data.otp);
-      setOtpMessage(data.message || `Verification code sent to ${formData.email}. Valid for 10 minutes.`);
+      setOtpMessage(`${data.message || `Verification code sent to ${formData.email}.`} Check your Inbox or Spam/Promotions folder.`);
     } catch (err: any) {
       setStatus('error');
       setErrorMessage(err.message || 'Could not send verification code.');

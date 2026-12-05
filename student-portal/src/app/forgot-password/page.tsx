@@ -37,7 +37,7 @@ export default function ForgotPasswordPage() {
         throw new Error(data.detail || data.error || data.message || 'Could not initiate password reset.');
       }
 
-      setStatusMessage(`Verification code sent to your registered address: ${data.email}`);
+      setStatusMessage(`Verification code sent to your registered address: ${data.email}. Please check Inbox as well as Spam/Promotions folder.`);
       if (data.dev_otp) {
         setDevOtp(data.dev_otp);
         setOtp(data.dev_otp); // Prefill for immediate testing convenience

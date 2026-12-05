@@ -233,7 +233,7 @@ export default function StudentEnrollment() {
       }
       setOtpSent(true);
       if (data.otp) setOtp(data.otp);
-      setOtpMessage(data.message || `Verification code sent to ${formData.email}. Valid for 10 minutes.`);
+      setOtpMessage(`${data.message || `Verification code sent to ${formData.email}.`} Check your Inbox or Spam/Promotions folder.`);
     } catch (err: any) {
       showEnrollError(err.message || "Failed to send OTP.");
     } finally {
