@@ -186,7 +186,7 @@ export default function RegisterStudent() {
       if (!res.ok || (data.delivery_status && data.delivery_status !== 'sent' && !data.otp)) {
         setOtpSent(false);
         setOtpMessage(null);
-        throw new Error(data.detail || data.message || 'Could not send verification code. Leave Email blank to register with Roll No. & Password.');
+        throw new Error(data.detail || data.error || data.message || 'Could not send verification code. Leave Email blank to register with Roll No. & Password.');
       }
       setOtpSent(true);
       if (data.otp) setOtp(data.otp);

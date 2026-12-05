@@ -13,7 +13,7 @@ import os
 from sqlalchemy.orm import Session
 from jose import JWTError, jwt
 from pydantic import BaseModel
-from typing import Optional
+from typing import Optional, Tuple
 from sqlalchemy import func
 
 try:
@@ -333,7 +333,7 @@ def cleanup_expired_otps(db: Session = None):
         except Exception:
             db.rollback()
 
-def send_reset_email(to_email: str, otp: str):
+def send_reset_email(to_email: str, otp: str) -> Tuple[bool, Optional[str]]:
     try:
         try:
             from ..services.email_service import send_system_email
@@ -363,21 +363,20 @@ def send_reset_email(to_email: str, otp: str):
             </p>
         </div>
         """
-        send_system_email(
+        return send_system_email(
             to_email=target_recipient,
             subject="Password Reset Verification Code - Smart Attendance",
             html_content=html_content,
             sender_name="Smart Attendance Security"
         )
-    except Exception:
-        pass
+    except Exception as exc:
+        return False, str(exc)
 
 @router.post("/forgot-password")
-@limiter.limit("5/minute")
+@limiter.limit("20/minute")
 def forgot_password(
     request: Request,
     payload: ForgotPasswordRequest, 
-    background_tasks: BackgroundTasks,
     db: Session = Depends(database.get_db)
 ):
     cleanup_expired_otps(db)
@@ -413,11 +412,17 @@ def forgot_password(
     db.add(otp_record)
     db.commit()
     
-    background_tasks.add_task(send_reset_email, user.email, otp)
+    success, err = send_reset_email(user.email, otp)
     
     return {
         "success": True,
-        "message": f"Verification code sent to {user.email}. Valid for 15 minutes.",
+        "message": (
+            f"Verification code sent to {user.email}. Valid for 15 minutes."
+            if success
+            else f"Could not deliver reset email to {user.email}. Please retry or contact your administrator."
+        ),
+        "delivery_status": "sent" if success else "failed",
+        "detail": err if not success else None,
         "email": user.email
     }
 
@@ -542,7 +547,7 @@ def update_users_me(
 # Strict Email Verification & OTP Onboarding Flow
 # ---------------------------------------------------------------------------
 @router.post("/send-otp")
-@limiter.limit("5/minute")
+@limiter.limit("20/minute")
 def send_verification_otp(
     request: Request,
     payload: SendOTPRequest,

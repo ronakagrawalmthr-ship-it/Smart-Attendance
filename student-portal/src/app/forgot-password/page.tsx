@@ -32,9 +32,9 @@ export default function ForgotPasswordPage() {
         body: JSON.stringify({ identifier })
       });
 
-      const data = await res.json();
-      if (!res.ok) {
-        throw new Error(data.detail || 'Could not initiate password reset.');
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || data.delivery_status === 'failed') {
+        throw new Error(data.detail || data.error || data.message || 'Could not initiate password reset.');
       }
 
       setStatusMessage(`Verification code sent to your registered address: ${data.email}`);

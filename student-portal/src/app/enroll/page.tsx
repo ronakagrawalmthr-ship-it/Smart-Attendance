@@ -229,7 +229,7 @@ export default function StudentEnrollment() {
       if (!res.ok || (data.delivery_status && data.delivery_status !== 'sent' && !data.otp)) {
         setOtpSent(false);
         setOtpMessage(null);
-        throw new Error(data.detail || data.message || "Email OTP could not be delivered. Leave Email blank to enroll with Roll No. & Password, or ask admin to configure SMTP.");
+        throw new Error(data.detail || data.error || data.message || "Email OTP could not be delivered. Leave Email blank to enroll with Roll No. & Password, or ask admin to configure SMTP.");
       }
       setOtpSent(true);
       if (data.otp) setOtp(data.otp);

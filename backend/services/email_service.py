@@ -183,14 +183,12 @@ def send_system_email(
             if 200 <= r.status_code < 300:
                 try:
                     j = r.json()
-                    if isinstance(j, dict) and j.get("ok") is False:
-                        errors.append(f"Webhook error: {j.get('error') or r.text[:150]}")
-                    else:
+                    if isinstance(j, dict) and j.get("ok") is True:
                         logger.info("Email dispatched to %s via HTTPS Webhook", recipients)
                         return True, None
+                    errors.append(f"Webhook error: {j.get('error') if isinstance(j, dict) else r.text[:150]}")
                 except Exception:
-                    logger.info("Email dispatched to %s via HTTPS Webhook", recipients)
-                    return True, None
+                    errors.append(f"Webhook returned non-JSON response: {r.text[:150]}")
             else:
                 errors.append(f"Webhook ({r.status_code}): {r.text[:150]}")
         except Exception as e:
