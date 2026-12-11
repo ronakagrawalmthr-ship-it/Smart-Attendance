@@ -6,7 +6,6 @@ import { motion, AnimatePresence } from 'framer-motion';
 import { BookOpen, Clock, AlertCircle, ShieldCheck, MessageSquare, ChevronRight, RefreshCw, Settings, ArrowLeft, CheckCircle2 } from 'lucide-react';
 import Link from 'next/link';
 import { API_BASE_URL, getStudentPortalUrl, authFetch } from '@/lib/api';
-import { API_BASE_URL, getStudentPortalUrl, authFetch } from '@/lib/api';
 import { useLiveSyncRefresh } from '@/lib/liveSync';
 
 export default function StudentPortal() {
@@ -59,7 +58,6 @@ export default function StudentPortal() {
   const fetchLiveMetrics = async () => {
     try {
       setLoading(true);
-      const res = await authFetch(`${API_BASE_URL}/portal/metrics`);
       const res = await authFetch(`${API_BASE_URL}/portal/metrics`);
       if (res.ok) {
         const data = await res.json();
@@ -125,11 +123,11 @@ export default function StudentPortal() {
       const res = await authFetch(`${API_BASE_URL}/portal/grievance?${qSess}reason=${encodeURIComponent(grievanceReason)}`, {
         method: 'POST',
       });
-      if (!res.ok) {
-        const err = await res.json().catch(() => ({}));
-        throw new Error(err.detail || 'Could not submit grievance');
-      }
-      const data = await res.json();
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      throw new Error(err.detail || 'Could not submit grievance');
+    }
+    const data = await res.json();
     setGrievanceFeedback(data.message || 'Grievance submitted successfully.');
     setTimeout(() => {
       setShowGrievanceForm(false);
@@ -317,8 +315,8 @@ return (
                 <form className="space-y-4" onSubmit={handleGrievanceSubmit}>
                   {grievanceFeedback && (
                     <div className={`p-3 border text-xs font-semibold rounded-2xl ${grievanceFeedback.toLowerCase().includes('fail') || grievanceFeedback.toLowerCase().includes('error') || grievanceFeedback.toLowerCase().includes('could not')
-                        ? 'bg-rose-50 border-rose-200 text-rose-800'
-                        : 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                      ? 'bg-rose-50 border-rose-200 text-rose-800'
+                      : 'bg-emerald-50 border-emerald-200 text-emerald-800'
                       }`}>
                       {grievanceFeedback}
                     </div>

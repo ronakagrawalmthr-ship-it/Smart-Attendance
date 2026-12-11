@@ -134,7 +134,6 @@ export default function StudentQrScannerPage() {
           },
           body: JSON.stringify({
             token: cleanToken,
-            student_roll: studentInfo.roll || (typeof window !== 'undefined' ? (localStorage.getItem('student_roll') || undefined) : undefined)
             student_roll: studentInfo.roll || (typeof window !== 'undefined' ? (localStorage.getItem('student_roll') || undefined) : undefined),
             device_id: deviceId,
             ...coords,
@@ -284,7 +283,7 @@ export default function StudentQrScannerPage() {
               const stream = videoEl?.srcObject as MediaStream | null;
               const track = stream?.getVideoTracks?.()?.[0];
               const caps = track?.getCapabilities ? (track.getCapabilities() as any) : null;
-              if (caps) {
+              if (track && caps) {
                 if (Array.isArray(caps.focusMode) && caps.focusMode.includes('continuous')) {
                   track.applyConstraints({ advanced: [{ focusMode: 'continuous' }] as any }).catch(() => { });
                 }
@@ -632,69 +631,38 @@ export default function StudentQrScannerPage() {
 
                 {/* Camera Error State */}
                 {cameraError && (
-                  <div className="absolute inset-0 bg-stone-900 p-6 flex flex-col items-center justify-center text-center space-y-3 z-30">
-                    <Camera className="h-10 w-10 text-rose-400" />
-                    <div className="absolute inset-0 bg-stone-900 p-5 flex flex-col items-center justify-center text-center space-y-2.5 z-30 overflow-y-auto">
-                      <Camera className="h-9 w-9 text-rose-400 shrink-0" />
-                      <span className="text-sm font-bold text-white">Camera Access Required</span>
-                      <p className="text-xs text-stone-400 leading-relaxed max-w-xs">
-                        <p className="text-xs text-stone-300 leading-relaxed max-w-xs">
-                          {cameraError}
-                        </p>
-                        <p className="text-[10px] text-stone-400 leading-snug max-w-xs">
-                          Tip: Chrome/Edge me URL bar ke lock/tune icon → Site Settings → Camera &quot;Allow&quot; karein (ya Safari Settings → Camera → Allow), ya neeche &quot;Scan QR Image&quot; use karein.
-                        </p>
-                        <div className="flex flex-wrap items-center justify-center gap-2 pt-2">
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setCameraError(null);
-                              setCameraAttempt(c => c + 1);
-                            }}
-                            className="px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-stone-950 font-bold text-xs transition flex items-center space-x-1.5 shadow-sm cursor-pointer"
-                          >
-                            <RefreshCw className="h-3.5 w-3.5" />
-                            <span>Retry Camera Access</span>
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setShowManualInput(true)}
-                            className="px-4 py-2 rounded-xl bg-white/10 hover:bg-white/20 text-white font-bold text-xs transition cursor-pointer"
-                          >
-                            Use Manual Input
-                          </button>
-                        </div>
-                        <div className="absolute inset-0 bg-stone-900 p-5 flex flex-col items-center justify-center text-center space-y-2.5 z-30 overflow-y-auto">
-                          <Camera className="h-9 w-9 text-rose-400 shrink-0" />
-                          <span className="text-sm font-bold text-white">Camera Access Required</span>
-                          <p className="text-xs text-stone-300 leading-relaxed max-w-xs">
-                            {cameraError}
-                          </p>
-                          <p className="text-[10px] text-stone-400 leading-snug max-w-xs">
-                            Tip: In Chrome/Edge, tap the URL bar lock/tune icon → Site Settings → Camera &quot;Allow&quot; (or Safari Settings → Camera → Allow), or use &quot;Scan QR Image&quot; below.
-                          </p>
-                          <div className="flex flex-wrap items-center justify-center gap-2 pt-2">
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setCameraError(null);
-                                setCameraAttempt(c => c + 1);
-                              }}
-                              className="px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-stone-950 font-bold text-xs transition flex items-center space-x-1.5 shadow-sm cursor-pointer"
-                            >
-                              <RefreshCw className="h-3.5 w-3.5" />
-                              <span>Retry Camera Access</span>
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => setShowManualInput(true)}
-                              className="px-4 py-2 rounded-xl bg-white/10 hover:bg-white/20 text-white font-bold text-xs transition cursor-pointer"
-                            >
-                              Use Manual Input
-                            </button>
-                          </div>
+                  <div className="absolute inset-0 bg-stone-900 p-5 flex flex-col items-center justify-center text-center space-y-2.5 z-30 overflow-y-auto">
+                    <Camera className="h-9 w-9 text-rose-400 shrink-0" />
+                    <span className="text-sm font-bold text-white">Camera Access Required</span>
+                    <p className="text-xs text-stone-300 leading-relaxed max-w-xs">
+                      {cameraError}
+                    </p>
+                    <p className="text-[10px] text-stone-400 leading-snug max-w-xs">
+                      Tip: In Chrome/Edge, tap the URL bar lock/tune icon → Site Settings → Camera &quot;Allow&quot; (or Safari Settings → Camera → Allow), or use &quot;Scan QR Image&quot; below.
+                    </p>
+                    <div className="flex flex-wrap items-center justify-center gap-2 pt-2">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setCameraError(null);
+                          setCameraAttempt(c => c + 1);
+                        }}
+                        className="px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-stone-950 font-bold text-xs transition flex items-center space-x-1.5 shadow-sm cursor-pointer"
+                      >
+                        <RefreshCw className="h-3.5 w-3.5" />
+                        <span>Retry Camera Access</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setShowManualInput(true)}
+                        className="px-4 py-2 rounded-xl bg-white/10 hover:bg-white/20 text-white font-bold text-xs transition cursor-pointer"
+                      >
+                        Use Manual Input
+                      </button>
+                    </div>
+                  </div>
                 )}
-                        </div>
+              </div>
 
                         {/* Systematic Validation Notice */}
                         <div className="rounded-2xl bg-stone-50 border border-stone-200/80 p-4 space-y-2 text-xs">

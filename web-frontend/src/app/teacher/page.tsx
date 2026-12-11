@@ -465,41 +465,41 @@ export default function TeacherAttendancePage() {
         })
       });
 
-        if(res.ok) {
-          const data = await res.json();
-      setCopilotMessages(prev => [
-        ...prev,
-        {
-          sender: 'assistant',
-          text: data.reply || 'No response generated.',
-          source: data.source || 'Helpify AI',
-          time: new Date().toLocaleTimeString('en-IN', { timeZone: 'Asia/Kolkata', hour: '2-digit', minute: '2-digit' })
-        }
-      ]);
-    } else {
-      const err = await res.json().catch(() => ({}));
-      setCopilotMessages(prev => [
-        ...prev,
-        {
-          sender: 'assistant',
-          text: `⚠️ Query error: ${err.detail || 'Could not process query. Please retry.'}`,
-          time: new Date().toLocaleTimeString('en-IN', { timeZone: 'Asia/Kolkata', hour: '2-digit', minute: '2-digit' })
-        }
-      ]);
-    }
-  } catch {
-    setCopilotMessages(prev => [
-      ...prev,
-      {
-        sender: 'assistant',
-        text: '⚠️ Unable to connect to Copilot service. Please verify server connection.',
-        time: new Date().toLocaleTimeString('en-IN', { timeZone: 'Asia/Kolkata', hour: '2-digit', minute: '2-digit' })
+      if (res.ok) {
+        const data = await res.json();
+        setCopilotMessages(prev => [
+          ...prev,
+          {
+            sender: 'assistant',
+            text: data.reply || 'No response generated.',
+            source: data.source || 'Helpify AI',
+            time: new Date().toLocaleTimeString('en-IN', { timeZone: 'Asia/Kolkata', hour: '2-digit', minute: '2-digit' })
+          }
+        ]);
+      } else {
+        const err = await res.json().catch(() => ({}));
+        setCopilotMessages(prev => [
+          ...prev,
+          {
+            sender: 'assistant',
+            text: `⚠️ Query error: ${err.detail || 'Could not process query. Please retry.'}`,
+            time: new Date().toLocaleTimeString('en-IN', { timeZone: 'Asia/Kolkata', hour: '2-digit', minute: '2-digit' })
+          }
+        ]);
       }
-    ]);
-  } finally {
-    setCopilotLoading(false);
-  }
-};
+    } catch {
+      setCopilotMessages(prev => [
+        ...prev,
+        {
+          sender: 'assistant',
+          text: '⚠️ Unable to connect to Copilot service. Please verify server connection.',
+          time: new Date().toLocaleTimeString('en-IN', { timeZone: 'Asia/Kolkata', hour: '2-digit', minute: '2-digit' })
+        }
+      ]);
+    } finally {
+      setCopilotLoading(false);
+    }
+  };
 
   const fetchTodaySessions = async (autoSelectSessionId?: number) => {
     try {
@@ -517,78 +517,76 @@ export default function TeacherAttendancePage() {
           setSelectedCorrectionSession(list[0]);
         }
       }
+    } catch (err) {
+      console.error('Failed to fetch today sessions:', err);
+    } finally {
+      setLoadingTodaySessions(false);
     }
-  } catch (err) {
-    console.error('Failed to fetch today sessions:', err);
+  };
+
+const handleTeacherCorrectionSubmit = async (statusTag?: string, customReason?: string) => {
+  if (!correctionTarget) return;
+  const finalTag = statusTag || correctionStatusTag || 'PRESENT';
+  const finalReason = customReason || correctionReason.trim();
+  if (finalReason.length < 3) {
+    setCorrectionError('Please provide a reason of at least 3 characters.');
+    return;
+  }
+  setCorrectionSubmitting(true);
+  setCorrectionError(null);
+  try {
+    const isPresent = finalTag !== 'ABSENT';
+    const res = await authFetch(`${getApiBaseUrl()}/management/attendance/override`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        session_id: correctionTarget.session_id,
+        student_id: correctionTarget.student_id,
+        status_tag: finalTag,
+        is_present: isPresent,
+        reason: finalReason
+      })
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      throw new Error(data.detail || 'Correction failed.');
+    }
+
+    if (selectedCorrectionSession && selectedCorrectionSession.session_id === correctionTarget.session_id) {
+      const updatedRoster = selectedCorrectionSession.roster.map((st: any) => {
+        if (st.student_id === correctionTarget.student_id) {
+          return {
+            ...st,
+            is_present: isPresent,
+            status_tag: finalTag,
+            remarks: data.remarks || `[TEACHER OVERRIDE]: ${finalReason}`
+          };
+        }
+        return st;
+      });
+      const newPres = updatedRoster.filter((r: any) => r.is_present).length;
+      const updatedSess = {
+        ...selectedCorrectionSession,
+        present_count: newPres,
+        absent_count: updatedRoster.length - newPres,
+        roster: updatedRoster
+      };
+      setSelectedCorrectionSession(updatedSess);
+      setTodaySessions(prev => prev.map(s => s.session_id === updatedSess.session_id ? updatedSess : s));
+    }
+
+    setCorrectionSuccessMsg(`Attendance marked as ${finalTag} for ${correctionTarget.student_name}!`);
+    setTimeout(() => {
+      setCorrectionTarget(null);
+      setCorrectionSuccessMsg(null);
+      setCorrectionReason('Late entry permitted by subject teacher');
+    }, 900);
+  } catch (err: any) {
+    setCorrectionError(err.message || 'Failed to submit correction.');
   } finally {
-    setLoadingTodaySessions(false);
+    setCorrectionSubmitting(false);
   }
 };
-
-  const handleTeacherCorrectionSubmit = async (statusTag?: string, customReason?: string) => {
-    if (!correctionTarget) return;
-    const finalTag = statusTag || correctionStatusTag || 'PRESENT';
-    const finalReason = customReason || correctionReason.trim();
-    if (finalReason.length < 3) {
-      setCorrectionError('Please provide a reason of at least 3 characters.');
-      return;
-    }
-    setCorrectionSubmitting(true);
-    setCorrectionError(null);
-    try {
-      const isPresent = finalTag !== 'ABSENT';
-      const res = await authFetch(`${getApiBaseUrl()}/management/attendance/override`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          session_id: correctionTarget.session_id,
-          student_id: correctionTarget.student_id,
-          status_tag: finalTag,
-          is_present: isPresent,
-          reason: finalReason
-        })
-      });
-      const data = await res.json();
-      if(!res.ok) {
-        throw new Error(data.detail || 'Correction failed.');
-  }
-
-      if (selectedCorrectionSession && selectedCorrectionSession.session_id === correctionTarget.session_id) {
-    const updatedRoster = selectedCorrectionSession.roster.map((st: any) => {
-      if (st.student_id === correctionTarget.student_id) {
-        return {
-          ...st,
-          is_present: isPresent,
-          status_tag: finalTag,
-          remarks: data.remarks || `[TEACHER OVERRIDE]: ${finalReason}`
-        };
-      }
-      return st;
-    });
-    const newPres = updatedRoster.filter((r: any) => r.is_present).length;
-    const updatedSess = {
-      ...selectedCorrectionSession,
-      present_count: newPres,
-      absent_count: updatedRoster.length - newPres,
-      roster: updatedRoster
-    };
-    setSelectedCorrectionSession(updatedSess);
-    setTodaySessions(prev => prev.map(s => s.session_id === updatedSess.session_id ? updatedSess : s));
-  }
-
-  setCorrectionSuccessMsg(`Attendance marked as ${finalTag} for ${correctionTarget.student_name}!`);
-  setTimeout(() => {
-    setCorrectionTarget(null);
-    setCorrectionSuccessMsg(null);
-    setCorrectionReason('Late entry permitted by subject teacher');
-  }, 900);
-} catch (err: any) {
-  setCorrectionError(err.message || 'Failed to submit correction.');
-} finally {
-  setCorrectionSubmitting(false);
-}
-  };
 
 // 1. Fetch Metadata (Branches, Subjects)
 const fetchMeta = async () => {
@@ -744,11 +742,11 @@ const fetchStudents = async () => {
   }
 };
 
-  useEffect(() => {
-    setQrSessionId(null);
-    setQrToken('');
-    fetchStudents();
-  }, [selectedBranch, selectedSemester, selectedSection, sessionCategory, selectedSubBatch]);
+useEffect(() => {
+  setQrSessionId(null);
+  setQrToken('');
+  fetchStudents();
+}, [selectedBranch, selectedSemester, selectedSection, sessionCategory, selectedSubBatch]);
 
 useLiveSyncRefresh(() => {
   fetchTodaySessions();
@@ -1349,6 +1347,7 @@ const switchQrClass = async (
 
 // Submit Final Attendance to Backend
 const handleFinalSubmit = async () => {
+  let payload: any = null;
   try {
     setSubmitting(true);
     // Strictly sequential payload by roll number
@@ -1368,19 +1367,55 @@ const handleFinalSubmit = async () => {
         };
       });
 
-      if (res.ok) {
-        const result = await res.json();
-        setSubmissionSuccess(result);
-        setQrSessionId(null);
-        setQrToken('');
-        setIsReviewOpen(false);
-        if (typeof window !== 'undefined') {
-          window.dispatchEvent(new CustomEvent('campus-notification', {
-            detail: {
-              type: 'attendance_submission',
-              title: 'Attendance Submitted',
-              detail: `${conductedByName.trim() || 'Faculty'} submitted attendance for ${currentSubjectObj?.name || 'Lecture'} • ${presentCount} Present`,
-              time: 'Just now',
+      let notesCombined = sessionNotes.trim();
+      if (isSecondLecture) {
+        notesCombined = notesCombined ? `[Lecture 2 of the day] ${notesCombined}` : 'Lecture 2 of the day';
+      }
+      if (sessionCategory === 'proxy') {
+        notesCombined = notesCombined ? `[Proxy Lecture] ${notesCombined}` : 'Proxy Lecture';
+      }
+
+      payload = {
+        session_id: qrSessionId || undefined,
+        branch: selectedBranch,
+        semester: selectedSemester,
+        section: selectedSection,
+        session_type: sessionCategory === 'guest' ? 'guest_lecture' : (sessionCategory === 'practical' ? 'practical' : (sessionCategory === 'test' ? 'test' : 'lecture')),
+        duration_minutes: sessionDurationMinutes,
+        credit_weight: sessionCreditWeight,
+        sub_batch: sessionCategory === 'practical' ? selectedSubBatch : 'All',
+        subject_id: sessionCategory === 'guest' ? null : selectedSubjectId,
+        custom_subject_name: (customSubjectName && customSubjectName.trim())
+          ? customSubjectName.trim()
+          : (sessionCategory === 'guest' ? 'Special Industry Guest Lecture' : (currentSubjectObj?.name || null)),
+        conducted_by_name: conductedByName.trim() || 'Faculty Coordinator',
+        notes: notesCombined || null,
+        attendance: attendanceList
+      };
+
+      const token = typeof window !== 'undefined' ? (localStorage.getItem('token') || localStorage.getItem('teacher_token') || localStorage.getItem('admin_token') || localStorage.getItem('hod_token')) : '';
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (token) headers['Authorization'] = `Bearer ${token}`;
+
+      const res = await authFetchWithRetry(`${getApiBaseUrl()}/attendance/create-and-submit`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify(payload)
+      });
+
+    if (res.ok) {
+      const result = await res.json();
+      setSubmissionSuccess(result);
+      setQrSessionId(null);
+      setQrToken('');
+      setIsReviewOpen(false);
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('campus-notification', {
+          detail: {
+            type: 'attendance_submission',
+            title: 'Attendance Submitted',
+            detail: `${conductedByName.trim() || 'Faculty'} submitted attendance for ${currentSubjectObj?.name || 'Lecture'} • ${presentCount} Present`,
+            time: 'Just now',
               badge: `${presentCount} Present`
             }
           }));
@@ -1390,36 +1425,17 @@ const handleFinalSubmit = async () => {
         showToast(`Error submitting attendance: ${err.detail || 'Server error'}`);
       }
     } catch {
-      // Save safely into browser Offline Outbox Queue so no classroom attendance is ever lost
       if (typeof window !== 'undefined') {
         try {
           let queue: any[] = JSON.parse(localStorage.getItem('teacher_offline_outbox_v1') || '[]');
           if (!Array.isArray(queue)) queue = [];
-          queue.push({
-            id: `off_${Date.now()}`,
-            queued_at: new Date().toISOString(),
-            payload: {
-              session_id: qrSessionId || undefined,
-              branch: selectedBranch,
-              semester: selectedSemester,
-              section: selectedSection,
-              session_type: sessionCategory === 'guest' ? 'guest_lecture' : (sessionCategory === 'practical' ? 'practical' : (sessionCategory === 'test' ? 'test' : 'lecture')),
-              duration_minutes: sessionDurationMinutes,
-              credit_weight: sessionCreditWeight,
-              sub_batch: sessionCategory === 'practical' ? selectedSubBatch : 'All',
-              subject_id: (sessionCategory === 'regular' || sessionCategory === 'proxy') ? selectedSubjectId : null,
-              custom_subject_name: (customSubjectName && customSubjectName.trim()) ? customSubjectName.trim() : (currentSubjectObj?.name || 'Lecture'),
-              conducted_by_name: conductedByName.trim() || 'Faculty Coordinator',
-              notes: [sessionCategory === 'proxy' ? '[Proxy Lecture]' : '', isSecondLecture ? '[Lecture 2 of the day]' : '', sessionNotes.trim()].filter(Boolean).join(' ') || null,
-              attendance: [...students].map(s => ({
-                student_id: s.id,
-                roll_number: s.roll_number,
-                is_present: studentOverrides[s.id] ? true : !!attendanceState[s.id],
-                status_tag: studentOverrides[s.id]?.tag || (attendanceState[s.id] ? 'PRESENT' : 'ABSENT'),
-                remarks: studentOverrides[s.id]?.remark || null,
-              }))
-            }
-          });
+          if (payload) {
+            queue.push({
+              id: `off_${Date.now()}`,
+              queued_at: new Date().toISOString(),
+              payload,
+            });
+          }
           localStorage.setItem('teacher_offline_outbox_v1', JSON.stringify(queue));
           setOfflineQueueCount(queue.length);
           setIsReviewOpen(false);
@@ -1427,53 +1443,11 @@ const handleFinalSubmit = async () => {
           return;
         } catch { }
       }
-    } else {
-      const err = await res.json().catch(() => ({}));
-      showToast(`Error submitting attendance: ${err.detail || 'Server error'}`);
+      showToast('Failed to connect to backend server. Please check your connection.');
+    } finally {
+      setSubmitting(false);
     }
-  } catch {
-    // Save safely into browser Offline Outbox Queue so no classroom attendance is ever lost
-    if (typeof window !== 'undefined') {
-      try {
-        let queue: any[] = JSON.parse(localStorage.getItem('teacher_offline_outbox_v1') || '[]');
-        if (!Array.isArray(queue)) queue = [];
-        queue.push({
-          id: `off_${Date.now()}`,
-          queued_at: new Date().toISOString(),
-          payload: {
-            session_id: qrSessionId || undefined,
-            branch: selectedBranch,
-            semester: selectedSemester,
-            section: selectedSection,
-            session_type: sessionCategory === 'guest' ? 'guest_lecture' : (sessionCategory === 'practical' ? 'practical' : (sessionCategory === 'test' ? 'test' : 'lecture')),
-            duration_minutes: sessionDurationMinutes,
-            credit_weight: sessionCreditWeight,
-            sub_batch: sessionCategory === 'practical' ? selectedSubBatch : 'All',
-            subject_id: (sessionCategory === 'regular' || sessionCategory === 'proxy') ? selectedSubjectId : null,
-            custom_subject_name: (customSubjectName && customSubjectName.trim()) ? customSubjectName.trim() : (currentSubjectObj?.name || 'Lecture'),
-            conducted_by_name: conductedByName.trim() || 'Faculty Coordinator',
-            notes: notesCombined || null,
-            attendance: [...students].map(s => ({
-              student_id: s.id,
-              roll_number: s.roll_number,
-              is_present: studentOverrides[s.id] ? true : !!attendanceState[s.id],
-              status_tag: studentOverrides[s.id]?.tag || (attendanceState[s.id] ? 'PRESENT' : 'ABSENT'),
-              remarks: studentOverrides[s.id]?.remark || null,
-            }))
-          }
-        });
-        localStorage.setItem('teacher_offline_outbox_v1', JSON.stringify(queue));
-        setOfflineQueueCount(queue.length);
-        setIsReviewOpen(false);
-        showToast('Offline / network drop detected: Attendance safely queued locally and will auto-sync when online!', 'success');
-        return;
-      } catch { }
-    }
-    showToast('Failed to connect to backend server. Please check your connection.');
-  } finally {
-    setSubmitting(false);
-  }
-};
+  };
 
 if (isAuthenticated === false || isAuthenticated === null) {
   return (
@@ -2259,920 +2233,875 @@ return (
                     </div>
                   </div>
 
-                    <div className="flex items-center space-x-2" onClick={(e) => e.stopPropagation()}>
-                      {/* Exception Status Selector */}
-                      <select
-                        value={studentOverrides[st.id]?.tag || 'REGULAR'}
-                        onChange={(e) => handleSetOverride(st.id, e.target.value)}
-                        className={`text-[10px] font-bold px-2 py-1.5 rounded-xl border focus:outline-none transition cursor-pointer ${studentOverrides[st.id]?.tag === 'QR_VERIFIED'
-                          ? 'bg-emerald-100 text-emerald-900 border-emerald-300'
-                          : studentOverrides[st.id]?.tag === 'DUTY_LEAVE'
-                            ? 'bg-purple-100 text-purple-900 border-purple-300'
-                            : studentOverrides[st.id]?.tag === 'MEDICAL'
-                              ? 'bg-blue-100 text-blue-900 border-blue-300'
-                              : studentOverrides[st.id]?.tag === 'VERIFIED_MANUAL'
-                                ? 'bg-amber-100 text-amber-900 border-amber-300'
-                                : 'bg-stone-100/90 text-stone-600 border-stone-200/90 hover:bg-stone-200/60'
-                          }`}
-                    title="Mark manual attendance exception (Duty Leave / Medical / Manual / QR Verified)"
-                      >
-                        <option value="REGULAR">Regular</option>
-                        <option value="QR_VERIFIED">QR Verified</option>
-                        <option value="DUTY_LEAVE">Duty Leave (OD)</option>
-                        <option value="MEDICAL">Medical Exemption</option>
-                        <option value="VERIFIED_MANUAL">Manual Verified</option>
-                      </select>
-
-                  <button
-                    type="button"
-                    onClick={() => toggleAttendance(st.id)}
-                    className={`px-3 py-1.5 rounded-xl text-xs font-bold transition flex items-center space-x-1.5 shadow-sm ${isPresent
-                      ? 'bg-emerald-600 text-white'
-                      : 'bg-rose-50 border border-rose-200 text-rose-700'
-                      }`}
-                  >
-                    {isPresent ? (
-                      <>
-                        <CheckCircle2 className="h-3.5 w-3.5" />
-                        <span>{studentOverrides[st.id] ? studentOverrides[st.id].tag.replace('_', ' ') : 'Present'}</span>
-                      </>
-                    ) : (
-                      <>
-                        <XCircle className="h-3.5 w-3.5" />
-                        <span>Absent</span>
-                      </>
-                    )}
-                  </button>
-                </div>
-                  </motion.div>
-        );
-              })}
-      </div>
-          )}
-
-      {/* Submission Action Bar */}
-      <div className="border-t border-stone-100 pt-6 flex flex-col sm:flex-row justify-between items-center gap-4">
-        <div className="text-xs text-stone-600">
-          Ready to transmit: <span className="text-emerald-700 font-bold">{presentCount} Present</span>, <span className="text-rose-700 font-bold">{absentCount} Absent</span> to HOD Records.
-        </div>
-
-        <button
-          onClick={() => setIsReviewOpen(true)}
-          disabled={students.length === 0}
-          className="w-full sm:w-auto px-8 py-3.5 rounded-2xl bg-stone-900 hover:bg-stone-800 text-white font-bold text-sm shadow-sm transition flex items-center justify-center space-x-2 disabled:opacity-40 disabled:cursor-not-allowed"
-        >
-          <Send className="h-4 w-4" />
-          <span>Review & Submit to HOD</span>
-        </button>
-      </div>
-    </div>
-  </div>
-
-      {/* Modals & Portals (Attached directly to document.body for instant zero-scroll centering) */ }
-{
-  mounted && typeof document !== 'undefined' && createPortal(
-    <>
-      {/* Review & Confirmation Modal */}
-      <AnimatePresence>
-        {isReviewOpen && (
-          <div className="fixed inset-0 z-[9999] flex items-center justify-center p-4 bg-stone-900/40 backdrop-blur-md">
-            <motion.div
-
-
-              exit={{ opacity: 0, scale: 0.95 }}
-              className="w-full max-w-lg rounded-3xl bg-white border border-stone-200 p-6 sm:p-8 shadow-2xl space-y-6"
-            >
-              <div className="flex items-center space-x-3 border-b border-stone-100 pb-4">
-                <div className="h-10 w-10 rounded-2xl bg-stone-100 border border-stone-200 flex items-center justify-center text-stone-800">
-                  <UserCheck className="h-5 w-5" />
-                </div>
-                <div>
-                  <h3 className="text-lg font-bold text-stone-900">Confirm Classroom Attendance Submission</h3>
-                  <p className="text-xs text-stone-500">This will commit the attendance log directly to institutional records.</p>
-                </div>
-              </div>
-
-              <div className="rounded-2xl bg-stone-50 p-4 border border-stone-200 space-y-3 text-xs">
-                <div className="flex justify-between py-1 border-b border-stone-200/60">
-                  <span className="text-stone-500">Conducted By:</span>
-                  <span className="font-bold text-stone-900">{conductedByName || 'Faculty Coordinator'}</span>
-                </div>
-                <div className="flex justify-between py-1 border-b border-stone-200/60">
-                  <span className="text-stone-500">Session Nature:</span>
-                  <span className="font-bold uppercase text-purple-700">{sessionCategory.replace('_', ' ')}</span>
-                </div>
-                <div className="flex justify-between py-1 border-b border-stone-200/60">
-                  <span className="text-stone-500">Subject / Topic:</span>
-                  <span className="font-bold text-stone-900">
-                    {sessionCategory === 'guest'
-                      ? (customSubjectName || 'Special Guest Lecture')
-                      : (currentSubjectObj?.name || 'Core Lecture')}
-                  </span>
-                </div>
-                <div className="flex justify-between py-1 border-b border-stone-200/60">
-                  <span className="text-stone-500">Class & Section:</span>
-                  <span className="font-bold text-stone-900">{selectedBranch} • Sem {selectedSemester} • Sec {selectedSection}</span>
-                </div>
-                {sessionNotes && (
-                  <div className="flex justify-between py-1 border-b border-stone-200/60">
-                    <span className="text-stone-500">Notes:</span>
-                    <span className="text-stone-700 italic">{sessionNotes}</span>
-                  </div>
-                )}
-                <div className="flex justify-between py-1 text-sm pt-2">
-                  <span className="font-semibold text-stone-700">Turnout Summary:</span>
-                  <span className="font-extrabold text-emerald-700">
-                    {presentCount} Present / {absentCount} Absent ({turnoutPct}%)
-                  </span>
-                </div>
-              </div>
-
-              <div className="flex items-center space-x-3 pt-2">
-                <button
-                  type="button"
-                  onClick={() => setIsReviewOpen(false)}
-                  className="flex-1 py-3 rounded-2xl bg-stone-100 hover:bg-stone-200 text-stone-700 text-xs font-bold transition"
-                >
-                  Cancel & Edit
-                </button>
-                <button
-                  type="button"
-                  onClick={handleFinalSubmit}
-                  disabled={submitting}
-                  className="flex-1 py-3 rounded-2xl bg-stone-900 hover:bg-stone-800 text-white text-xs font-bold shadow-sm transition flex items-center justify-center space-x-2"
-                >
-                  {submitting ? (
-                    <>
-                      <RefreshCw className="h-4 w-4 animate-spin" />
-                      <span>Transmitting...</span>
-                    </>
-                  ) : (
-                    <>
-                      <Check className="h-4 w-4" />
-                      <span>Confirm & Commit</span>
-                    </>
-                  )}
-                </button>
-              </div>
-            </motion.div>
-          </div>
-        )}
-      </AnimatePresence>
-
-      {/* Submission Success Screen Modal */}
-      <AnimatePresence>
-        {submissionSuccess && (
-          <div className="fixed inset-0 z-[9999] flex items-center justify-center p-4 bg-stone-900/40 backdrop-blur-md">
-            <motion.div
-
-
-              exit={{ opacity: 0, scale: 0.95 }}
-              className="w-full max-w-md rounded-3xl bg-white border border-stone-200 p-6 sm:p-8 shadow-2xl text-center space-y-5"
-            >
-              <div className="h-16 w-16 mx-auto rounded-full bg-emerald-50 border border-emerald-200 flex items-center justify-center text-emerald-600 shadow-sm">
-                <CheckCircle2 className="h-9 w-9" />
-              </div>
-
-              <div>
-                <h3 className="text-xl font-bold text-stone-900">Attendance Successfully Committed!</h3>
-                <p className="text-xs text-stone-500 mt-1">
-                  Session ID <span className="font-mono text-stone-800 font-bold">#{submissionSuccess.session_id}</span> has been logged to institutional records.
-                </p>
-              </div>
-
-              <div className="rounded-2xl bg-stone-50 p-4 border border-stone-200 text-xs text-left space-y-2">
-                <div className="flex justify-between">
-                  <span className="text-stone-500">Conducted By:</span>
-                  <span className="font-bold text-stone-900">{submissionSuccess.conducted_by}</span>
-                </div>
-                <div className="flex justify-between">
-                  <span className="text-stone-500">Nature:</span>
-                  <span className="font-bold text-purple-700 uppercase">{submissionSuccess.session_type}</span>
-                </div>
-                <div className="flex justify-between">
-                  <span className="text-stone-500">Turnout:</span>
-                  <span className="font-bold text-emerald-700">{submissionSuccess.present_count} Present, {submissionSuccess.absent_count} Absent</span>
-                </div>
-              </div>
-
-              <div className="flex flex-col sm:flex-row gap-2.5 pt-2">
-                <button
-                  type="button"
-                  onClick={() => setSubmissionSuccess(null)}
-                  className="flex-1 py-2.5 rounded-2xl bg-stone-100 hover:bg-stone-200 text-stone-700 text-xs font-bold transition"
-                >
-                  New Class Session
-                </button>
-                <Link
-                  href={getHodPortalUrl('/classes')}
-                  target="_blank"
-                  className="flex-1 py-2.5 rounded-2xl bg-stone-900 hover:bg-stone-800 text-white text-xs font-bold transition flex items-center justify-center space-x-1.5 shadow-sm"
-                >
-                  <span>Inspect in HOD Portal</span>
-                  <ChevronRight className="h-3.5 w-3.5" />
-                </Link>
-              </div>
-            </motion.div>
-          </div>
-        )}
-      </AnimatePresence>
-
-      {/* Kiosk Configuration Modal */}
-      <AnimatePresence>
-        {isKioskModalOpen && (
-          <div className="fixed inset-0 z-[9999] flex items-center justify-center p-4 bg-stone-900/40 backdrop-blur-md">
-            <motion.div
-
-
-              exit={{ opacity: 0, scale: 0.95 }}
-              className="w-full max-w-md rounded-3xl bg-white border border-stone-200 p-6 sm:p-7 shadow-2xl space-y-5"
-            >
-              <div className="flex items-center justify-between border-b border-stone-100 pb-4">
-                <div className="flex items-center space-x-3">
-                  <div className="h-10 w-10 rounded-2xl bg-stone-100 border border-stone-200 flex items-center justify-center text-stone-700">
-                    <Lock className="h-5 w-5" />
-                  </div>
-                  <div>
-                    <h3 className="text-base font-bold text-stone-900">Kiosk Exit Security PIN</h3>
-                    <p className="text-xs text-stone-500">Teacher Protection Lock</p>
-                  </div>
-                </div>
-                <button
-                  onClick={() => setIsKioskModalOpen(false)}
-                  className="p-1.5 rounded-xl bg-stone-100 text-stone-500 hover:text-stone-800"
-                >
-                  ✕
-                </button>
-              </div>
-
-              <div className="flex items-center justify-between p-3 rounded-2xl bg-stone-50 border border-stone-200">
-                <span className="text-xs font-medium text-stone-500">Current Security Status:</span>
-                <span className={`text-xs font-bold px-2.5 py-1 rounded-full ${kioskExitPin
-                  ? 'bg-emerald-50 border border-emerald-200 text-emerald-800'
-                  : 'bg-amber-50 border border-amber-200 text-amber-800'
-                  }`}>
-                  {kioskExitPin ? '● PIN Protected' : '○ No PIN (Default Open)'}
-                </span>
-              </div>
-
-              <p className="text-xs text-stone-500 leading-relaxed">
-                {kioskExitPin
-                  ? "Kiosk exit is secured with your PIN. To change your PIN, enter your current (purani) PIN first."
-                  : "Default is set to No PIN. Set a 4-digit PIN so students cannot exit or leave the attendance kiosk."}
-              </p>
-
-              {kioskPinSuccess && (
-                <div className="p-3 rounded-2xl bg-emerald-50 border border-emerald-200 text-xs text-emerald-800 font-semibold">
-                  {kioskPinSuccess}
-                </div>
-              )}
-              {kioskPinError && (
-                <div className="p-3 rounded-2xl bg-rose-50 border border-rose-200 text-xs text-rose-700 font-semibold">
-                  ⚠ {kioskPinError}
-                </div>
-              )}
-
-              <div className="space-y-3">
-                {kioskExitPin && (
-                  <div>
-                    <label className="block text-xs font-semibold text-stone-700 mb-1">
-                      Current PIN (Purani PIN)
-                    </label>
-                    <input
-                      type="password"
-                      value={currentPinInput}
-                      onChange={(e) => setCurrentPinInput(e.target.value)}
-                      placeholder="Enter existing PIN"
-                      maxLength={8}
-                      className="w-full px-3.5 py-2.5 rounded-2xl bg-stone-50 border border-stone-200 text-stone-900 text-sm focus:outline-none focus:border-stone-400 focus:bg-white"
-                    />
-                  </div>
-                )}
-
-                <div>
-                  <label className="block text-xs font-semibold text-stone-700 mb-1">
-                    {kioskExitPin ? 'New Kiosk PIN (4 digits)' : 'Set New Kiosk PIN (4 digits)'}
-                  </label>
-                  <input
-                    type="password"
-                    value={newPinInput}
-                    onChange={(e) => setNewPinInput(e.target.value)}
-                    placeholder="e.g. 2468"
-                    maxLength={8}
-                    className="w-full px-3.5 py-2.5 rounded-2xl bg-stone-50 border border-stone-200 text-stone-900 text-sm focus:outline-none focus:border-stone-400 focus:bg-white"
-                  />
-                </div>
-
-                <div>
-                  <label className="block text-xs font-semibold text-stone-700 mb-1">
-                    Confirm New PIN
-                  </label>
-                  <input
-                    type="password"
-                    value={confirmPinInput}
-                    onChange={(e) => setConfirmPinInput(e.target.value)}
-                    placeholder="Re-enter PIN"
-                    maxLength={8}
-                    className="w-full px-3.5 py-2.5 rounded-2xl bg-stone-50 border border-stone-200 text-stone-900 text-sm focus:outline-none focus:border-stone-400 focus:bg-white"
-                  />
-                </div>
-              </div>
-
-              <div className="flex items-center space-x-2 pt-2">
-                <button
-                  type="button"
-                  onClick={handleSaveKioskPin}
-                  className="flex-1 py-3 rounded-2xl bg-stone-900 hover:bg-stone-800 text-white font-bold text-xs shadow-sm transition"
-                >
-                  {kioskExitPin ? 'Update Kiosk PIN' : 'Save Kiosk PIN'}
-                </button>
-                {kioskExitPin && (
-                  <button
-                    type="button"
-                    onClick={handleRemoveKioskPin}
-                    className="px-4 py-3 rounded-2xl bg-rose-50 border border-rose-200 text-rose-700 hover:bg-rose-100 font-bold text-xs transition"
-                  >
-                    Remove PIN
-                  </button>
-                )}
-              </div>
-            </motion.div>
-          </div>
-        )}
-      </AnimatePresence>
-
-      {/* Kiosk Exit Challenge Modal */}
-      <AnimatePresence>
-        {isExitChallengeOpen && (
-          <div className="fixed inset-0 z-[9999] flex items-center justify-center p-4 bg-stone-900/40 backdrop-blur-md">
-            <motion.div
-
-
-              exit={{ opacity: 0, scale: 0.95 }}
-              className="w-full max-w-sm rounded-3xl bg-white border border-stone-200 p-6 sm:p-7 shadow-2xl space-y-5 text-center"
-            >
-              <div className="mx-auto h-12 w-12 rounded-2xl bg-amber-50 border border-amber-200 flex items-center justify-center text-amber-700">
-                <Lock className="h-6 w-6" />
-              </div>
-
-              <div>
-                <h3 className="text-base font-bold text-stone-900">Faculty Exit Verification</h3>
-                <p className="text-xs text-stone-500 mt-1">
-                  This console is locked in Kiosk Mode. Enter your Teacher PIN to exit.
-                </p>
-              </div>
-
-              {kioskPinError && (
-                <div className="p-2.5 rounded-2xl bg-rose-50 border border-rose-200 text-xs text-rose-700 font-semibold">
-                  ⚠ {kioskPinError}
-                </div>
-              )}
-
-              <div>
-                <input
-                  type="password"
-                  autoFocus
-                  value={challengePinInput}
-                  onChange={(e) => {
-                    setChallengePinInput(e.target.value);
-                    setKioskPinError(null);
-                  }}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter') handleVerifyExitChallenge();
-                  }}
-                  placeholder="••••"
-                  maxLength={8}
-                  className="w-full text-center px-4 py-3 rounded-2xl bg-stone-50 border border-stone-200 text-stone-900 text-xl tracking-widest font-bold focus:outline-none focus:border-stone-400 focus:bg-white"
-                />
-              </div>
-
-              <div className="flex space-x-2 pt-2">
-                <button
-                  type="button"
-                  onClick={handleVerifyExitChallenge}
-                  className="flex-1 py-2.5 rounded-2xl bg-stone-900 hover:bg-stone-800 text-white font-bold text-xs shadow-sm transition"
-                >
-                  Verify & Exit
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setIsExitChallengeOpen(false);
-                    setChallengePinInput('');
-                    setKioskPinError(null);
-                  }}
-                  className="px-4 py-2.5 rounded-2xl bg-stone-100 hover:bg-stone-200 text-stone-700 font-semibold text-xs transition"
-                >
-                  Cancel
-                </button>
-              </div>
-            </motion.div>
-          </div>
-        )}
-      </AnimatePresence>
-
-      {/* ⚡ Dynamic 10-Second QR Attendance Broadcast Modal */}
-      <AnimatePresence>
-        {isQrModalOpen && (
-          <div className="fixed inset-0 z-[9999] flex items-center justify-center p-2 sm:p-4 bg-stone-950/85 backdrop-blur-xl overflow-y-auto">
-            <motion.div
-              initial={{ opacity: 0, scale: 0.95, y: 10 }}
-              animate={{ opacity: 1, scale: 1, y: 0 }}
-              exit={{ opacity: 0, scale: 0.95, y: 10 }}
-              transition={{ type: "spring", stiffness: 350, damping: 28 }}
-              className={`w-full ${isQrFullscreen ? 'max-w-4xl' : 'max-w-xl'} bg-stone-900 text-white rounded-[28px] sm:rounded-[32px] border border-white/10 shadow-[0_25px_70px_rgba(0,0,0,0.6)] overflow-hidden flex flex-col my-auto max-h-[96vh] transition-all`}
-            >
-              {/* Header Bar: Direct & Compact */}
-              <div className="px-4 sm:px-6 py-3 border-b border-white/10 flex items-center justify-between bg-stone-900/80 shrink-0">
-                <div className="flex items-center space-x-2.5">
-                  <div className="h-8 w-8 rounded-xl bg-gradient-to-tr from-amber-500 to-amber-300 text-stone-950 flex items-center justify-center font-bold shadow-sm">
-                    <QrCode className="h-4 w-4" />
-                  </div>
-                  <div>
-                    <div className="flex items-center space-x-2">
-                      <span className="text-sm font-extrabold tracking-tight text-white">Live Attendance QR</span>
-                      <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-500/20 text-emerald-300 border border-emerald-500/30">
-                        <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-ping mr-1" />
-                        Live
-                      </span>
-                    </div>
-                  </div>
-                </div>
-
-                <div className="flex items-center space-x-1.5">
-                  <button
-                    type="button"
-                    onClick={() => captureTeacherGeofence(!qrGeoEnabled)}
-                    disabled={qrGeoBusy}
-                    className={`px-2.5 py-1.5 rounded-xl border text-[11px] font-bold flex items-center space-x-1 transition cursor-pointer ${qrGeoEnabled
-                      ? 'bg-emerald-500/20 border-emerald-400/50 text-emerald-200'
-                      : 'bg-white/5 hover:bg-white/10 border-white/10 text-stone-300'
-                      }`}
-                    title="Lock QR attendance to classroom GPS coordinates"
-                  >
-                    <MapPin className="h-3.5 w-3.5" />
-                    <span>{qrGeoBusy ? 'Locating...' : qrGeoEnabled ? `GPS ${qrGeoRadiusM}m` : 'GPS Lock'}</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setIsQrFullscreen(prev => !prev)}
-                    className="h-8 w-8 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 flex items-center justify-center text-stone-300 hover:text-white transition cursor-pointer"
-                    title={isQrFullscreen ? 'Exit Projector Size' : 'Fullscreen Projector QR'}
-                  >
-                    {isQrFullscreen ? <Minimize2 className="h-3.5 w-3.5" /> : <Maximize2 className="h-3.5 w-3.5" />}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => { setIsQrFullscreen(false); setIsQrModalOpen(false); }}
-                    className="h-8 w-8 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 flex items-center justify-center text-stone-400 hover:text-white transition cursor-pointer text-xs font-bold"
-                    title="Close & Return to Roster"
-                  >
-                    ✕
-                  </button>
-                </div>
-              </div>
-
-              {/* Modal Body: Adaptive Stack / Landscape 2-Col Split */}
-              <div className="p-4 sm:p-5 overflow-y-auto grid grid-cols-1 md:grid-cols-12 gap-3.5 items-start">
-
-                {/* 1. DIRECT QR CODE */}
-                <div className={`${isQrFullscreen ? 'md:col-span-7' : 'md:col-span-12'} flex flex-col items-center justify-center bg-stone-950/70 rounded-2xl border border-white/10 p-4 space-y-2.5`}>
-                  <div className="p-2.5 bg-white rounded-2xl shadow-xl">
-                    {qrToken ? (
-                      <QRCodeSVG
-                        value={qrToken.startsWith('http') ? qrToken : getPortalUrl(3002, `/scan?token=${encodeURIComponent(qrToken)}`)}
-                        size={isQrFullscreen ? 260 : 190}
-                        level="M"
-                        includeMargin={false}
-                      />
-                    ) : (
-                      <div className="w-[190px] h-[190px] flex items-center justify-center text-stone-400 text-xs">
-                        <RefreshCw className="h-5 w-5 animate-spin mr-2" /> Initializing QR...
-                      </div>
-                    )}
-                  </div>
-
-                  {/* 10-Second Auto-Rotation Bar */}
-                  <div className="w-full max-w-xs space-y-1 text-center">
-                    <div className="flex items-center justify-between text-[11px] font-bold">
-                      <span className="text-stone-400 flex items-center space-x-1">
-                        <Clock className="h-3 w-3 text-amber-400" />
-                        <span>Rotating Code</span>
-                      </span>
-                      <span className="font-mono text-amber-400 font-extrabold">
-                        Rotating in {qrTimeLeft}s
-                      </span>
-                    </div>
-                    <div className="w-full h-1.5 rounded-full bg-stone-800 overflow-hidden">
-                      <motion.div
-                        className="h-full bg-gradient-to-r from-amber-400 to-emerald-400"
-                        initial={false}
-                        animate={{ width: `${(qrTimeLeft / 10) * 100}%` }}
-                        transition={{ duration: 0.9, ease: 'linear' }}
-                      />
-                    </div>
-                  </div>
-                </div>
-
-                {/* 2. CLASS & LECTURE OPTIONS DIRECTLY BELOW / BESIDE QR */}
-                <div className={`${isQrFullscreen ? 'md:col-span-5 space-y-3' : 'md:col-span-12 space-y-3'}`}>
-                  <div className="bg-stone-950/50 rounded-2xl border border-white/10 p-3.5 space-y-2.5">
-                    <div className="flex items-center justify-between text-xs font-bold text-stone-300 border-b border-white/10 pb-1.5">
-                      <span className="flex items-center space-x-1.5">
-                        <SlidersHorizontal className="h-3.5 w-3.5 text-amber-400" />
-                        <span>Class & Lecture Options</span>
-                      </span>
-                      <span className="text-[10px] text-stone-400 font-normal">
-                        Updates instantly
-                      </span>
-                    </div>
-
-                    {/* Branch & Subject Dropdowns */}
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                      <div>
-                        <label className="block text-[10px] font-bold uppercase tracking-wider text-stone-400 mb-1">
-                          Department / Branch
-                        </label>
-                        <select
-                          value={selectedBranch}
-                          onChange={(e) => switchQrClass(e.target.value, selectedSemester, selectedSection, selectedSubjectId)}
-                          className="w-full h-8 px-2.5 rounded-xl bg-stone-900 border border-white/15 text-white text-xs font-semibold focus:outline-none focus:border-amber-400"
-                        >
-                          {branches.map(b => (
-                            <option key={b} value={b}>{b}</option>
-                          ))}
-                        </select>
-                      </div>
-
-                      <div>
-                        <label className="block text-[10px] font-bold uppercase tracking-wider text-stone-400 mb-1">
-                          Subject / Topic
-                        </label>
-                        <select
-                          value={selectedSubjectId || ''}
-                          onChange={(e) => switchQrClass(selectedBranch, selectedSemester, selectedSection, e.target.value ? Number(e.target.value) : null)}
-                          className="w-full h-8 px-2.5 rounded-xl bg-stone-900 border border-white/15 text-white text-xs font-semibold focus:outline-none focus:border-amber-400"
-                        >
-                          {filteredSubjects.length > 0 ? (
-                            filteredSubjects.map(s => (
-                              <option key={s.id} value={s.id}>{s.code} - {s.name}</option>
-                            ))
-                          ) : (
-                            <option value="">Core Department Lecture</option>
-                          )}
-                        </select>
-                      </div>
-                    </div>
-
-                    {/* Semester Pills */}
-                    <div>
-                      <label className="block text-[10px] font-bold uppercase tracking-wider text-stone-400 mb-1">
-                        Semester
-                      </label>
-                      <div className="flex flex-wrap gap-1">
-                        {availableSemesters.map(sem => (
-                          <button
-                            key={sem}
-                            type="button"
-                            onClick={() => switchQrClass(selectedBranch, sem, selectedSection, selectedSubjectId)}
-                            className={`px-2 py-0.5 rounded-lg text-xs font-bold transition cursor-pointer ${selectedSemester === sem
-                              ? 'bg-amber-400 text-stone-950 shadow-sm'
-                              : 'bg-stone-900 text-stone-300 hover:bg-stone-800 border border-white/10'
-                              }`}
-                          >
-                            Sem {sem}
-                          </button>
-                        ))}
-                      </div>
-                    </div>
-
-                    {/* Section Pills */}
-                    <div>
-                      <label className="block text-[10px] font-bold uppercase tracking-wider text-stone-400 mb-1">
-                        Section
-                      </label>
-                      <div className="flex flex-wrap gap-1">
-                        {availableSections.map(sec => (
-                          <button
-                            key={sec}
-                            type="button"
-                            onClick={() => switchQrClass(selectedBranch, selectedSemester, sec, selectedSubjectId)}
-                            className={`px-2.5 py-0.5 rounded-lg text-xs font-bold transition cursor-pointer ${selectedSection === sec
-                              ? 'bg-emerald-400 text-stone-950 shadow-sm'
-                              : 'bg-stone-900 text-stone-300 hover:bg-stone-800 border border-white/10'
-                              }`}
-                          >
-                            Sec {sec}
-                          </button>
-                        ))}
-                      </div>
-                    </div>
-                  </div>
-
-                  {/* 3. PRESENT COUNT & LIVE CHECK-INS DIRECTLY BELOW OPTIONS */}
-                  <div className="bg-stone-950/70 rounded-2xl border border-white/10 p-3.5 space-y-2.5">
-                    <div className="flex items-center justify-between border-b border-white/10 pb-2">
-                      <div>
-                        <div className="text-[10px] font-bold uppercase tracking-wider text-stone-400">
-                          Attendance Present
-                        </div>
-                        <div className="text-xl sm:text-2xl font-black text-white tracking-tight mt-0.5">
-                          {qrCheckedInCount} <span className="text-xs font-semibold text-stone-400">/ {qrTotalExpected} Present</span>
-                        </div>
-                      </div>
-                      <div className="text-right">
-                        <span className="inline-flex items-center px-2.5 py-1 rounded-full text-xs font-mono font-bold bg-emerald-500/20 text-emerald-300 border border-emerald-500/30">
-                          {qrTotalExpected > 0 ? Math.round((qrCheckedInCount / qrTotalExpected) * 100) : 0}% Turnout
-                        </span>
-                      </div>
-                    </div>
-
-                    {/* Live Student Check-in List */}
-                    <div className="max-h-40 overflow-y-auto space-y-1.5 pr-1">
-                      {qrRecentCheckins && qrRecentCheckins.length > 0 ? (
-                        qrRecentCheckins.map((item, idx) => (
-                          <div
-                            key={`${item.id}-${idx}`}
-                            className="flex items-center justify-between p-2 rounded-xl bg-white/5 border border-white/10 text-xs"
-                          >
-                            <div className="flex items-center space-x-2">
-                              <div className="h-5 w-5 rounded-md bg-emerald-500/20 text-emerald-400 flex items-center justify-center font-bold text-[10px]">
-                                ✓
-                              </div>
-                              <div>
-                                <div className="font-bold text-white text-xs">{item.name}</div>
-                                <div className="font-mono text-stone-400 text-[10px]">{item.roll_number}</div>
-                              </div>
-                            </div>
-                            <span className="font-mono text-stone-400 text-[10px]">{item.time}</span>
-                          </div>
-                        ))
-                      ) : (
-                        <div className="py-4 text-center text-stone-400 text-xs flex flex-col items-center justify-center space-y-1">
-                          <Users className="h-5 w-5 text-stone-600 mb-1" />
-                          <p className="font-semibold text-stone-300">Waiting for student scans...</p>
-                          <p className="text-[10px] text-stone-500">Students scan this QR code on their mobile portal.</p>
-                        </div>
-                      )}
-                    </div>
-
-                    {/* Done / Return Button */}
-                    <button
-                      type="button"
-                      onClick={() => { setIsQrFullscreen(false); setIsQrModalOpen(false); }}
-                      className="w-full py-2.5 rounded-xl bg-gradient-to-r from-emerald-500 to-teal-500 hover:from-emerald-600 hover:to-teal-600 text-stone-950 font-black text-xs shadow-md flex items-center justify-center space-x-2 transition cursor-pointer active:scale-95"
+                  <div className="flex items-center space-x-2" onClick={(e) => e.stopPropagation()}>
+                    {/* Exception Status Selector */}
+                    <select
+                      value={studentOverrides[st.id]?.tag || 'REGULAR'}
+                      onChange={(e) => handleSetOverride(st.id, e.target.value)}
+                      className={`text-[10px] font-bold px-2 py-1.5 rounded-xl border focus:outline-none transition cursor-pointer ${studentOverrides[st.id]?.tag === 'QR_VERIFIED'
+                        ? 'bg-emerald-100 text-emerald-900 border-emerald-300'
+                        : studentOverrides[st.id]?.tag === 'DUTY_LEAVE'
+                          ? 'bg-purple-100 text-purple-900 border-purple-300'
+                          : studentOverrides[st.id]?.tag === 'MEDICAL'
+                            ? 'bg-blue-100 text-blue-900 border-blue-300'
+                            : studentOverrides[st.id]?.tag === 'VERIFIED_MANUAL'
+                              ? 'bg-amber-100 text-amber-900 border-amber-300'
+                              : 'bg-stone-100/90 text-stone-600 border-stone-200/90 hover:bg-stone-200/60'
+                        }`}
+                      title="Mark manual attendance exception (Duty Leave / Medical / Manual / QR Verified)"
                     >
-                      <CheckCircle2 className="h-4 w-4" />
-                      <span>Done • Return to Full Roster</span>
-                    </button>
-                  </div>
-                </div>
+                      <option value="REGULAR">Regular</option>
+                      <option value="QR_VERIFIED">QR Verified</option>
+                      <option value="DUTY_LEAVE">Duty Leave (OD)</option>
+                      <option value="MEDICAL">Medical Exemption</option>
+                      <option value="VERIFIED_MANUAL">Manual Verified</option>
+                    </select>
 
-              </div>
-            </motion.div>
-          </div>
-        )}
-      </AnimatePresence>
-
-      {/* Today's Conducted Sessions (Same-Day Grace Corrections Desk) */}
-      <AnimatePresence>
-        {isTodaySessionsModalOpen && (
-          <div className="fixed inset-0 z-[9999] flex items-center justify-center p-4 bg-stone-900/50 backdrop-blur-md">
-            <motion.div
-              initial={{ opacity: 0, scale: 0.95 }}
-              animate={{ opacity: 1, scale: 1 }}
-              exit={{ opacity: 0, scale: 0.95 }}
-              className="w-full max-w-4xl max-h-[90vh] rounded-3xl bg-white border border-stone-200 shadow-2xl flex flex-col overflow-hidden backdrop-blur-2xl"
-            >
-              {/* Modal Header */}
-              <div className="p-6 border-b border-stone-100 flex justify-between items-start bg-gradient-to-r from-amber-50/50 via-white to-stone-50/50">
-                <div className="space-y-1">
-                  <div className="flex items-center space-x-2">
-                    <span className="px-2.5 py-0.5 rounded-full bg-amber-100 text-amber-900 text-[10px] font-extrabold uppercase tracking-wider flex items-center space-x-1">
-                      <Clock className="h-3 w-3 text-amber-700" />
-                      <span>Same-Day Grace Window</span>
-                    </span>
-                    <span className="px-2.5 py-0.5 rounded-full bg-stone-100 text-stone-600 text-[10px] font-bold">
-                      Institutional Audit Trail Enabled
-                    </span>
-                  </div>
-                  <h3 className="text-xl font-extrabold text-stone-900 tracking-tight">
-                    Today&apos;s Conducted Sessions &amp; Attendance Corrections
-                  </h3>
-                  <p className="text-xs text-stone-500">
-                    Faculty desk to adjust attendance and mark late arrivals for sessions held today. Past sessions are locked and require HOD condonation.
-                  </p>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setIsTodaySessionsModalOpen(false)}
-                  className="p-2 rounded-full bg-stone-100 hover:bg-stone-200 text-stone-500 hover:text-stone-900 transition"
-                >
-                  <XCircle className="h-4 w-4" />
-                </button>
-              </div>
-
-              {/* Sessions Selector Tabs */}
-              <div className="px-6 py-3 bg-stone-50 border-b border-stone-200 flex items-center gap-2 overflow-x-auto">
-                {loadingTodaySessions ? (
-                  <div className="text-xs text-stone-400 font-medium py-1">Loading today&apos;s classes...</div>
-                ) : todaySessions.length === 0 ? (
-                  <div className="text-xs text-stone-500 font-medium py-1">
-                    No classroom sessions submitted today yet. Sessions submitted today will appear here for grace corrections.
-                  </div>
-                ) : (
-                  todaySessions.map((s: any) => (
                     <button
-                      key={s.session_id}
                       type="button"
-                      onClick={() => setSelectedCorrectionSession(s)}
-                      className={`px-3.5 py-2 rounded-2xl text-xs font-bold shrink-0 transition flex items-center space-x-2 border ${selectedCorrectionSession?.session_id === s.session_id
-                        ? 'bg-stone-900 text-white border-stone-900 shadow-sm'
-                        : 'bg-white hover:bg-stone-100 text-stone-700 border-stone-200'
+                      onClick={() => toggleAttendance(st.id)}
+                      className={`px-3 py-1.5 rounded-xl text-xs font-bold transition flex items-center space-x-1.5 shadow-sm ${isPresent
+                        ? 'bg-emerald-600 text-white'
+                        : 'bg-rose-50 border border-rose-200 text-rose-700'
                         }`}
                     >
-                      <span>{s.time}</span>
-                      <span className="opacity-60">•</span>
-                      <span>{s.subject_name}</span>
-                      <span className={`px-2 py-0.5 rounded-full text-[10px] font-mono ${selectedCorrectionSession?.session_id === s.session_id
-                        ? 'bg-white/20 text-white'
-                        : 'bg-emerald-50 text-emerald-800'
-                        }`}>
-                        {s.present_count}/{s.total_enrolled}
-                      </span>
+                      {isPresent ? (
+                        <>
+                          <CheckCircle2 className="h-3.5 w-3.5" />
+                          <span>{studentOverrides[st.id] ? studentOverrides[st.id].tag.replace('_', ' ') : 'Present'}</span>
+                        </>
+                      ) : (
+                        <>
+                          <XCircle className="h-3.5 w-3.5" />
+                          <span>Absent</span>
+                        </>
+                      )}
                     </button>
-                  ))
-                )}
-              </div>
-
-              {/* Session Drilldown / Roster Corrections */}
-              {selectedCorrectionSession && (
-                <div className="flex-1 flex flex-col min-h-0">
-                  {/* Toolbar */}
-                  <div className="p-4 border-b border-stone-100 bg-white flex flex-col sm:flex-row justify-between items-center gap-3">
-                    <div className="flex items-center space-x-2 w-full sm:w-auto">
-                      <div className="relative flex-1 sm:w-64">
-                        <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-stone-400" />
-                        <input
-                          type="text"
-                          value={correctionSearch}
-                          onChange={(e) => setCorrectionSearch(e.target.value)}
-                          placeholder="Search roll no or student..."
-                          className="w-full pl-9 pr-3 py-1.5 rounded-xl bg-stone-50 border border-stone-200 text-xs text-stone-900 focus:outline-none focus:border-stone-900"
-                        />
-                      </div>
-                      <div className="flex bg-stone-100 rounded-xl p-1 text-[11px] font-bold">
-                        {(['absent', 'all', 'present'] as const).map(tab => (
-                          <button
-                            key={tab}
-                            type="button"
-                            onClick={() => setCorrectionFilter(tab)}
-                            className={`px-2.5 py-1 rounded-lg capitalize transition ${correctionFilter === tab ? 'bg-white text-stone-900 shadow-xs' : 'text-stone-500 hover:text-stone-800'
-                              }`}
-                          >
-                            {tab === 'absent' ? `Absent (${selectedCorrectionSession.absent_count})` : tab === 'present' ? `Present (${selectedCorrectionSession.present_count})` : `All (${selectedCorrectionSession.total_enrolled})`}
-                          </button>
-                        ))}
-                      </div>
-                    </div>
-
-                    <div className="text-xs text-stone-500 font-medium">
-                      <span>Conducted by: <strong>{selectedCorrectionSession.conducted_by}</strong></span>
-                    </div>
                   </div>
-
-                  {/* Student list */}
-                  <div className="p-6 overflow-y-auto space-y-2 flex-1">
-                    {selectedCorrectionSession.roster
-                      .filter((st: any) => {
-                        const matchesSearch = st.student_name.toLowerCase().includes(correctionSearch.toLowerCase()) ||
-                          st.roll_number.toLowerCase().includes(correctionSearch.toLowerCase());
-                        if (!matchesSearch) return false;
-                        if (correctionFilter === 'absent') return !st.is_present;
-                        if (correctionFilter === 'present') return st.is_present;
-                        return true;
-                      })
-                      .map((st: any) => (
-                        <div
-                          key={st.student_id}
-                          className="p-3.5 rounded-2xl bg-stone-50/70 border border-stone-200/80 flex items-center justify-between text-xs transition hover:bg-stone-50"
-                        >
-                          <div>
-                            <div className="font-bold text-stone-900">{st.student_name}</div>
-                            <div className="font-mono text-stone-500 text-[11px]">{st.roll_number}</div>
-                            {st.remarks && (
-                              <div className="text-[10px] text-stone-400 italic mt-0.5 max-w-md truncate">{st.remarks}</div>
-                            )}
-                          </div>
-
-                          <div className="flex items-center space-x-2">
-                            <span className={`px-2.5 py-1 rounded-full font-bold text-[11px] border ${st.is_present
-                              ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
-                              : 'bg-rose-50 text-rose-700 border-rose-200'
-                              }`}>
-                              {st.status_tag || (st.is_present ? 'Present' : 'Absent')}
-                            </span>
-
-                            {!st.is_present ? (
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  setCorrectionTarget({
-                                    session_id: selectedCorrectionSession.session_id,
-                                    student_id: st.student_id,
-                                    student_name: st.student_name,
-                                    roll_number: st.roll_number,
-                                    current_status: st.status_tag || 'ABSENT',
-                                    current_present: false
-                                  });
-                                  setCorrectionStatusTag('PRESENT');
-                                  setCorrectionReason('Late entry permitted by subject teacher');
-                                  setCorrectionError(null);
-                                  setCorrectionSuccessMsg(null);
-                                }}
-                                className="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-[11px] transition inline-flex items-center space-x-1 shadow-2xs"
-                              >
-                                <CheckCircle2 className="h-3 w-3" />
-                                <span>Mark Present (Late)</span>
-                              </button>
-                            ) : (
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  setCorrectionTarget({
-                                    session_id: selectedCorrectionSession.session_id,
-                                    student_id: st.student_id,
-                                    student_name: st.student_name,
-                                    roll_number: st.roll_number,
-                                    current_status: st.status_tag || 'PRESENT',
-                                    current_present: true
-                                  });
-                                  setCorrectionStatusTag('ABSENT');
-                                  setCorrectionReason('Mistakenly marked present - corrected by teacher');
-                                  setCorrectionError(null);
-                                  setCorrectionSuccessMsg(null);
-                                }}
-                                className="px-2.5 py-1 rounded-xl bg-stone-100 hover:bg-rose-50 text-stone-600 hover:text-rose-700 border border-stone-200 font-bold text-[10px] transition inline-flex items-center space-x-1"
-                              >
-                                <Edit3 className="h-3 w-3" />
-                                <span>Adjust</span>
-                              </button>
-                            )}
-                          </div>
-                        </div>
-                      ))}
-                  </div>
-                </div>
-              )}
-            </motion.div>
+                </motion.div>
+              );
+            })}
           </div>
         )}
-      </AnimatePresence>
 
-      {/* Single Student Correction Prompt Modal */}
-      <AnimatePresence>
-        {correctionTarget && (
-          <div className="fixed inset-0 z-[99999] flex items-center justify-center p-4 bg-stone-900/60 backdrop-blur-md">
-            <motion.div
-              initial={{ opacity: 0, scale: 0.95 }}
-              animate={{ opacity: 1, scale: 1 }}
-              exit={{ opacity: 0, scale: 0.95 }}
-              className="w-full max-w-md max-h-[90vh] overflow-y-auto rounded-3xl bg-white border border-stone-200 shadow-2xl p-6 space-y-4"
-            >
-              <div className="flex justify-between items-start border-b border-stone-100 pb-3">
-                <div>
-                  <span className="px-2.5 py-0.5 rounded-full bg-amber-100 text-amber-900 text-[10px] font-extrabold uppercase tracking-wider">
-                    Same-Day Faculty Correction
-                  </span>
-                  <h3 className="text-base font-bold text-stone-900 mt-1">
-                    {correctionStatusTag === 'PRESENT' ? 'Confirm Late Arrival Entry' : 'Adjust Attendance Status'}
-                  </h3>
-                  <p className="text-xs text-stone-500">
-                    Student: <strong className="text-stone-800">{correctionTarget.student_name}</strong> ({correctionTarget.roll_number})
-                  </p>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setCorrectionTarget(null)}
-                  className="p-1.5 rounded-full bg-stone-100 hover:bg-stone-200 text-stone-500"
+        {/* Submission Action Bar */}
+        <div className="border-t border-stone-100 pt-6 flex flex-col sm:flex-row justify-between items-center gap-4">
+          <div className="text-xs text-stone-600">
+            Ready to transmit: <span className="text-emerald-700 font-bold">{presentCount} Present</span>, <span className="text-rose-700 font-bold">{absentCount} Absent</span> to HOD Records.
+          </div>
+
+          <button
+            onClick={() => setIsReviewOpen(true)}
+            disabled={students.length === 0}
+            className="w-full sm:w-auto px-8 py-3.5 rounded-2xl bg-stone-900 hover:bg-stone-800 text-white font-bold text-sm shadow-sm transition flex items-center justify-center space-x-2 disabled:opacity-40 disabled:cursor-not-allowed"
+          >
+            <Send className="h-4 w-4" />
+            <span>Review & Submit to HOD</span>
+          </button>
+        </div>
+      </div>
+    </div>
+
+    {/* Modals & Portals (Attached directly to document.body for instant zero-scroll centering) */}
+    {
+      mounted && typeof document !== 'undefined' && createPortal(
+    <>
+          {/* Review & Confirmation Modal */}
+          <AnimatePresence>
+            {isReviewOpen && (
+              <div className="fixed inset-0 z-[9999] flex items-center justify-center p-4 bg-stone-900/40 backdrop-blur-md">
+                <motion.div
+
+
+                  exit={{ opacity: 0, scale: 0.95 }}
+                  className="w-full max-w-lg rounded-3xl bg-white border border-stone-200 p-6 sm:p-8 shadow-2xl space-y-6"
                 >
-                  <XCircle className="h-4 w-4" />
-                </button>
-              </div>
+                  <div className="flex items-center space-x-3 border-b border-stone-100 pb-4">
+                    <div className="h-10 w-10 rounded-2xl bg-stone-100 border border-stone-200 flex items-center justify-center text-stone-800">
+                      <UserCheck className="h-5 w-5" />
+                    </div>
+                    <div>
+                      <h3 className="text-lg font-bold text-stone-900">Confirm Classroom Attendance Submission</h3>
+                      <p className="text-xs text-stone-500">This will commit the attendance log directly to institutional records.</p>
+                    </div>
+                  </div>
 
-              {correctionSuccessMsg ? (
-                <div className="p-3 rounded-2xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-bold flex items-center space-x-2">
-                  <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-600" />
-                  <span>{correctionSuccessMsg}</span>
-                </div>
-              ) : (
-                <div className="space-y-3 text-xs">
-                  {correctionError && (
-                    <div className="p-2.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 font-medium flex items-center space-x-1.5">
-                      <AlertCircle className="h-3.5 w-3.5 shrink-0" />
-                      <span>{correctionError}</span>
+                  <div className="rounded-2xl bg-stone-50 p-4 border border-stone-200 space-y-3 text-xs">
+                    <div className="flex justify-between py-1 border-b border-stone-200/60">
+                      <span className="text-stone-500">Conducted By:</span>
+                      <span className="font-bold text-stone-900">{conductedByName || 'Faculty Coordinator'}</span>
+                    </div>
+                    <div className="flex justify-between py-1 border-b border-stone-200/60">
+                      <span className="text-stone-500">Session Nature:</span>
+                      <span className="font-bold uppercase text-purple-700">{sessionCategory.replace('_', ' ')}</span>
+                    </div>
+                    <div className="flex justify-between py-1 border-b border-stone-200/60">
+                      <span className="text-stone-500">Subject / Topic:</span>
+                      <span className="font-bold text-stone-900">
+                        {sessionCategory === 'guest'
+                          ? (customSubjectName || 'Special Guest Lecture')
+                          : (currentSubjectObj?.name || 'Core Lecture')}
+                      </span>
+                    </div>
+                    <div className="flex justify-between py-1 border-b border-stone-200/60">
+                      <span className="text-stone-500">Class & Section:</span>
+                      <span className="font-bold text-stone-900">{selectedBranch} • Sem {selectedSemester} • Sec {selectedSection}</span>
+                    </div>
+                    {sessionNotes && (
+                      <div className="flex justify-between py-1 border-b border-stone-200/60">
+                        <span className="text-stone-500">Notes:</span>
+                        <span className="text-stone-700 italic">{sessionNotes}</span>
+                      </div>
+                    )}
+                    <div className="flex justify-between py-1 text-sm pt-2">
+                      <span className="font-semibold text-stone-700">Turnout Summary:</span>
+                      <span className="font-extrabold text-emerald-700">
+                        {presentCount} Present / {absentCount} Absent ({turnoutPct}%)
+                      </span>
+                    </div>
+                  </div>
+
+                  <div className="flex items-center space-x-3 pt-2">
+                    <button
+                      type="button"
+                      onClick={() => setIsReviewOpen(false)}
+                      className="flex-1 py-3 rounded-2xl bg-stone-100 hover:bg-stone-200 text-stone-700 text-xs font-bold transition"
+                    >
+                      Cancel & Edit
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleFinalSubmit}
+                      disabled={submitting}
+                      className="flex-1 py-3 rounded-2xl bg-stone-900 hover:bg-stone-800 text-white text-xs font-bold shadow-sm transition flex items-center justify-center space-x-2"
+                    >
+                      {submitting ? (
+                        <>
+                          <RefreshCw className="h-4 w-4 animate-spin" />
+                          <span>Transmitting...</span>
+                        </>
+                      ) : (
+                        <>
+                          <Check className="h-4 w-4" />
+                          <span>Confirm & Commit</span>
+                        </>
+                      )}
+                    </button>
+                  </div>
+                </motion.div>
+              </div>
+            )}
+          </AnimatePresence>
+
+          {/* Submission Success Screen Modal */}
+          <AnimatePresence>
+            {submissionSuccess && (
+              <div className="fixed inset-0 z-[9999] flex items-center justify-center p-4 bg-stone-900/40 backdrop-blur-md">
+                <motion.div
+
+
+                  exit={{ opacity: 0, scale: 0.95 }}
+                  className="w-full max-w-md rounded-3xl bg-white border border-stone-200 p-6 sm:p-8 shadow-2xl text-center space-y-5"
+                >
+                  <div className="h-16 w-16 mx-auto rounded-full bg-emerald-50 border border-emerald-200 flex items-center justify-center text-emerald-600 shadow-sm">
+                    <CheckCircle2 className="h-9 w-9" />
+                  </div>
+
+                  <div>
+                    <h3 className="text-xl font-bold text-stone-900">Attendance Successfully Committed!</h3>
+                    <p className="text-xs text-stone-500 mt-1">
+                      Session ID <span className="font-mono text-stone-800 font-bold">#{submissionSuccess.session_id}</span> has been logged to institutional records.
+                    </p>
+                  </div>
+
+                  <div className="rounded-2xl bg-stone-50 p-4 border border-stone-200 text-xs text-left space-y-2">
+                    <div className="flex justify-between">
+                      <span className="text-stone-500">Conducted By:</span>
+                      <span className="font-bold text-stone-900">{submissionSuccess.conducted_by}</span>
+                    </div>
+                    <div className="flex justify-between">
+                      <span className="text-stone-500">Nature:</span>
+                      <span className="font-bold text-purple-700 uppercase">{submissionSuccess.session_type}</span>
+                    </div>
+                    <div className="flex justify-between">
+                      <span className="text-stone-500">Turnout:</span>
+                      <span className="font-bold text-emerald-700">{submissionSuccess.present_count} Present, {submissionSuccess.absent_count} Absent</span>
+                    </div>
+                  </div>
+
+                  <div className="flex flex-col sm:flex-row gap-2.5 pt-2">
+                    <button
+                      type="button"
+                      onClick={() => setSubmissionSuccess(null)}
+                      className="flex-1 py-2.5 rounded-2xl bg-stone-100 hover:bg-stone-200 text-stone-700 text-xs font-bold transition"
+                    >
+                      New Class Session
+                    </button>
+                    <Link
+                      href={getHodPortalUrl('/classes')}
+                      target="_blank"
+                      className="flex-1 py-2.5 rounded-2xl bg-stone-900 hover:bg-stone-800 text-white text-xs font-bold transition flex items-center justify-center space-x-1.5 shadow-sm"
+                    >
+                      <span>Inspect in HOD Portal</span>
+                      <ChevronRight className="h-3.5 w-3.5" />
+                    </Link>
+                  </div>
+                </motion.div>
+              </div>
+            )}
+          </AnimatePresence>
+
+          {/* Kiosk Configuration Modal */}
+          <AnimatePresence>
+            {isKioskModalOpen && (
+              <div className="fixed inset-0 z-[9999] flex items-center justify-center p-4 bg-stone-900/40 backdrop-blur-md">
+                <motion.div
+
+
+                  exit={{ opacity: 0, scale: 0.95 }}
+                  className="w-full max-w-md rounded-3xl bg-white border border-stone-200 p-6 sm:p-7 shadow-2xl space-y-5"
+                >
+                  <div className="flex items-center justify-between border-b border-stone-100 pb-4">
+                    <div className="flex items-center space-x-3">
+                      <div className="h-10 w-10 rounded-2xl bg-stone-100 border border-stone-200 flex items-center justify-center text-stone-700">
+                        <Lock className="h-5 w-5" />
+                      </div>
+                      <div>
+                        <h3 className="text-base font-bold text-stone-900">Kiosk Exit Security PIN</h3>
+                        <p className="text-xs text-stone-500">Teacher Protection Lock</p>
+                      </div>
+                    </div>
+                    <button
+                      onClick={() => setIsKioskModalOpen(false)}
+                      className="p-1.5 rounded-xl bg-stone-100 text-stone-500 hover:text-stone-800"
+                    >
+                      ✕
+                    </button>
+                  </div>
+
+                  <div className="flex items-center justify-between p-3 rounded-2xl bg-stone-50 border border-stone-200">
+                    <span className="text-xs font-medium text-stone-500">Current Security Status:</span>
+                    <span className={`text-xs font-bold px-2.5 py-1 rounded-full ${kioskExitPin
+                      ? 'bg-emerald-50 border border-emerald-200 text-emerald-800'
+                      : 'bg-amber-50 border border-amber-200 text-amber-800'
+                      }`}>
+                      {kioskExitPin ? '● PIN Protected' : '○ No PIN (Default Open)'}
+                    </span>
+                  </div>
+
+                  <p className="text-xs text-stone-500 leading-relaxed">
+                    {kioskExitPin
+                      ? "Kiosk exit is secured with your PIN. To change your PIN, enter your current (purani) PIN first."
+                      : "Default is set to No PIN. Set a 4-digit PIN so students cannot exit or leave the attendance kiosk."}
+                  </p>
+
+                  {kioskPinSuccess && (
+                    <div className="p-3 rounded-2xl bg-emerald-50 border border-emerald-200 text-xs text-emerald-800 font-semibold">
+                      {kioskPinSuccess}
                     </div>
                   )}
+                  {kioskPinError && (
+                    <div className="p-3 rounded-2xl bg-rose-50 border border-rose-200 text-xs text-rose-700 font-semibold">
+                      ⚠ {kioskPinError}
+                    </div>
+                  )}
+
+                  <div className="space-y-3">
+                    {kioskExitPin && (
+                      <div>
+                        <label className="block text-xs font-semibold text-stone-700 mb-1">
+                          Current PIN (Purani PIN)
+                        </label>
+                        <input
+                          type="password"
+                          value={currentPinInput}
+                          onChange={(e) => setCurrentPinInput(e.target.value)}
+                          placeholder="Enter existing PIN"
+                          maxLength={8}
+                          className="w-full px-3.5 py-2.5 rounded-2xl bg-stone-50 border border-stone-200 text-stone-900 text-sm focus:outline-none focus:border-stone-400 focus:bg-white"
+                        />
+                      </div>
+                    )}
+
+                    <div>
+                      <label className="block text-xs font-semibold text-stone-700 mb-1">
+                        {kioskExitPin ? 'New Kiosk PIN (4 digits)' : 'Set New Kiosk PIN (4 digits)'}
+                      </label>
+                      <input
+                        type="password"
+                        value={newPinInput}
+                        onChange={(e) => setNewPinInput(e.target.value)}
+                        placeholder="e.g. 2468"
+                        maxLength={8}
+                        className="w-full px-3.5 py-2.5 rounded-2xl bg-stone-50 border border-stone-200 text-stone-900 text-sm focus:outline-none focus:border-stone-400 focus:bg-white"
+                      />
+                    </div>
+
+                    <div>
+                      <label className="block text-xs font-semibold text-stone-700 mb-1">
+                        Confirm New PIN
+                      </label>
+                      <input
+                        type="password"
+                        value={confirmPinInput}
+                        onChange={(e) => setConfirmPinInput(e.target.value)}
+                        placeholder="Re-enter PIN"
+                        maxLength={8}
+                        className="w-full px-3.5 py-2.5 rounded-2xl bg-stone-50 border border-stone-200 text-stone-900 text-sm focus:outline-none focus:border-stone-400 focus:bg-white"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="flex items-center space-x-2 pt-2">
+                    <button
+                      type="button"
+                      onClick={handleSaveKioskPin}
+                      className="flex-1 py-3 rounded-2xl bg-stone-900 hover:bg-stone-800 text-white font-bold text-xs shadow-sm transition"
+                    >
+                      {kioskExitPin ? 'Update Kiosk PIN' : 'Save Kiosk PIN'}
+                    </button>
+                    {kioskExitPin && (
+                      <button
+                        type="button"
+                        onClick={handleRemoveKioskPin}
+                        className="px-4 py-3 rounded-2xl bg-rose-50 border border-rose-200 text-rose-700 hover:bg-rose-100 font-bold text-xs transition"
+                      >
+                        Remove PIN
+                      </button>
+                    )}
+                  </div>
+                </motion.div>
+              </div>
+            )}
+          </AnimatePresence>
+
+          {/* Kiosk Exit Challenge Modal */}
+          <AnimatePresence>
+            {isExitChallengeOpen && (
+              <div className="fixed inset-0 z-[9999] flex items-center justify-center p-4 bg-stone-900/40 backdrop-blur-md">
+                <motion.div
+
+
+                  exit={{ opacity: 0, scale: 0.95 }}
+                  className="w-full max-w-sm rounded-3xl bg-white border border-stone-200 p-6 sm:p-7 shadow-2xl space-y-5 text-center"
+                >
+                  <div className="mx-auto h-12 w-12 rounded-2xl bg-amber-50 border border-amber-200 flex items-center justify-center text-amber-700">
+                    <Lock className="h-6 w-6" />
+                  </div>
+
+                  <div>
+                    <h3 className="text-base font-bold text-stone-900">Faculty Exit Verification</h3>
+                    <p className="text-xs text-stone-500 mt-1">
+                      This console is locked in Kiosk Mode. Enter your Teacher PIN to exit.
+                    </p>
+                  </div>
+
+                  {kioskPinError && (
+                    <div className="p-2.5 rounded-2xl bg-rose-50 border border-rose-200 text-xs text-rose-700 font-semibold">
+                      ⚠ {kioskPinError}
+                    </div>
+                  )}
+
+                  <div>
+                    <input
+                      type="password"
+                      autoFocus
+                      value={challengePinInput}
+                      onChange={(e) => {
+                        setChallengePinInput(e.target.value);
+                        setKioskPinError(null);
+                      }}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') handleVerifyExitChallenge();
+                      }}
+                      placeholder="••••"
+                      maxLength={8}
+                      className="w-full text-center px-4 py-3 rounded-2xl bg-stone-50 border border-stone-200 text-stone-900 text-xl tracking-widest font-bold focus:outline-none focus:border-stone-400 focus:bg-white"
+                    />
+                  </div>
+
+                  <div className="flex space-x-2 pt-2">
+                    <button
+                      type="button"
+                      onClick={handleVerifyExitChallenge}
+                      className="flex-1 py-2.5 rounded-2xl bg-stone-900 hover:bg-stone-800 text-white font-bold text-xs shadow-sm transition"
+                    >
+                      Verify & Exit
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setIsExitChallengeOpen(false);
+                        setChallengePinInput('');
+                        setKioskPinError(null);
+                      }}
+                      className="px-4 py-2.5 rounded-2xl bg-stone-100 hover:bg-stone-200 text-stone-700 font-semibold text-xs transition"
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                </motion.div>
+              </div>
+            )}
+          </AnimatePresence>
+
+          {/* ⚡ Dynamic 10-Second QR Attendance Broadcast Modal */}
+          <AnimatePresence>
+            {isQrModalOpen && (
+              <div className="fixed inset-0 z-[9999] flex items-center justify-center p-2 sm:p-4 bg-stone-950/85 backdrop-blur-xl overflow-y-auto">
+                <motion.div
+                  initial={{ opacity: 0, scale: 0.95, y: 10 }}
+                  animate={{ opacity: 1, scale: 1, y: 0 }}
+                  exit={{ opacity: 0, scale: 0.95, y: 10 }}
+                  transition={{ type: "spring", stiffness: 350, damping: 28 }}
+                  className={`w-full ${isQrFullscreen ? 'max-w-4xl' : 'max-w-xl'} bg-stone-900 text-white rounded-[28px] sm:rounded-[32px] border border-white/10 shadow-[0_25px_70px_rgba(0,0,0,0.6)] overflow-hidden flex flex-col my-auto max-h-[96vh] transition-all`}
+                >
+                  {/* Header Bar: Direct & Compact */}
+                  <div className="px-4 sm:px-6 py-3 border-b border-white/10 flex items-center justify-between bg-stone-900/80 shrink-0">
+                    <div className="flex items-center space-x-2.5">
+                      <div className="h-8 w-8 rounded-xl bg-gradient-to-tr from-amber-500 to-amber-300 text-stone-950 flex items-center justify-center font-bold shadow-sm">
+                        <QrCode className="h-4 w-4" />
+                      </div>
+                      <div>
+                        <div className="flex items-center space-x-2">
+                          <span className="text-sm font-extrabold tracking-tight text-white">Live Attendance QR</span>
+                          <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-500/20 text-emerald-300 border border-emerald-500/30">
+                            <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-ping mr-1" />
+                            Live
+                          </span>
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="flex items-center space-x-1.5">
+                      <button
+                        type="button"
+                        onClick={() => captureTeacherGeofence(!qrGeoEnabled)}
+                        disabled={qrGeoBusy}
+                        className={`px-2.5 py-1.5 rounded-xl border text-[11px] font-bold flex items-center space-x-1 transition cursor-pointer ${qrGeoEnabled
+                          ? 'bg-emerald-500/20 border-emerald-400/50 text-emerald-200'
+                          : 'bg-white/5 hover:bg-white/10 border-white/10 text-stone-300'
+                          }`}
+                        title="Lock QR attendance to classroom GPS coordinates"
+                      >
+                        <MapPin className="h-3.5 w-3.5" />
+                        <span>{qrGeoBusy ? 'Locating...' : qrGeoEnabled ? `GPS ${qrGeoRadiusM}m` : 'GPS Lock'}</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setIsQrFullscreen(prev => !prev)}
+                        className="h-8 w-8 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 flex items-center justify-center text-stone-300 hover:text-white transition cursor-pointer"
+                        title={isQrFullscreen ? 'Exit Projector Size' : 'Fullscreen Projector QR'}
+                      >
+                        {isQrFullscreen ? <Minimize2 className="h-3.5 w-3.5" /> : <Maximize2 className="h-3.5 w-3.5" />}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => { setIsQrFullscreen(false); setIsQrModalOpen(false); }}
+                        className="h-8 w-8 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 flex items-center justify-center text-stone-400 hover:text-white transition cursor-pointer text-xs font-bold"
+                        title="Close & Return to Roster"
+                      >
+                        ✕
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Modal Body: Adaptive Stack / Landscape 2-Col Split */}
+                  <div className="p-4 sm:p-5 overflow-y-auto grid grid-cols-1 md:grid-cols-12 gap-3.5 items-start">
+
+                    {/* 1. DIRECT QR CODE */}
+                    <div className={`${isQrFullscreen ? 'md:col-span-7' : 'md:col-span-12'} flex flex-col items-center justify-center bg-stone-950/70 rounded-2xl border border-white/10 p-4 space-y-2.5`}>
+                      <div className="p-2.5 bg-white rounded-2xl shadow-xl">
+                        {qrToken ? (
+                          <QRCodeSVG
+                            value={qrToken.startsWith('http') ? qrToken : getPortalUrl(3002, `/scan?token=${encodeURIComponent(qrToken)}`)}
+                            size={isQrFullscreen ? 260 : 190}
+                            level="M"
+                            includeMargin={false}
+                          />
+                        ) : (
+                          <div className="w-[190px] h-[190px] flex items-center justify-center text-stone-400 text-xs">
+                            <RefreshCw className="h-5 w-5 animate-spin mr-2" /> Initializing QR...
+                          </div>
+                        )}
+                      </div>
+
+                      {/* 10-Second Auto-Rotation Bar */}
+                      <div className="w-full max-w-xs space-y-1 text-center">
+                        <div className="flex items-center justify-between text-[11px] font-bold">
+                          <span className="text-stone-400 flex items-center space-x-1">
+                            <Clock className="h-3 w-3 text-amber-400" />
+                            <span>Rotating Code</span>
+                          </span>
+                          <span className="font-mono text-amber-400 font-extrabold">
+                            Rotating in {qrTimeLeft}s
+                          </span>
+                        </div>
+                        <div className="w-full h-1.5 rounded-full bg-stone-800 overflow-hidden">
+                          <motion.div
+                            className="h-full bg-gradient-to-r from-amber-400 to-emerald-400"
+                            initial={false}
+                            animate={{ width: `${(qrTimeLeft / 10) * 100}%` }}
+                            transition={{ duration: 0.9, ease: 'linear' }}
+                          />
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* 2. CLASS & LECTURE OPTIONS DIRECTLY BELOW / BESIDE QR */}
+                    <div className={`${isQrFullscreen ? 'md:col-span-5 space-y-3' : 'md:col-span-12 space-y-3'}`}>
+                      <div className="bg-stone-950/50 rounded-2xl border border-white/10 p-3.5 space-y-2.5">
+                        <div className="flex items-center justify-between text-xs font-bold text-stone-300 border-b border-white/10 pb-1.5">
+                          <span className="flex items-center space-x-1.5">
+                            <SlidersHorizontal className="h-3.5 w-3.5 text-amber-400" />
+                            <span>Class & Lecture Options</span>
+                          </span>
+                          <span className="text-[10px] text-stone-400 font-normal">
+                            Updates instantly
+                          </span>
+                        </div>
+
+                        {/* Branch & Subject Dropdowns */}
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                          <div>
+                            <label className="block text-[10px] font-bold uppercase tracking-wider text-stone-400 mb-1">
+                              Department / Branch
+                            </label>
+                            <select
+                              value={selectedBranch}
+                              onChange={(e) => switchQrClass(e.target.value, selectedSemester, selectedSection, selectedSubjectId)}
+                              className="w-full h-8 px-2.5 rounded-xl bg-stone-900 border border-white/15 text-white text-xs font-semibold focus:outline-none focus:border-amber-400"
+                            >
+                              {branches.map(b => (
+                                <option key={b} value={b}>{b}</option>
+                              ))}
+                            </select>
+                          </div>
+
+                          <div>
+                            <label className="block text-[10px] font-bold uppercase tracking-wider text-stone-400 mb-1">
+                              Subject / Topic
+                            </label>
+                            <select
+                              value={selectedSubjectId || ''}
+                              onChange={(e) => switchQrClass(selectedBranch, selectedSemester, selectedSection, e.target.value ? Number(e.target.value) : null)}
+                              className="w-full h-8 px-2.5 rounded-xl bg-stone-900 border border-white/15 text-white text-xs font-semibold focus:outline-none focus:border-amber-400"
+                            >
+                              {filteredSubjects.length > 0 ? (
+                                filteredSubjects.map(s => (
+                                  <option key={s.id} value={s.id}>{s.code} - {s.name}</option>
+                                ))
+                              ) : (
+                                <option value="">Core Department Lecture</option>
+                              )}
+                            </select>
+                          </div>
+                        </div>
+
+                        {/* Semester Pills */}
+                        <div>
+                          <label className="block text-[10px] font-bold uppercase tracking-wider text-stone-400 mb-1">
+                            Semester
+                          </label>
+                          <div className="flex flex-wrap gap-1">
+                            {availableSemesters.map(sem => (
+                              <button
+                                key={sem}
+                                type="button"
+                                onClick={() => switchQrClass(selectedBranch, sem, selectedSection, selectedSubjectId)}
+                                className={`px-2 py-0.5 rounded-lg text-xs font-bold transition cursor-pointer ${selectedSemester === sem
+                                  ? 'bg-amber-400 text-stone-950 shadow-sm'
+                                  : 'bg-stone-900 text-stone-300 hover:bg-stone-800 border border-white/10'
+                                  }`}
+                              >
+                                Sem {sem}
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+
+                        {/* Section Pills */}
+                        <div>
+                          <label className="block text-[10px] font-bold uppercase tracking-wider text-stone-400 mb-1">
+                            Section
+                          </label>
+                          <div className="flex flex-wrap gap-1">
+                            {availableSections.map(sec => (
+                              <button
+                                key={sec}
+                                type="button"
+                                onClick={() => switchQrClass(selectedBranch, selectedSemester, sec, selectedSubjectId)}
+                                className={`px-2.5 py-0.5 rounded-lg text-xs font-bold transition cursor-pointer ${selectedSection === sec
+                                  ? 'bg-emerald-400 text-stone-950 shadow-sm'
+                                  : 'bg-stone-900 text-stone-300 hover:bg-stone-800 border border-white/10'
+                                  }`}
+                              >
+                                Sec {sec}
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+                      </div>
+
+                      {/* 3. PRESENT COUNT & LIVE CHECK-INS DIRECTLY BELOW OPTIONS */}
+                      <div className="bg-stone-950/70 rounded-2xl border border-white/10 p-3.5 space-y-2.5">
+                        <div className="flex items-center justify-between border-b border-white/10 pb-2">
+                          <div>
+                            <div className="text-[10px] font-bold uppercase tracking-wider text-stone-400">
+                              Attendance Present
+                            </div>
+                            <div className="text-xl sm:text-2xl font-black text-white tracking-tight mt-0.5">
+                              {qrCheckedInCount} <span className="text-xs font-semibold text-stone-400">/ {qrTotalExpected} Present</span>
+                            </div>
+                          </div>
+                          <div className="text-right">
+                            <span className="inline-flex items-center px-2.5 py-1 rounded-full text-xs font-mono font-bold bg-emerald-500/20 text-emerald-300 border border-emerald-500/30">
+                              {qrTotalExpected > 0 ? Math.round((qrCheckedInCount / qrTotalExpected) * 100) : 0}% Turnout
+                            </span>
+                          </div>
+                        </div>
+
+                        {/* Live Student Check-in List */}
+                        <div className="max-h-40 overflow-y-auto space-y-1.5 pr-1">
+                          {qrRecentCheckins && qrRecentCheckins.length > 0 ? (
+                            qrRecentCheckins.map((item, idx) => (
+                              <div
+                                key={`${item.id}-${idx}`}
+                                className="flex items-center justify-between p-2 rounded-xl bg-white/5 border border-white/10 text-xs"
+                              >
+                                <div className="flex items-center space-x-2">
+                                  <div className="h-5 w-5 rounded-md bg-emerald-500/20 text-emerald-400 flex items-center justify-center font-bold text-[10px]">
+                                    ✓
+                                  </div>
+                                  <div>
+                                    <div className="font-bold text-white text-xs">{item.name}</div>
+                                    <div className="font-mono text-stone-400 text-[10px]">{item.roll_number}</div>
+                                  </div>
+                                </div>
+                                <span className="font-mono text-stone-400 text-[10px]">{item.time}</span>
+                              </div>
+                            ))
+                          ) : (
+                            <div className="py-4 text-center text-stone-400 text-xs flex flex-col items-center justify-center space-y-1">
+                              <Users className="h-5 w-5 text-stone-600 mb-1" />
+                              <p className="font-semibold text-stone-300">Waiting for student scans...</p>
+                              <p className="text-[10px] text-stone-500">Students scan this QR code on their mobile portal.</p>
+                            </div>
+                          )}
+                        </div>
+
+                        {/* Done / Return Button */}
+                        <button
+                          type="button"
+                          onClick={() => { setIsQrFullscreen(false); setIsQrModalOpen(false); }}
+                          className="w-full py-2.5 rounded-xl bg-gradient-to-r from-emerald-500 to-teal-500 hover:from-emerald-600 hover:to-teal-600 text-stone-950 font-black text-xs shadow-md flex items-center justify-center space-x-2 transition cursor-pointer active:scale-95"
+                        >
+                          <CheckCircle2 className="h-4 w-4" />
+                          <span>Done • Return to Full Roster</span>
+                        </button>
+                      </div>
+                    </div>
+
+                  </div>
+                </motion.div>
+              </div>
+            )}
+          </AnimatePresence>
+
+          {/* Today's Conducted Sessions (Same-Day Grace Corrections Desk) */}
+          <AnimatePresence>
+            {isTodaySessionsModalOpen && (
+              <div className="fixed inset-0 z-[9999] flex items-center justify-center p-4 bg-stone-900/50 backdrop-blur-md">
+                <motion.div
+                  initial={{ opacity: 0, scale: 0.95 }}
+                  animate={{ opacity: 1, scale: 1 }}
+                  exit={{ opacity: 0, scale: 0.95 }}
+                  className="w-full max-w-4xl max-h-[90vh] rounded-3xl bg-white border border-stone-200 shadow-2xl flex flex-col overflow-hidden backdrop-blur-2xl"
+                >
+                  {/* Modal Header */}
+                  <div className="p-6 border-b border-stone-100 flex justify-between items-start bg-gradient-to-r from-amber-50/50 via-white to-stone-50/50">
+                    <div className="space-y-1">
+                      <div className="flex items-center space-x-2">
+                        <span className="px-2.5 py-0.5 rounded-full bg-amber-100 text-amber-900 text-[10px] font-extrabold uppercase tracking-wider flex items-center space-x-1">
+                          <Clock className="h-3 w-3 text-amber-700" />
+                          <span>Same-Day Grace Window</span>
+                        </span>
+                        <span className="px-2.5 py-0.5 rounded-full bg-stone-100 text-stone-600 text-[10px] font-bold">
+                          Institutional Audit Trail Enabled
+                        </span>
+                      </div>
+                      <h3 className="text-xl font-extrabold text-stone-900 tracking-tight">
+                        Today&apos;s Conducted Sessions &amp; Attendance Corrections
+                      </h3>
+                      <p className="text-xs text-stone-500">
+                        Faculty desk to adjust attendance and mark late arrivals for sessions held today. Past sessions are locked and require HOD condonation.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setIsTodaySessionsModalOpen(false)}
+                      className="p-2 rounded-full bg-stone-100 hover:bg-stone-200 text-stone-500 hover:text-stone-900 transition"
+                    >
+                      <XCircle className="h-4 w-4" />
+                    </button>
+                  </div>
+
+                  {/* Sessions Selector Tabs */}
+                  <div className="px-6 py-3 bg-stone-50 border-b border-stone-200 flex items-center gap-2 overflow-x-auto">
+                    {loadingTodaySessions ? (
+                      <div className="text-xs text-stone-400 font-medium py-1">Loading today&apos;s classes...</div>
+                    ) : todaySessions.length === 0 ? (
+                      <div className="text-xs text-stone-500 font-medium py-1">
+                        No classroom sessions submitted today yet. Sessions submitted today will appear here for grace corrections.
+                      </div>
+                    ) : (
+                      todaySessions.map((s: any) => (
+                        <button
+                          key={s.session_id}
+                          type="button"
+                          onClick={() => setSelectedCorrectionSession(s)}
+                          className={`px-3.5 py-2 rounded-2xl text-xs font-bold shrink-0 transition flex items-center space-x-2 border ${selectedCorrectionSession?.session_id === s.session_id
+                            ? 'bg-stone-900 text-white border-stone-900 shadow-sm'
+                            : 'bg-white hover:bg-stone-100 text-stone-700 border-stone-200'
+                            }`}
+                        >
+                          <span>{s.time}</span>
+                          <span className="opacity-60">•</span>
+                          <span>{s.subject_name}</span>
+                          <span className={`px-2 py-0.5 rounded-full text-[10px] font-mono ${selectedCorrectionSession?.session_id === s.session_id
+                            ? 'bg-white/20 text-white'
+                            : 'bg-emerald-50 text-emerald-800'
+                            }`}>
+                            {s.present_count}/{s.total_enrolled}
+                          </span>
+                        </button>
+                      ))
+                    )}
+                  </div>
+
+                  {/* Session Drilldown / Roster Corrections */}
+                  {selectedCorrectionSession && (
+                    <div className="flex-1 flex flex-col min-h-0">
+                      {/* Toolbar */}
+                      <div className="p-4 border-b border-stone-100 bg-white flex flex-col sm:flex-row justify-between items-center gap-3">
+                        <div className="flex items-center space-x-2 w-full sm:w-auto">
+                          <div className="relative flex-1 sm:w-64">
+                            <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-stone-400" />
+                            <input
+                              type="text"
+                              value={correctionSearch}
+                              onChange={(e) => setCorrectionSearch(e.target.value)}
+                              placeholder="Search roll no or student..."
+                              className="w-full pl-9 pr-3 py-1.5 rounded-xl bg-stone-50 border border-stone-200 text-xs text-stone-900 focus:outline-none focus:border-stone-900"
+                            />
+                          </div>
+                          <div className="flex bg-stone-100 rounded-xl p-1 text-[11px] font-bold">
+                            {(['absent', 'all', 'present'] as const).map(tab => (
+                              <button
+                                key={tab}
+                                type="button"
+                                onClick={() => setCorrectionFilter(tab)}
+                                className={`px-2.5 py-1 rounded-lg capitalize transition ${correctionFilter === tab ? 'bg-white text-stone-900 shadow-xs' : 'text-stone-500 hover:text-stone-800'
+                                  }`}
+                              >
+                                {tab === 'absent' ? `Absent (${selectedCorrectionSession.absent_count})` : tab === 'present' ? `Present (${selectedCorrectionSession.present_count})` : `All (${selectedCorrectionSession.total_enrolled})`}
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+
+                        <div className="text-xs text-stone-500 font-medium">
+                          <span>Conducted by: <strong>{selectedCorrectionSession.conducted_by}</strong></span>
+                        </div>
+                      </div>
+
+                      {/* Student list */}
+                      <div className="p-6 overflow-y-auto space-y-2 flex-1">
+                        {selectedCorrectionSession.roster
+                          .filter((st: any) => {
+                            const matchesSearch = st.student_name.toLowerCase().includes(correctionSearch.toLowerCase()) ||
+                              st.roll_number.toLowerCase().includes(correctionSearch.toLowerCase());
+                            if (!matchesSearch) return false;
+                            if (correctionFilter === 'absent') return !st.is_present;
+                            if (correctionFilter === 'present') return st.is_present;
+                            return true;
+                          })
+                          .map((st: any) => (
+                            <div
+                              key={st.student_id}
+                              className="p-3.5 rounded-2xl bg-stone-50/70 border border-stone-200/80 flex items-center justify-between text-xs transition hover:bg-stone-50"
+                            >
+                              <div>
+                                <div className="font-bold text-stone-900">{st.student_name}</div>
+                                <div className="font-mono text-stone-500 text-[11px]">{st.roll_number}</div>
+                                {st.remarks && (
+                                  <div className="text-[10px] text-stone-400 italic mt-0.5 max-w-md truncate">{st.remarks}</div>
+                                )}
+                              </div>
+
+                              <div className="flex items-center space-x-2">
+                                <span className={`px-2.5 py-1 rounded-full font-bold text-[11px] border ${st.is_present
+                                  ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                                  : 'bg-rose-50 text-rose-700 border-rose-200'
+                                  }`}>
+                                  {st.status_tag || (st.is_present ? 'Present' : 'Absent')}
+                                </span>
+
+                                {!st.is_present ? (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setCorrectionTarget({
+                                        session_id: selectedCorrectionSession.session_id,
+                                        student_id: st.student_id,
+                                        student_name: st.student_name,
+                                        roll_number: st.roll_number,
+                                        current_status: st.status_tag || 'ABSENT',
+                                        current_present: false
+                                      });
+                                      setCorrectionStatusTag('PRESENT');
+                                      setCorrectionReason('Late entry permitted by subject teacher');
+                                      setCorrectionError(null);
+                                      setCorrectionSuccessMsg(null);
+                                    }}
+                                    className="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-[11px] transition inline-flex items-center space-x-1 shadow-2xs"
+                                  >
+                                    <CheckCircle2 className="h-3 w-3" />
+                                    <span>Mark Present (Late)</span>
+                                  </button>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setCorrectionTarget({
+                                        session_id: selectedCorrectionSession.session_id,
+                                        student_id: st.student_id,
+                                        student_name: st.student_name,
+                                        roll_number: st.roll_number,
+                                        current_status: st.status_tag || 'PRESENT',
+                                        current_present: true
+                                      });
+                                      setCorrectionStatusTag('ABSENT');
+                                      setCorrectionReason('Mistakenly marked present - corrected by teacher');
+                                      setCorrectionError(null);
+                                      setCorrectionSuccessMsg(null);
+                                    }}
+                                    className="px-2.5 py-1 rounded-xl bg-stone-100 hover:bg-rose-50 text-stone-600 hover:text-rose-700 border border-stone-200 font-bold text-[10px] transition inline-flex items-center space-x-1"
+                                  >
+                                    <Edit3 className="h-3 w-3" />
+                                    <span>Adjust</span>
+                                  </button>
+                                )}
+                              </div>
+                            </div>
+                          ))}
+                      </div>
+                    </div>
+                  )}
+                </motion.div>
+              </div>
+            )}
+          </AnimatePresence>
 
           {/* Single Student Correction Prompt Modal */}
           <AnimatePresence>
@@ -3182,35 +3111,35 @@ return (
                   initial={{ opacity: 0, scale: 0.95 }}
                   animate={{ opacity: 1, scale: 1 }}
                   exit={{ opacity: 0, scale: 0.95 }}
-                  className="w-full max-w-md max-h-[90vh] overflow-y-auto rounded-3xl bg-white border border-stone-200 shadow-2xl p-6 space-y-4"
-                >
-                  <div className="flex justify-between items-start border-b border-stone-100 pb-3">
-                    <div>
-                      <span className="px-2.5 py-0.5 rounded-full bg-amber-100 text-amber-900 text-[10px] font-extrabold uppercase tracking-wider">
-                        Same-Day Faculty Correction
-                      </span>
-                      <h3 className="text-base font-bold text-stone-900 mt-1">
-                        {correctionStatusTag === 'PRESENT' ? 'Confirm Late Arrival Entry' : 'Adjust Attendance Status'}
-                      </h3>
-                      <p className="text-xs text-stone-500">
-                        Student: <strong className="text-stone-800">{correctionTarget.student_name}</strong> ({correctionTarget.roll_number})
-                      </p>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => setCorrectionTarget(null)}
-                      className="p-1.5 rounded-full bg-stone-100 hover:bg-stone-200 text-stone-500"
-                    >
-                      <XCircle className="h-4 w-4" />
-                    </button>
-                  </div>
+                              className="w-full max-w-md max-h-[90vh] overflow-y-auto rounded-3xl bg-white border border-stone-200 shadow-2xl p-6 space-y-4"
+                            >
+                              <div className="flex justify-between items-start border-b border-stone-100 pb-3">
+                                <div>
+                                  <span className="px-2.5 py-0.5 rounded-full bg-amber-100 text-amber-900 text-[10px] font-extrabold uppercase tracking-wider">
+                                    Same-Day Faculty Correction
+                                  </span>
+                                  <h3 className="text-base font-bold text-stone-900 mt-1">
+                                    {correctionStatusTag === 'PRESENT' ? 'Confirm Late Arrival Entry' : 'Adjust Attendance Status'}
+                                  </h3>
+                                  <p className="text-xs text-stone-500">
+                                    Student: <strong className="text-stone-800">{correctionTarget.student_name}</strong> ({correctionTarget.roll_number})
+                                  </p>
+                                </div>
+                                <button
+                                  type="button"
+                                  onClick={() => setCorrectionTarget(null)}
+                                  className="p-1.5 rounded-full bg-stone-100 hover:bg-stone-200 text-stone-500"
+                                >
+                                  <XCircle className="h-4 w-4" />
+                                </button>
+                              </div>
 
-                  {correctionSuccessMsg ? (
-                    <div className="p-3 rounded-2xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-bold flex items-center space-x-2">
-                      <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-600" />
-                      <span>{correctionSuccessMsg}</span>
-                    </div>
-                  ) : (
+                              {correctionSuccessMsg ? (
+                                <div className="p-3 rounded-2xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-bold flex items-center space-x-2">
+                                  <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-600" />
+                                  <span>{correctionSuccessMsg}</span>
+                                </div>
+                              ) : (
                     <div className="space-y-3 text-xs">
                       {correctionError && (
                         <div className="p-2.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 font-medium flex items-center space-x-1.5">
@@ -3285,61 +3214,6 @@ return (
                       </div>
 
                       <div className="flex gap-2 pt-2">
-                        <button
-                          key={opt.val}
-                          type="button"
-                          onClick={() => setCorrectionStatusTag(opt.val)}
-                          className={`px-2.5 py-1.5 rounded-xl text-[11px] font-bold border transition cursor-pointer ${correctionStatusTag === opt.val
-                            ? 'bg-stone-900 text-white border-stone-900'
-                            : 'bg-stone-50 text-stone-700 border-stone-200 hover:bg-stone-100'
-                            }`}
-                        >
-                          {opt.label}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-
-                  <div>
-                    <label className="block font-bold text-stone-700 mb-1">
-                      Quick Reason Preset:
-                    </label>
-                    <div className="flex flex-wrap gap-1.5">
-                      {[
-                        'Late entry permitted by subject teacher',
-                        'Biometric scanner missed during rush',
-                        'Manual roll call verification',
-                        'Approved duty leave for college event'
-                      ].map(r => (
-                        <button
-                          key={r}
-                          type="button"
-                          onClick={() => setCorrectionReason(r)}
-                          className={`px-2.5 py-1 rounded-xl text-[10px] font-semibold border transition ${correctionReason === r
-                            ? 'bg-amber-100 text-amber-900 border-amber-300'
-                            : 'bg-stone-50 text-stone-600 border-stone-200 hover:bg-stone-100'
-                            }`}
-                        >
-                          {r}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-
-                  <div>
-                    <label className="block font-bold text-stone-700 mb-1">
-                      Official Remarks:
-                    </label>
-                    <input
-                      type="text"
-                      value={correctionReason}
-                      onChange={(e) => setCorrectionReason(e.target.value)}
-                      placeholder="Specify reason for audit..."
-                      className="w-full p-2.5 rounded-xl bg-stone-50 border border-stone-200 text-stone-900 text-xs focus:outline-none focus:border-stone-900"
-                    />
-                  </div>
-
-                  <div className="flex gap-2 pt-2">
                     <button
                       type="button"
                       onClick={() => setCorrectionTarget(null)}
@@ -3362,135 +3236,135 @@ return (
                     </button>
                   </div>
                 </div>
-              )}
-            </motion.div>
-          </div>
-        )}
-      </AnimatePresence>
-
-      {/* Teacher AI Copilot Slide-Over Drawer */}
-      <AnimatePresence>
-        {isCopilotOpen && (
-          <div
-            className="fixed inset-0 z-[9999] flex justify-end bg-black/25 backdrop-blur-xs transition-opacity"
-            onClick={(e) => {
-              if (e.target === e.currentTarget) setIsCopilotOpen(false);
-            }}
-          >
-            <motion.div
-              initial={{ x: '100%' }}
-              animate={{ x: 0 }}
-              exit={{ x: '100%' }}
-              transition={{ type: 'spring', damping: 28, stiffness: 280 }}
-              className="bg-white w-full max-w-lg h-full border-l border-stone-200 shadow-2xl flex flex-col overflow-hidden"
-            >
-              {/* Header */}
-              <div className="p-4 px-5 border-b border-stone-100 flex items-center justify-between bg-stone-50/70">
-                <div className="flex items-center space-x-3">
-                  <div className="h-10 w-10 rounded-2xl bg-gradient-to-tr from-purple-600 to-indigo-600 text-white flex items-center justify-center shadow-md">
-                    <Bot className="h-5 w-5" />
-                  </div>
-                  <div>
-                    <div className="flex items-center space-x-2">
-                      <h3 className="font-extrabold text-stone-900 text-sm">Helpify — Faculty AI</h3>
+                        )}
+                      </motion.div>
                     </div>
-                    <p className="text-[11px] text-stone-500">
-                      Universal Assistant + live absentees, attendance, defaulters &amp; grievance queries
-                    </p>
-                  </div>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setIsCopilotOpen(false)}
-                  className="h-8 w-8 rounded-full bg-stone-100 hover:bg-stone-200 text-stone-600 flex items-center justify-center transition text-sm font-bold"
-                >
-                  ✕
-                </button>
-              </div>
+                  )}
+                </AnimatePresence>
 
-              {/* Quick Presets Bar */}
-              <div className="p-2.5 px-4 bg-stone-50 border-b border-stone-100 flex items-center gap-1.5 overflow-x-auto text-[11px] no-scrollbar">
-                <span className="text-stone-400 font-bold shrink-0 text-[10px] uppercase">Quick:</span>
-                {[
-                  "List all absent students in current session",
-                  "List students below 75% attendance",
-                  "Today's conducted sessions summary",
-                  "Draft an extra-class notice for students"
-                ].map((preset, idx) => (
-                  <button
-                    key={idx}
-                    type="button"
-                    onClick={() => handleSendCopilotMessage(preset)}
-                    disabled={copilotLoading}
-                    className="px-2.5 py-1 rounded-xl bg-white hover:bg-purple-50 hover:text-purple-700 hover:border-purple-200 border border-stone-200 text-stone-600 text-[11px] font-semibold transition shrink-0 shadow-2xs disabled:opacity-50"
-                  >
-                    {preset}
-                  </button>
-                ))}
-              </div>
-
-              {/* Chat Message History */}
-              <div className="flex-1 p-4 overflow-y-auto space-y-3 text-xs bg-stone-50/30">
-                {copilotMessages.map((msg, idx) => (
-                  <div
-                    key={idx}
-                    className={`flex flex-col ${msg.sender === 'user' ? 'items-end' : 'items-start'}`}
-                  >
+                {/* Teacher AI Copilot Slide-Over Drawer */}
+                <AnimatePresence>
+                  {isCopilotOpen && (
                     <div
-                      className={`max-w-[88%] p-3.5 rounded-2xl leading-relaxed ${msg.sender === 'user'
-                        ? 'bg-purple-600 text-white shadow-sm rounded-br-xs whitespace-pre-line'
-                        : 'bg-white border border-stone-200 text-stone-800 shadow-2xs rounded-bl-xs'
-                        }`}
+                      className="fixed inset-0 z-[9999] flex justify-end bg-black/25 backdrop-blur-xs transition-opacity"
+                      onClick={(e) => {
+                        if (e.target === e.currentTarget) setIsCopilotOpen(false);
+                      }}
                     >
-                      {msg.sender === 'user' ? msg.text : <MarkdownText content={msg.text} />}
-                    </div>
-                    <span className="text-[10px] text-stone-400 mt-1 px-1">
-                      {msg.source ? `${msg.source} • ` : ''}{msg.time}
-                    </span>
-                  </div>
-                ))}
-                {copilotLoading && (
-                  <div className="flex items-center space-x-2 p-3 bg-white border border-stone-200 rounded-2xl w-fit shadow-2xs">
-                    <RefreshCw className="h-3.5 w-3.5 text-purple-600 animate-spin" />
-                    <span className="text-xs text-stone-500 font-medium">Helpify is thinking &amp; querying live data...</span>
-                  </div>
-                )}
-                <div ref={copilotBottomRef} />
-              </div>
+                      <motion.div
+                        initial={{ x: '100%' }}
+                        animate={{ x: 0 }}
+                        exit={{ x: '100%' }}
+                        transition={{ type: 'spring', damping: 28, stiffness: 280 }}
+                        className="bg-white w-full max-w-lg h-full border-l border-stone-200 shadow-2xl flex flex-col overflow-hidden"
+                      >
+                        {/* Header */}
+                        <div className="p-4 px-5 border-b border-stone-100 flex items-center justify-between bg-stone-50/70">
+                          <div className="flex items-center space-x-3">
+                            <div className="h-10 w-10 rounded-2xl bg-gradient-to-tr from-purple-600 to-indigo-600 text-white flex items-center justify-center shadow-md">
+                              <Bot className="h-5 w-5" />
+                            </div>
+                            <div>
+                              <div className="flex items-center space-x-2">
+                                <h3 className="font-extrabold text-stone-900 text-sm">Helpify — Faculty AI</h3>
+                              </div>
+                              <p className="text-[11px] text-stone-500">
+                                Universal Assistant + live absentees, attendance, defaulters &amp; grievance queries
+                              </p>
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => setIsCopilotOpen(false)}
+                            className="h-8 w-8 rounded-full bg-stone-100 hover:bg-stone-200 text-stone-600 flex items-center justify-center transition text-sm font-bold"
+                          >
+                            ✕
+                          </button>
+                        </div>
 
-              {/* Input Form */}
-              <form
-                onSubmit={(e) => {
-                  e.preventDefault();
-                  handleSendCopilotMessage();
-                }}
-                className="p-3 bg-white border-t border-stone-200 flex items-center space-x-2"
-              >
-                <input
-                  type="text"
-                  value={copilotInput}
-                  onChange={(e) => setCopilotInput(e.target.value)}
-                  placeholder="Ask Helpify anything (absent students, notices, coding, or chat)..."
-                  disabled={copilotLoading}
-                  className="flex-1 p-2.5 px-3.5 rounded-xl bg-stone-50 border border-stone-200 text-stone-900 text-xs focus:outline-none focus:border-purple-600 focus:bg-white transition"
-                />
-                <button
-                  type="submit"
-                  disabled={copilotLoading || !copilotInput.trim()}
-                  className="px-4 py-2.5 rounded-xl bg-purple-600 hover:bg-purple-700 disabled:opacity-40 text-white font-bold text-xs transition flex items-center space-x-1.5 shadow-sm cursor-pointer"
-                >
-                  <Send className="h-3.5 w-3.5" />
-                  <span>Send</span>
-                </button>
-              </form>
-            </motion.div>
-          </div>
-        )}
-      </AnimatePresence>
-    </>,
-    document.body
-  )
-}
-    </AppleDeluxeShell >
-  );
+                        {/* Quick Presets Bar */}
+                        <div className="p-2.5 px-4 bg-stone-50 border-b border-stone-100 flex items-center gap-1.5 overflow-x-auto text-[11px] no-scrollbar">
+                          <span className="text-stone-400 font-bold shrink-0 text-[10px] uppercase">Quick:</span>
+                          {[
+                            "List all absent students in current session",
+                            "List students below 75% attendance",
+                            "Today's conducted sessions summary",
+                            "Draft an extra-class notice for students"
+                          ].map((preset, idx) => (
+                            <button
+                              key={idx}
+                              type="button"
+                              onClick={() => handleSendCopilotMessage(preset)}
+                              disabled={copilotLoading}
+                              className="px-2.5 py-1 rounded-xl bg-white hover:bg-purple-50 hover:text-purple-700 hover:border-purple-200 border border-stone-200 text-stone-600 text-[11px] font-semibold transition shrink-0 shadow-2xs disabled:opacity-50"
+                            >
+                              {preset}
+                            </button>
+                          ))}
+                        </div>
+
+                        {/* Chat Message History */}
+                        <div className="flex-1 p-4 overflow-y-auto space-y-3 text-xs bg-stone-50/30">
+                          {copilotMessages.map((msg, idx) => (
+                            <div
+                              key={idx}
+                              className={`flex flex-col ${msg.sender === 'user' ? 'items-end' : 'items-start'}`}
+                            >
+                              <div
+                                className={`max-w-[88%] p-3.5 rounded-2xl leading-relaxed ${msg.sender === 'user'
+                                  ? 'bg-purple-600 text-white shadow-sm rounded-br-xs whitespace-pre-line'
+                                  : 'bg-white border border-stone-200 text-stone-800 shadow-2xs rounded-bl-xs'
+                                  }`}
+                              >
+                                {msg.sender === 'user' ? msg.text : <MarkdownText content={msg.text} />}
+                              </div>
+                              <span className="text-[10px] text-stone-400 mt-1 px-1">
+                                {msg.source ? `${msg.source} • ` : ''}{msg.time}
+                              </span>
+                            </div>
+                          ))}
+                          {copilotLoading && (
+                            <div className="flex items-center space-x-2 p-3 bg-white border border-stone-200 rounded-2xl w-fit shadow-2xs">
+                              <RefreshCw className="h-3.5 w-3.5 text-purple-600 animate-spin" />
+                              <span className="text-xs text-stone-500 font-medium">Helpify is thinking &amp; querying live data...</span>
+                            </div>
+                          )}
+                          <div ref={copilotBottomRef} />
+                        </div>
+
+                        {/* Input Form */}
+                        <form
+                          onSubmit={(e) => {
+                            e.preventDefault();
+                            handleSendCopilotMessage();
+                          }}
+                          className="p-3 bg-white border-t border-stone-200 flex items-center space-x-2"
+                        >
+                          <input
+                            type="text"
+                            value={copilotInput}
+                            onChange={(e) => setCopilotInput(e.target.value)}
+                            placeholder="Ask Helpify anything (absent students, notices, coding, or chat)..."
+                            disabled={copilotLoading}
+                            className="flex-1 p-2.5 px-3.5 rounded-xl bg-stone-50 border border-stone-200 text-stone-900 text-xs focus:outline-none focus:border-purple-600 focus:bg-white transition"
+                          />
+                          <button
+                            type="submit"
+                            disabled={copilotLoading || !copilotInput.trim()}
+                            className="px-4 py-2.5 rounded-xl bg-purple-600 hover:bg-purple-700 disabled:opacity-40 text-white font-bold text-xs transition flex items-center space-x-1.5 shadow-sm cursor-pointer"
+                          >
+                            <Send className="h-3.5 w-3.5" />
+                            <span>Send</span>
+                          </button>
+                        </form>
+                      </motion.div>
+                    </div>
+                  )}
+                </AnimatePresence>
+              </>,
+              document.body
+            )
+            }
+          </AppleDeluxeShell >
+          );
 }

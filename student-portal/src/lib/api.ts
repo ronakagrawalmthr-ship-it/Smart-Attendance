@@ -222,14 +222,12 @@ export async function authFetch(url: string, options: RequestInit = {}): Promise
     }
   }
 
-  let response = await fetch(finalUrl, { ...options, headers });
   let response = await fetch(finalUrl, { ...options, credentials: options.credentials ?? 'include', headers });
 
   if (response.status === 401 && typeof window !== 'undefined' && !finalUrl.includes('/auth/')) {
     const refreshed = await refreshStudentSession();
     if (refreshed) {
       headers.set('Authorization', `Bearer ${refreshed}`);
-      response = await fetch(finalUrl, { ...options, headers });
       response = await fetch(finalUrl, { ...options, credentials: options.credentials ?? 'include', headers });
     }
   }

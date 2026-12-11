@@ -394,7 +394,6 @@ export default function StudentDashboard() {
             iaMax: data.metrics?.ia_max ?? prev.iaMax,
             standing: data.metrics?.standing || prev.standing,
             eligibility: data.metrics?.eligibility_status || data.metrics?.eligibility || prev.eligibility,
-            eligibility: data.metrics?.eligibility_status || data.metrics?.eligibility || prev.eligibility,
             photoThumbnail: data.profile?.photo_thumbnail || prev.photoThumbnail,
             requiredThreshold: Number(data.metrics?.required_threshold ?? prev.requiredThreshold) || 75,
             overallAttendance: data.metrics?.overall_percentage ?? prev.overallAttendance,

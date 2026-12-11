@@ -290,7 +290,6 @@ export default function AppleDeluxeShell({
     };
 
     fetchLiveEvents();
-    const interval = setInterval(fetchLiveEvents, 14000);
     const interval = setInterval(fetchLiveEvents, 20000);
 
     const handleCustomNotification = (e: Event) => {
@@ -527,77 +526,77 @@ export default function AppleDeluxeShell({
 
           <div>
             {/* Functional macOS Window Traffic Light Controls */}
-            <div className={`flex items-center ${isSidebarCollapsed ? 'justify-center' : 'justify-center lg:justify-start'} space-x-2 mb-8 pt-1 ${isSidebarCollapsed ? '' : 'lg:pl-1'} group/traffic`}>
-              {/* Red: Sign Out */}
+              <div className={`flex items-center ${isSidebarCollapsed ? 'justify-center' : 'justify-center lg:justify-start'} space-x-2 mb-8 pt-1 ${isSidebarCollapsed ? '' : 'lg:pl-1'} group/traffic`}>
+                {/* Red: Sign Out */}
+                <button
+                  type="button"
+                  onClick={() => setShowSignOutConfirm(true)}
+                  title="Sign Out / Exit"
+                  className="h-3 w-3 rounded-full bg-[#FF5F56] border border-[#E0443E] shadow-2xs flex items-center justify-center text-[8px] font-bold text-stone-900 opacity-90 hover:opacity-100 transition cursor-pointer"
+                >
+                  <span className="opacity-0 group-hover/traffic:opacity-100 transition-opacity">✕</span>
+                </button>
+                {/* Yellow: Toggle Sidebar Collapse */}
+                <button
+                  type="button"
+                  onClick={() => setIsSidebarCollapsed(prev => !prev)}
+                  title={isSidebarCollapsed ? "Expand Sidebar" : "Collapse Sidebar (Focus Mode)"}
+                  className="h-3 w-3 rounded-full bg-[#FFBD2E] border border-[#DEA123] shadow-2xs flex items-center justify-center text-[8px] font-bold text-stone-900 opacity-90 hover:opacity-100 transition cursor-pointer"
+                >
+                  <span className="opacity-0 group-hover/traffic:opacity-100 transition-opacity">−</span>
+                </button>
+                {/* Green: Fullscreen Toggle */}
+                <button
+                  type="button"
+                  onClick={toggleFullscreen}
+                  title="Toggle Fullscreen"
+                  className="h-3 w-3 rounded-full bg-[#27C93F] border border-[#1AAB29] shadow-2xs flex items-center justify-center text-[7px] font-bold text-stone-900 opacity-90 hover:opacity-100 transition cursor-pointer"
+                >
+                  <span className="opacity-0 group-hover/traffic:opacity-100 transition-opacity">⤢</span>
+                </button>
+              </div>
+
+              {/* Tablet / Foldable & Desktop Spotlight Trigger */}
               <button
                 type="button"
-                onClick={() => setShowSignOutConfirm(true)}
-                title="Sign Out / Exit"
-                className="h-3 w-3 rounded-full bg-[#FF5F56] border border-[#E0443E] shadow-2xs flex items-center justify-center text-[8px] font-bold text-stone-900 opacity-90 hover:opacity-100 transition cursor-pointer"
+                onClick={() => {
+                  if (typeof window !== 'undefined') {
+                    window.dispatchEvent(new CustomEvent('open-spotlight-search'));
+                    window.dispatchEvent(new CustomEvent('open-spotlight'));
+                  }
+                }}
+                title="Quick Search (Cmd+K)"
+                className={`w-full mb-3 flex items-center ${isSidebarCollapsed ? 'justify-center' : 'justify-center lg:justify-between'} px-3 py-2 rounded-2xl bg-white/80 hover:bg-white border border-stone-200/80 text-stone-500 hover:text-stone-900 text-xs font-medium transition shadow-2xs cursor-pointer`}
               >
-                <span className="opacity-0 group-hover/traffic:opacity-100 transition-opacity">✕</span>
+                <span className="flex items-center space-x-2">
+                  <Search className="h-3.5 w-3.5 shrink-0" />
+                  <span className={isSidebarCollapsed ? 'hidden' : 'hidden lg:inline'}>Search</span>
+                </span>
+                <kbd className={`${isSidebarCollapsed ? 'hidden' : 'hidden lg:inline'} px-1.5 py-0.5 rounded-md bg-stone-100 text-[10px] font-mono font-bold text-stone-500`}>⌘K</kbd>
               </button>
-              {/* Yellow: Toggle Sidebar Collapse */}
-              <button
-                type="button"
-                onClick={() => setIsSidebarCollapsed(prev => !prev)}
-                title={isSidebarCollapsed ? "Expand Sidebar" : "Collapse Sidebar (Focus Mode)"}
-                className="h-3 w-3 rounded-full bg-[#FFBD2E] border border-[#DEA123] shadow-2xs flex items-center justify-center text-[8px] font-bold text-stone-900 opacity-90 hover:opacity-100 transition cursor-pointer"
-              >
-                <span className="opacity-0 group-hover/traffic:opacity-100 transition-opacity">−</span>
-              </button>
-              {/* Green: Fullscreen Toggle */}
-              <button
-                type="button"
-                onClick={toggleFullscreen}
-                title="Toggle Fullscreen"
-                className="h-3 w-3 rounded-full bg-[#27C93F] border border-[#1AAB29] shadow-2xs flex items-center justify-center text-[7px] font-bold text-stone-900 opacity-90 hover:opacity-100 transition cursor-pointer"
-              >
-                <span className="opacity-0 group-hover/traffic:opacity-100 transition-opacity">⤢</span>
-              </button>
+
+              {/* Sidebar Navigation Items */}
+              <nav className="space-y-1.5 text-xs font-medium">
+                {navItems.map((item) => {
+                  const Icon = item.icon;
+                  const isActive = pathname === item.href;
+                  return (
+            <Link
+              key={item.label}
+              href={item.href}
+              title={item.label}
+                      className={`flex items-center ${isSidebarCollapsed ? 'justify-center space-x-0' : 'justify-center lg:justify-start space-x-0 lg:space-x-3'} px-3 py-2.5 rounded-2xl transition-all duration-200 group ${isActive
+                        ? 'bg-[#F0ECE4] text-stone-900 font-bold shadow-2xs'
+                        : 'text-stone-500 hover:text-stone-900 hover:bg-stone-100/70'
+                        }`}
+                    >
+                      <Icon className={`h-4 w-4 shrink-0 transition-transform duration-200 group-hover:scale-110 ${isActive ? 'text-teal-600' : 'text-stone-400'}`} />
+                      <span className={`${isSidebarCollapsed ? 'hidden' : 'hidden lg:inline'} truncate`}>{item.label}</span>
+                    </Link>
+                  );
+                })}
+              </nav>
             </div>
-
-            {/* Tablet / Foldable & Desktop Spotlight Trigger */}
-            <button
-              type="button"
-              onClick={() => {
-                if (typeof window !== 'undefined') {
-                  window.dispatchEvent(new CustomEvent('open-spotlight-search'));
-                  window.dispatchEvent(new CustomEvent('open-spotlight'));
-                }
-              }}
-              title="Quick Search (Cmd+K)"
-              className={`w-full mb-3 flex items-center ${isSidebarCollapsed ? 'justify-center' : 'justify-center lg:justify-between'} px-3 py-2 rounded-2xl bg-white/80 hover:bg-white border border-stone-200/80 text-stone-500 hover:text-stone-900 text-xs font-medium transition shadow-2xs cursor-pointer`}
-            >
-              <span className="flex items-center space-x-2">
-                <Search className="h-3.5 w-3.5 shrink-0" />
-                <span className={isSidebarCollapsed ? 'hidden' : 'hidden lg:inline'}>Search</span>
-              </span>
-              <kbd className={`${isSidebarCollapsed ? 'hidden' : 'hidden lg:inline'} px-1.5 py-0.5 rounded-md bg-stone-100 text-[10px] font-mono font-bold text-stone-500`}>⌘K</kbd>
-            </button>
-
-            {/* Sidebar Navigation Items */}
-            <nav className="space-y-1.5 text-xs font-medium">
-              {navItems.map((item) => {
-                const Icon = item.icon;
-                const isActive = pathname === item.href;
-                return (
-                  <Link
-                    key={item.label}
-                    href={item.href}
-                    title={item.label}
-                    className={`flex items-center ${isSidebarCollapsed ? 'justify-center space-x-0' : 'justify-center lg:justify-start space-x-0 lg:space-x-3'} px-3 py-2.5 rounded-2xl transition-all duration-200 group ${isActive
-                      ? 'bg-[#F0ECE4] text-stone-900 font-bold shadow-2xs'
-                      : 'text-stone-500 hover:text-stone-900 hover:bg-stone-100/70'
-                      }`}
-                  >
-                    <Icon className={`h-4 w-4 shrink-0 transition-transform duration-200 group-hover:scale-110 ${isActive ? 'text-teal-600' : 'text-stone-400'}`} />
-                    <span className={`${isSidebarCollapsed ? 'hidden' : 'hidden lg:inline'} truncate`}>{item.label}</span>
-                  </Link>
-                );
-              })}
-            </nav>
-          </div>
 
           {/* Bottom Faculty Profile Chip & Sign Out */}
           <div className={`pt-4 lg:pt-6 border-t border-stone-200/60 mt-6 flex ${isSidebarCollapsed ? 'flex-col items-center gap-2' : 'flex-col lg:flex-row items-center lg:justify-between gap-2'} transition-all duration-200`}>
@@ -626,7 +625,6 @@ export default function AppleDeluxeShell({
               <LogOut className="h-4 w-4" />
             </button>
           </div>
-
         </aside>
 
         {/* Right Main Content Area */}
@@ -634,10 +632,10 @@ export default function AppleDeluxeShell({
           {children}
         </main>
 
-      </div >
+      </div>
 
       {/* 🍎 Floating Apple Mobile Bottom Dock (< md, plus phone landscape) with Spring Animation */}
-      < nav
+      <nav
         className="landscape-slim-bar fixed bottom-[max(0.5rem,env(safe-area-inset-bottom))] left-1/2 -translate-x-1/2 z-40 bg-[#0B0C0E]/95 backdrop-blur-2xl px-1.5 sm:px-2 py-1.5 rounded-full border border-white/15 shadow-[0_16px_36px_rgba(0,0,0,0.35)] flex items-center justify-between gap-0.5 md:hidden web-landscape-show transition-all duration-300 ease-[cubic-bezier(0.16,1,0.3,1)] w-[calc(100vw-1rem)] max-w-md overflow-x-auto scrollbar-none"
       >
         {
@@ -664,19 +662,18 @@ export default function AppleDeluxeShell({
             );
           })
         }
-        < button
-          onClick={() => setShowSignOutConfirm(true)
-          }
+        <button
+          onClick={() => setShowSignOutConfirm(true)}
           className="relative flex-1 min-w-0 px-1 sm:px-2 py-1 sm:py-1.5 rounded-full flex flex-col items-center justify-center transition-all duration-200 text-stone-400 hover:text-rose-400 cursor-pointer"
           title="Sign Out"
         >
           <LogOut className="h-4 w-4 text-rose-400" />
           <span className="text-[9px] mt-0.5 tracking-tight text-rose-400 truncate max-w-full">Exit</span>
-        </button >
-      </nav >
+        </button>
+      </nav>
 
       {/* Global Spotlight Search Modal */}
-      < SpotlightSearch />
+      <SpotlightSearch />
 
       {/* Sign Out Confirmation Modal */}
       {
@@ -722,6 +719,6 @@ export default function AppleDeluxeShell({
         )
       }
 
-    </div >
+    </div>
   );
 }
