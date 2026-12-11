@@ -7,20 +7,17 @@ import os
 # Configurable via TIMEZONE_OFFSET_HOURS (default 5.5) for multi-region deployments
 try:
     _offset_hours = float(os.getenv("TIMEZONE_OFFSET_HOURS", 5.5))
-    _offset_minutes = int((_offset_hours % 1) * 60)
-    IST = timezone(timedelta(hours=int(_offset_hours), minutes=_offset_minutes))
+    _total_offset_minutes = int(round(_offset_hours * 60))
+    IST = timezone(timedelta(minutes=_total_offset_minutes))
 except Exception:
     IST = timezone(timedelta(hours=5, minutes=30))
 
 def to_ist(dt: Optional[datetime]) -> datetime:
-    """Safely normalizes any datetime (naive UTC, legacy utcnow, or timezone-aware) to Indian Standard Time"""
+    """Normalizes timezone-aware datetimes to IST; preserves naive IST datetimes."""
     if dt is None:
         return now_ist_naive()
     if dt.tzinfo is not None:
         return dt.astimezone(IST).replace(tzinfo=None)
-    # If naive datetime has hour < 6 (such as 00:00 - 05:59 from legacy utcnow() storage), add 5:30 to map to daytime Indian classroom hours
-    if dt.hour < 6:
-        return dt + timedelta(hours=5, minutes=30)
     return dt
 
 def now_ist() -> datetime:

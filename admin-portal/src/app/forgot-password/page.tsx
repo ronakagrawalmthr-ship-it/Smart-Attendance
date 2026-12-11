@@ -30,18 +30,18 @@ export default function AdminForgotPasswordPage() {
       });
 
       const data = await res.json();
-      if (!res.ok) {
-        throw new Error(data.detail || 'Could not initiate password reset.');
+      if (!res.ok || (data.delivery_status === 'failed' && !data.dev_otp)) {
+        throw new Error(data.detail || data.message || 'Could not initiate password reset. Check email configuration.');
       }
 
-      setStatusMessage(`Recovery verification code sent to: ${data.email}`);
+      setStatusMessage(data.message || `Recovery verification code sent to: ${data.email}`);
       if (data.dev_otp) {
         setDevOtp(data.dev_otp);
         setOtp(data.dev_otp);
       }
       setStep('verify');
-    } catch (err: any) {
-      setErrorMessage(err.message || 'Failed to dispatch reset code.');
+    } catch (err) {
+      setErrorMessage((err as Error).message || 'Failed to dispatch reset code.');
     } finally {
       setIsLoading(false);
     }
@@ -74,8 +74,8 @@ export default function AdminForgotPasswordPage() {
       }
 
       setStep('completed');
-    } catch (err: any) {
-      setErrorMessage(err.message || 'Failed to reset password.');
+    } catch (err) {
+      setErrorMessage((err as Error).message || 'Failed to reset password.');
     } finally {
       setIsLoading(false);
     }

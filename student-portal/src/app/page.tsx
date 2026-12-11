@@ -58,13 +58,17 @@ export default function StudentHome() {
 
       if (typeof window !== 'undefined') {
         localStorage.setItem('student_token', data.access_token);
+        if (data.refresh_token) {
+          localStorage.setItem('student_refresh_token', data.refresh_token);
+          localStorage.setItem('refresh_token', data.refresh_token);
+        }
         if (data.user?.full_name) localStorage.setItem('student_name', data.user.full_name);
         if (data.user?.roll_number) localStorage.setItem('student_roll', data.user.roll_number);
         if (data.user?.email) localStorage.setItem('student_email', data.user.email);
         if (data.user?.department) localStorage.setItem('student_branch', data.user.department);
       }
       router.push('/dashboard');
-    } catch (err: any) {
+    } catch (err) {
       setErrorMessage(formatApiError(err));
     } finally {
       setIsLoading(false);

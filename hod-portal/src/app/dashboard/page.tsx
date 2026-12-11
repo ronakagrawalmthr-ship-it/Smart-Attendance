@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useSyncExternalStore } from 'react';
 import Link from 'next/link';
 import {
   Laptop,
@@ -48,17 +48,13 @@ export default function HODDashboard() {
   const [initialLoading, setInitialLoading] = useState(true);
   const [fetchError, setFetchError] = useState<string | null>(null);
   const [retrying, setRetrying] = useState(false);
-  const [mounted, setMounted] = useState(false);
+  const mounted = useSyncExternalStore(() => () => {}, () => true, () => false);
   const [departmentName, setDepartmentName] = useState<string>("Department Administration");
   const initialGreeting = getClientGreeting();
   const [greeting, setGreeting] = useState<string>(initialGreeting.greeting);
   const [greetingIcon, setGreetingIcon] = useState<string>(initialGreeting.icon);
   const [activeSchedule, setActiveSchedule] = useState<string>('Academic Curriculum');
   const [hodName, setHodName] = useState<string>('Head of Department');
-
-  useEffect(() => {
-    setMounted(true);
-  }, []);
 
   const [semesterStats, setSemesterStats] = useState<any[]>([]);
   const [weeklyTrend, setWeeklyTrend] = useState<any[]>([]);
@@ -151,8 +147,8 @@ export default function HODDashboard() {
         }
       }
 
-    } catch (e: any) {
-      console.log("Error synchronizing department metrics:", e);
+    } catch (e) {
+      console.warn("Error synchronizing department metrics:", e);
       setFetchError("Unable to connect to departmental attendance service. Please retry.");
     } finally {
       setLoading(false);
@@ -173,6 +169,7 @@ export default function HODDashboard() {
         return;
       }
     }
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- mount data fetch; state updates after await
     fetchDepartmentData();
 
     // 📡 Live Telemetry Heartbeat: Auto-polls SQLite DB every 6s for real-time attendance sync

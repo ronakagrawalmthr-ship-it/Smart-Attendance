@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useSyncExternalStore } from 'react';
 import { createPortal } from 'react-dom';
 import Link from 'next/link';
 import {
@@ -58,10 +58,7 @@ export default function AdminDashboard() {
   const [activeSchedule, setActiveSchedule] = useState<string>('');
   const [globalThreshold, setGlobalThreshold] = useState<number>(75.0);
   const [isAchieversModalOpen, setIsAchieversModalOpen] = useState(false);
-  const [mounted, setMounted] = useState(false);
-  useEffect(() => {
-    setMounted(true);
-  }, []);
+  const mounted = useSyncExternalStore(() => () => {}, () => true, () => false);
 
   useEffect(() => {
     if (isAchieversModalOpen) {
@@ -166,8 +163,8 @@ export default function AdminDashboard() {
         setFetchError('Institutional system server returned an unexpected response.');
       }
 
-    } catch (e: any) {
-      console.log('Error synchronizing dashboard metrics:', e);
+    } catch (e) {
+      console.warn('Error synchronizing dashboard metrics:', e);
       setFetchError('Unable to connect to live campus attendance system. Check network status or retry.');
     } finally {
       setLoading(false);
@@ -188,6 +185,7 @@ export default function AdminDashboard() {
         return;
       }
     }
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- mount data fetch; state updates after await
     fetchDashboardData();
 
     // 📡 Live Telemetry Heartbeat: Polls SQLite DB every 6s for real-time campus attendance sync
@@ -288,7 +286,6 @@ export default function AdminDashboard() {
             )}
           </h1>
           <p className="text-xs text-stone-500 mt-1 font-medium">
-            {new Intl.DateTimeFormat('en-IN', { timeZone: 'Asia/Kolkata', weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' }).format(new Date())}
             {mounted ? new Intl.DateTimeFormat('en-IN', { timeZone: 'Asia/Kolkata', weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' }).format(new Date()) : '\u00A0'}
           </p>
         </div>
@@ -809,7 +806,9 @@ export default function AdminDashboard() {
             <div className="pt-4 border-t border-stone-100">
               <CollegeAnalyticsCharts
                 branches={kpiStats.branchBreakdown}
+                monthly={kpiStats.weeklyTrajectory}
                 riskDistribution={kpiStats.riskDistribution}
+                totalStudents={stats.enrolled}
               />
             </div>
           </div>

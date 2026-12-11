@@ -1,7 +1,7 @@
 'use client';
 
 import AppleSelect from '@/components/AppleSelect';
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useSyncExternalStore } from 'react';
 import { createPortal } from 'react-dom';
 import Link from 'next/link';
 import {
@@ -189,53 +189,57 @@ export default function ClassAttendancePage() {
   };
 
   useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- mount metadata fetch; state updates after await
     loadDepartmentsMeta();
   }, []);
 
-  // Update available semesters & sections dynamically based on the selected course/branch
-  useEffect(() => {
-    if (!selectedBranch) return;
-    const norm = selectedBranch.trim().toLowerCase();
-    let bp = branchPrograms[selectedBranch];
-    if (!bp) {
-      for (const [k, v] of Object.entries(branchPrograms)) {
-        if (
-          k.trim().toLowerCase() === norm ||
-          (v?.program_name && String(v.program_name).trim().toLowerCase() === norm) ||
-          (v?.program_code && String(v.program_code).trim().toLowerCase() === norm)
-        ) {
-          bp = v;
-          break;
+  // Update available semesters & sections dynamically based on the selected course/branch (adjust during render)
+  const [prevClassVars, setPrevClassVars] = useState({ branch: selectedBranch, programs: branchPrograms });
+  if (selectedBranch !== prevClassVars.branch || branchPrograms !== prevClassVars.programs) {
+    setPrevClassVars({ branch: selectedBranch, programs: branchPrograms });
+    if (selectedBranch) {
+      const norm = selectedBranch.trim().toLowerCase();
+      let bp = branchPrograms[selectedBranch];
+      if (!bp) {
+        for (const [k, v] of Object.entries(branchPrograms)) {
+          if (
+            k.trim().toLowerCase() === norm ||
+            (v?.program_name && String(v.program_name).trim().toLowerCase() === norm) ||
+            (v?.program_code && String(v.program_code).trim().toLowerCase() === norm)
+          ) {
+            bp = v;
+            break;
+          }
+        }
+      }
+      let sems: number[] = [];
+      if (bp && Array.isArray(bp.semesters) && bp.semesters.length > 0) {
+        sems = bp.semesters;
+      } else {
+        const lower = norm;
+        if (lower.includes('mbbs') || lower.includes('b.arch') || lower.includes('ballb') || lower.includes('5 year')) {
+          sems = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
+        } else if (lower.includes('bba') || lower.includes('bca') || lower.includes('b.sc') || lower.includes('b.com') || lower.includes('diploma')) {
+          sems = [1, 2, 3, 4, 5, 6];
+        } else if (lower.includes('mba') || lower.includes('m.tech') || lower.includes('mca') || lower.includes('m.sc') || lower.includes('m.com')) {
+          sems = [1, 2, 3, 4];
+        } else {
+          sems = [1, 2, 3, 4, 5, 6, 7, 8];
+        }
+      }
+      setAvailableSemesters(sems);
+      if (selectedSemester !== 'all' && !sems.includes(parseInt(selectedSemester))) {
+        setSelectedSemester('all');
+      }
+
+      if (bp && Array.isArray(bp.sections) && bp.sections.length > 0) {
+        setAvailableSections(bp.sections);
+        if (selectedSection !== 'all' && !bp.sections.includes(selectedSection.toUpperCase())) {
+          setSelectedSection('all');
         }
       }
     }
-    let sems: number[] = [];
-    if (bp && Array.isArray(bp.semesters) && bp.semesters.length > 0) {
-      sems = bp.semesters;
-    } else {
-      const lower = norm;
-      if (lower.includes('mbbs') || lower.includes('b.arch') || lower.includes('ballb') || lower.includes('5 year')) {
-        sems = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
-      } else if (lower.includes('bba') || lower.includes('bca') || lower.includes('b.sc') || lower.includes('b.com') || lower.includes('diploma')) {
-        sems = [1, 2, 3, 4, 5, 6];
-      } else if (lower.includes('mba') || lower.includes('m.tech') || lower.includes('mca') || lower.includes('m.sc') || lower.includes('m.com')) {
-        sems = [1, 2, 3, 4];
-      } else {
-        sems = [1, 2, 3, 4, 5, 6, 7, 8];
-      }
-    }
-    setAvailableSemesters(sems);
-    if (selectedSemester !== 'all' && !sems.includes(parseInt(selectedSemester))) {
-      setSelectedSemester('all');
-    }
-
-    if (bp && Array.isArray(bp.sections) && bp.sections.length > 0) {
-      setAvailableSections(bp.sections);
-      if (selectedSection !== 'all' && !bp.sections.includes(selectedSection.toUpperCase())) {
-        setSelectedSection('all');
-      }
-    }
-  }, [selectedBranch, branchPrograms]);
+  }
 
   // Roster Drilldown Modal
   const [selectedSessionModal, setSelectedSessionModal] = useState<SessionLogItem | null>(null);
@@ -256,10 +260,7 @@ export default function ClassAttendancePage() {
   const [overrideError, setOverrideError] = useState<string | null>(null);
   const [overrideSuccessMsg, setOverrideSuccessMsg] = useState<string | null>(null);
 
-  const [mounted, setMounted] = useState(false);
-  useEffect(() => {
-    setMounted(true);
-  }, []);
+  const mounted = useSyncExternalStore(() => () => {}, () => true, () => false);
 
   useEffect(() => {
     if (selectedSessionModal || overrideTarget) {
@@ -339,8 +340,8 @@ export default function ClassAttendancePage() {
         setOverrideSuccessMsg(null);
         setOverrideReason('');
       }, 1000);
-    } catch (err: any) {
-      setOverrideError(err.message || "Failed to save condonation.");
+    } catch (err) {
+      setOverrideError((err as Error).message || "Failed to save condonation.");
     } finally {
       setOverrideSubmitting(false);
     }
@@ -396,8 +397,8 @@ export default function ClassAttendancePage() {
         const rawData = await rawRes.json();
         setRawRecords(rawData.records || []);
       }
-    } catch (err: any) {
-      console.log('Error fetching comprehensive attendance data:', err);
+    } catch (err) {
+      console.warn('Error fetching comprehensive attendance data:', err);
       setFetchError("Unable to connect to departmental records database. Please check connection and retry.");
     } finally {
       setLoading(false);
@@ -406,6 +407,7 @@ export default function ClassAttendancePage() {
   };
 
   useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- attendance reload on filter change; state updates after await
     fetchAttendanceData();
   }, [selectedBranch, selectedSemester, selectedSection, selectedSubject, selectedTeacher, selectedDate, customDate]);
 
@@ -697,11 +699,15 @@ export default function ClassAttendancePage() {
                 options={[
                   { value: 'all', label: 'All Lectures (Cumulative Total)', badge: 'All' },
                   { value: 'GUEST', label: '🌟 Guest Lectures Only', badge: 'Guest' },
-                  ...availableSubjects.map(subj => ({
-                    value: subj,
-                    label: subj,
-                    badge: 'Subject'
-                  }))
+                  ...availableSubjects.map((subj: any) => {
+                    const subjCode = typeof subj === 'string' ? subj : (subj?.code || subj?.name || String(subj));
+                    const subjLabel = typeof subj === 'string' ? subj : `${subj?.code ? `${subj.code} — ` : ''}${subj?.name || subjCode}`;
+                    return {
+                      value: subjCode,
+                      label: subjLabel,
+                      badge: typeof subj === 'object' && subj?.semester ? `Sem ${subj.semester}` : 'Subject'
+                    };
+                  })
                 ]}
               />
             </div>
@@ -906,7 +912,7 @@ export default function ClassAttendancePage() {
                             {/* Notes if present */}
                             {sess.notes && (
                               <div className="text-stone-500 italic bg-stone-50 px-2.5 py-0.5 rounded-full border border-stone-200">
-                                "{sess.notes}"
+                                &quot;{sess.notes}&quot;
                               </div>
                             )}
                           </div>
@@ -1491,7 +1497,7 @@ export default function ClassAttendancePage() {
                   initial={{ opacity: 0, scale: 0.95 }}
                   animate={{ opacity: 1, scale: 1 }}
                   exit={{ opacity: 0, scale: 0.95 }}
-                  className="relative z-10 w-full max-w-lg rounded-3xl bg-white border border-stone-200 shadow-2xl p-6 space-y-5"
+                  className="relative z-10 w-full max-w-lg max-h-[90vh] overflow-y-auto rounded-3xl bg-white border border-stone-200 shadow-2xl p-6 space-y-5"
                 >
                   <div className="flex justify-between items-start border-b border-stone-100 pb-4">
                     <div>

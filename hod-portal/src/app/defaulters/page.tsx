@@ -19,8 +19,14 @@ import AppleDeluxeShell from '@/components/AppleDeluxeShell';
 export default function HODDefaultersPage() {
   const [loading, setLoading] = useState(true);
   const [threshold, setThreshold] = useState(75);
-  const [notificationSent, setNotificationSent] = useState<string | null>(null);
+  const [notificationToast, setNotificationToast] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
+  const [fetchError, setFetchError] = useState<string | null>(null);
   const [institutionName, setInstitutionName] = useState('');
+
+  const showToast = (message: string, type: 'success' | 'error' = 'success', ms = 4500) => {
+    setNotificationToast({ type, message });
+    setTimeout(() => setNotificationToast(null), ms);
+  };
 
   // Department-specific defaulters
   const [defaulters, setDefaulters] = useState<any[]>([]);
@@ -37,6 +43,7 @@ export default function HODDefaultersPage() {
   const fetchDefaulters = async () => {
     try {
       setLoading(true);
+      setFetchError(null);
       const res = await authFetch(`${API_BASE_URL}/management/defaulters?threshold=${threshold}`);
       if (res.ok) {
         const data = await res.json();
@@ -60,16 +67,22 @@ export default function HODDefaultersPage() {
         } else {
           setDefaulters([]);
         }
+      } else {
+        const err = await res.json().catch(() => ({}));
+        setFetchError(err?.detail || `Failed to load defaulters (HTTP ${res.status}).`);
       }
     } catch {
-      console.log("Error fetching defaulters.");
+      setFetchError('Network error while loading defaulter analytics.');
     } finally {
       setLoading(false);
     }
   };
 
   useEffect(() => {
-    fetchDefaulters();
+    const t = setTimeout(() => {
+      fetchDefaulters();
+    }, 250);
+    return () => clearTimeout(t);
   }, [threshold]);
 
   const [dispatching, setDispatching] = useState(false);
@@ -87,7 +100,7 @@ export default function HODDefaultersPage() {
       });
       if (res.ok) {
         const data = await res.json();
-        setNotificationSent(data.message || `Official HOD Warning notice dispatched to guardian of ${name} (${roll}).`);
+        showToast(data.message || `Official HOD Warning notice dispatched to guardian of ${name} (${roll}).`, 'success');
         if (typeof window !== 'undefined') {
           window.dispatchEvent(new CustomEvent('campus-notification', {
             detail: {
@@ -102,13 +115,12 @@ export default function HODDefaultersPage() {
         fetchAlertLogs();
       } else {
         const err = await res.json().catch(() => ({}));
-        setNotificationSent(`Error: ${err?.detail || `Could not dispatch notice to guardian of ${name} (${roll}).`}`);
+        showToast(err?.detail || `Could not dispatch notice to guardian of ${name} (${roll}).`, 'error');
       }
     } catch {
-      setNotificationSent(`Error: Network error while dispatching notice to guardian of ${name} (${roll}).`);
+      showToast(`Network error while dispatching notice to guardian of ${name} (${roll}).`, 'error');
     } finally {
       setDispatching(false);
-      setTimeout(() => setNotificationSent(null), 4500);
     }
   };
 
@@ -125,7 +137,7 @@ export default function HODDefaultersPage() {
       });
       if (res.ok) {
         const data = await res.json();
-        setNotificationSent(data.message || `Department-wide attendance warning emails broadcasted to all defaulter student guardians.`);
+        showToast(data.message || `Department-wide attendance warning emails broadcasted to all defaulter student guardians.`, 'success');
         if (typeof window !== 'undefined') {
           window.dispatchEvent(new CustomEvent('campus-notification', {
             detail: {
@@ -140,13 +152,12 @@ export default function HODDefaultersPage() {
         fetchAlertLogs();
       } else {
         const err = await res.json().catch(() => ({}));
-        setNotificationSent(`Error: ${err?.detail || 'Failed to broadcast department warning notices.'}`);
+        showToast(err?.detail || 'Failed to broadcast department warning notices.', 'error');
       }
     } catch {
-      setNotificationSent(`Error: Network error while broadcasting department warning emails.`);
+      showToast('Network error while broadcasting department warning emails.', 'error');
     } finally {
       setDispatching(false);
-      setTimeout(() => setNotificationSent(null), 4500);
     }
   };
 
@@ -161,7 +172,7 @@ export default function HODDefaultersPage() {
         setAlertLogs(data.logs || []);
       }
     } catch {
-      console.log('Unable to fetch live alert logs.');
+      console.warn('Unable to fetch live alert logs.');
     }
   };
 
@@ -182,28 +193,31 @@ export default function HODDefaultersPage() {
       });
       if (res.ok) {
         const data = await res.json();
-        setNotificationSent(`Midnight Cron Audit Executed: ${data.status === 'skipped' || data.status === 'calendar_freeze_active'
-          ? (data.message || 'Audit already run today')
-          : `Audit complete: ${data.total_students_audited ?? 0} students checked, ${data.defaulters_identified ?? 0} defaulters found`
-          }`);
+        showToast(
+          `Midnight Cron Audit Executed: ${data.status === 'skipped' || data.status === 'calendar_freeze_active'
+            ? (data.message || 'Audit already run today')
+            : `Audit complete: ${data.total_students_audited ?? 0} students checked, ${data.defaulters_identified ?? 0} defaulters found`
+          }`,
+          'success',
+          5000
+        );
         fetchAlertLogs();
         fetchDefaulters();
       } else {
-        setNotificationSent('Audit completed (using cached database records).');
+        const err = await res.json().catch(() => ({}));
+        showToast(err?.detail || `Audit request failed (HTTP ${res.status}).`, 'error', 5000);
       }
     } catch {
-      setNotificationSent('Nightly audit trigger completed.');
+      showToast('Network error: Could not trigger midnight audit.', 'error', 5000);
     } finally {
       setAuditRunning(false);
-      setTimeout(() => setNotificationSent(null), 5000);
     }
   };
 
   const handleWhatsAppParent = async (name: string, roll: string, pct: number, phone = "") => {
     const cleanPhone = (phone || '').replace(/[^0-9]/g, '');
     if (!cleanPhone || cleanPhone.length < 10) {
-      setNotificationSent(`No valid guardian phone number on record for ${name} (${roll}). Please update profile.`);
-      setTimeout(() => setNotificationSent(null), 4000);
+      showToast(`No valid guardian phone number on record for ${name} (${roll}). Please update profile.`, 'error', 4000);
       return;
     }
     const finalPhone = cleanPhone.length === 10 ? '91' + cleanPhone : cleanPhone;
@@ -212,7 +226,7 @@ export default function HODDefaultersPage() {
     const encoded = encodeURIComponent(msg);
     const waUrl = `https://wa.me/${finalPhone}?text=${encoded}`;
     window.open(waUrl, '_blank');
-    setNotificationSent(`Opening WhatsApp chat with parent (+${finalPhone}) for ${name} and logging dispatch...`);
+    showToast(`Opening WhatsApp chat with parent (+${finalPhone}) for ${name} and logging dispatch...`, 'success', 4000);
 
     // Log WhatsApp outreach into SQLite
     try {
@@ -226,8 +240,6 @@ export default function HODDefaultersPage() {
       });
       fetchAlertLogs();
     } catch { }
-
-    setTimeout(() => setNotificationSent(null), 4000);
   };
 
   return (
@@ -277,16 +289,35 @@ export default function HODDefaultersPage() {
           </div>
         </header>
 
-        {/* Notification Toast */}
-        {notificationSent && (
+        {/* Notification / Error Toast */}
+        {notificationToast && (
           <motion.div
-
-
-            className="p-4 rounded-2xl bg-emerald-50 border border-emerald-200 flex items-center space-x-3 text-emerald-800 text-xs font-semibold shadow-sm"
+            className={`p-4 rounded-2xl border flex items-center space-x-3 text-xs font-semibold shadow-sm ${
+              notificationToast.type === 'error'
+                ? 'bg-rose-50 border-rose-200 text-rose-800'
+                : 'bg-emerald-50 border-emerald-200 text-emerald-800'
+            }`}
           >
-            <CheckCircle2 className="h-5 w-5 text-emerald-600 shrink-0" />
-            <span>{notificationSent}</span>
+            {notificationToast.type === 'error' ? (
+              <AlertTriangle className="h-5 w-5 text-rose-600 shrink-0" />
+            ) : (
+              <CheckCircle2 className="h-5 w-5 text-emerald-600 shrink-0" />
+            )}
+            <span>{notificationToast.message}</span>
           </motion.div>
+        )}
+
+        {fetchError && (
+          <div className="p-4 rounded-2xl bg-rose-50 border border-rose-200 text-rose-800 text-xs font-semibold flex items-center justify-between gap-3">
+            <span>{fetchError}</span>
+            <button
+              type="button"
+              onClick={fetchDefaulters}
+              className="px-3 py-1 rounded-xl bg-rose-600 text-white font-bold hover:bg-rose-700 transition cursor-pointer shrink-0"
+            >
+              Retry
+            </button>
+          </div>
         )}
 
         {/* Threshold Slider Card */}
@@ -507,7 +538,7 @@ export default function HODDefaultersPage() {
                 ) : (
                   <tr>
                     <td colSpan={6} className="py-6 text-center text-stone-400 font-sans">
-                      No automated parent dispatches recorded yet. Click "⚡ Run Nightly Audit Now" to trigger audit!
+                      No automated parent dispatches recorded yet. Click &quot;⚡ Run Nightly Audit Now&quot; to trigger audit!
                     </td>
                   </tr>
                 )}

@@ -1,6 +1,7 @@
 'use client';
 
-import React, { useState, useRef, useEffect } from 'react';
+import React, { useState, useRef, useEffect, useCallback, useSyncExternalStore } from 'react';
+import { createPortal } from 'react-dom';
 import { ChevronDown, Check } from 'lucide-react';
 
 export interface Option {
@@ -22,6 +23,14 @@ interface AppleSelectProps {
   disabled?: boolean;
 }
 
+interface MenuCoords {
+  top: number;
+  left: number;
+  width: number;
+  maxHeight: number;
+  openUpward: boolean;
+}
+
 export default function AppleSelect({
   label,
   value,
@@ -33,27 +42,71 @@ export default function AppleSelect({
   disabled = false,
 }: AppleSelectProps) {
   const [isOpen, setIsOpen] = useState(false);
-  const containerRef = useRef<HTMLDivElement>(null);
+  const mounted = useSyncExternalStore(() => () => {}, () => true, () => false);
+  const [coords, setCoords] = useState<MenuCoords>({
+    top: 0,
+    left: 0,
+    width: 240,
+    maxHeight: 240,
+    openUpward: false,
+  });
 
-  // Close when clicking outside
+  const containerRef = useRef<HTMLDivElement>(null);
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const menuRef = useRef<HTMLDivElement>(null);
+
+  const updatePosition = useCallback(() => {
+    if (!triggerRef.current || typeof window === 'undefined') return;
+    const rect = triggerRef.current.getBoundingClientRect();
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+    const spaceBelow = vh - rect.bottom - 12;
+    const spaceAbove = rect.top - 12;
+    const openUpward = spaceBelow < 180 && spaceAbove > spaceBelow;
+    const available = openUpward ? spaceAbove : spaceBelow;
+    const maxHeight = Math.max(120, Math.min(256, available));
+    const width = Math.min(Math.max(rect.width, 180), vw - 16);
+    const left = Math.max(8, Math.min(rect.left, vw - width - 8));
+    const top = openUpward ? rect.top - 6 : rect.bottom + 6;
+    setCoords({ top, left, width, maxHeight, openUpward });
+  }, []);
+
   useEffect(() => {
+    if (!isOpen) return;
+    updatePosition();
+    const handleReposition = () => updatePosition();
+    window.addEventListener('resize', handleReposition);
+    window.addEventListener('orientationchange', handleReposition);
+    window.addEventListener('scroll', handleReposition, true);
+    return () => {
+      window.removeEventListener('resize', handleReposition);
+      window.removeEventListener('orientationchange', handleReposition);
+      window.removeEventListener('scroll', handleReposition, true);
+    };
+  }, [isOpen, updatePosition]);
+
+  useEffect(() => {
+    if (!isOpen) return;
     function handleClickOutside(event: MouseEvent) {
-      if (containerRef.current && !containerRef.current.contains(event.target as Node)) {
+      const target = event.target as Node;
+      if (
+        containerRef.current &&
+        !containerRef.current.contains(target) &&
+        (!menuRef.current || !menuRef.current.contains(target))
+      ) {
         setIsOpen(false);
       }
     }
-    document.addEventListener('mousedown', handleClickOutside);
-    return () => document.removeEventListener('mousedown', handleClickOutside);
-  }, []);
-
-  // Close on Escape key
-  useEffect(() => {
     function handleKeyDown(event: KeyboardEvent) {
       if (event.key === 'Escape') setIsOpen(false);
     }
+    document.addEventListener('mousedown', handleClickOutside);
     document.addEventListener('keydown', handleKeyDown);
-    return () => document.removeEventListener('keydown', handleKeyDown);
-  }, []);
+    return () => {
+      document.removeEventListener('mousedown', handleClickOutside);
+      document.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [isOpen]);
 
   const selectedOption = options.find((opt) => String(opt.value) === String(value));
 
@@ -67,9 +120,17 @@ export default function AppleSelect({
 
       {/* Trigger Button */}
       <button
+        ref={triggerRef}
         type="button"
         disabled={disabled}
-        onClick={() => setIsOpen(!isOpen)}
+        aria-expanded={isOpen}
+        aria-haspopup="listbox"
+        onClick={() => {
+          if (!disabled) {
+            if (!isOpen) updatePosition();
+            setIsOpen((prev) => !prev);
+          }
+        }}
         className={`w-full px-3.5 py-2.5 rounded-2xl bg-stone-50/90 hover:bg-white border transition-all duration-200 flex items-center justify-between text-left select-none ${
           isOpen
             ? 'border-stone-900 ring-2 ring-stone-900/10 bg-white shadow-sm'
@@ -105,9 +166,21 @@ export default function AppleSelect({
         </div>
       </button>
 
-      {/* Glassmorphic Dropdown Popover */}
-      {isOpen && (
-        <div className="absolute left-0 right-0 top-full mt-1.5 z-50 rounded-2xl bg-white/95 backdrop-blur-2xl border border-stone-200/90 shadow-[0_12px_40px_rgba(0,0,0,0.12)] p-1.5 max-h-64 overflow-y-auto space-y-0.5 animate-in fade-in zoom-in-95 duration-150">
+      {/* Portal Glassmorphic Dropdown Popover (Never clips inside overflow-hidden cards/modals) */}
+      {isOpen && mounted && createPortal(
+        <div
+          ref={menuRef}
+          role="listbox"
+          style={{
+            position: 'fixed',
+            top: `${coords.top}px`,
+            left: `${coords.left}px`,
+            width: `${coords.width}px`,
+            maxHeight: `${coords.maxHeight}px`,
+            transform: coords.openUpward ? 'translateY(-100%)' : undefined,
+          }}
+          className="z-[9999] rounded-2xl bg-white/98 backdrop-blur-2xl border border-stone-200/90 shadow-[0_14px_44px_rgba(0,0,0,0.16)] p-1.5 overflow-y-auto space-y-0.5"
+        >
           {options.length === 0 ? (
             <div className="px-3 py-2 text-xs text-stone-400 text-center">
               No options available
@@ -119,11 +192,13 @@ export default function AppleSelect({
                 <button
                   key={String(opt.value)}
                   type="button"
+                  role="option"
+                  aria-selected={isSelected}
                   onClick={() => {
                     onChange(opt.value);
                     setIsOpen(false);
                   }}
-                  className={`w-full px-3 py-2 rounded-xl text-xs font-semibold transition-all duration-150 flex items-center justify-between group ${
+                  className={`w-full px-3 py-2.5 sm:py-2 rounded-xl text-xs font-semibold transition-all duration-150 flex items-center justify-between group cursor-pointer ${
                     isSelected
                       ? 'bg-stone-900 text-white shadow-xs'
                       : 'text-stone-700 hover:bg-stone-100 hover:text-stone-900'
@@ -159,7 +234,8 @@ export default function AppleSelect({
               );
             })
           )}
-        </div>
+        </div>,
+        document.body
       )}
     </div>
   );

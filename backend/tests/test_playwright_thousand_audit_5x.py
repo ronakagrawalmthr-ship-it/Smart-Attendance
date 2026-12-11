@@ -529,7 +529,6 @@ def run_persona_10_mobile_client(browser):
         page = context.new_page()
         try:
             # 1. Student Portal Mobile Viewport Check
-            t0 = time.time()
             page.goto("http://localhost:3002", wait_until="load", timeout=15000)
             record_check("Persona 10", i, "Student Portal Mobile Layout Load", page.url.startswith("http://localhost:3002"))
 

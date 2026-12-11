@@ -18,6 +18,44 @@ def _mask_secret(val: str) -> str:
     return f"{val[:3]}••••{val[-4:]}"
 
 
+def _decrypt_email_secret(val: str) -> str:
+    clean = (val or "").strip()
+    if not clean.startswith("enc:"):
+        return clean
+    try:
+        try:
+            from ..security import _get_cipher
+        except (ImportError, ValueError):
+            from security import _get_cipher
+        cipher = _get_cipher()
+        if cipher:
+            return cipher.decrypt(clean[4:].encode("utf-8")).decode("utf-8")
+    except Exception:
+        pass
+    return ""
+
+
+def _is_safe_webhook_url(url: str) -> bool:
+    try:
+        import ipaddress
+        from urllib.parse import urlparse
+        parsed = urlparse(url)
+        if parsed.scheme != "https" or not parsed.hostname:
+            return False
+        host = parsed.hostname.lower()
+        if host in ("localhost", "127.0.0.1", "::1"):
+            return False
+        try:
+            ip = ipaddress.ip_address(host)
+            if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved or ip.is_multicast:
+                return False
+        except ValueError:
+            pass
+        return True
+    except Exception:
+        return False
+
+
 def _read_db_email_config(db=None) -> Dict[str, str]:
     """Reads optional DB-stored SMTP/Resend config saved via Admin Portal Settings."""
     close_db = False
@@ -37,7 +75,7 @@ def _read_db_email_config(db=None) -> Dict[str, str]:
         if row and row.value:
             parsed = json.loads(row.value)
             if isinstance(parsed, dict):
-                return {str(k): str(v or "").strip() for k, v in parsed.items()}
+                return {str(k): _decrypt_email_secret(str(v or "")) for k, v in parsed.items()}
     except Exception:
         pass
     finally:
@@ -117,7 +155,8 @@ def send_system_email(
     to_email: Union[str, List[str]],
     subject: str,
     html_content: str,
-    sender_name: str = "Smart Attendance System"
+    sender_name: str = "Smart Attendance System",
+    db=None,
 ) -> Tuple[bool, Optional[str]]:
     """
     Centralized email delivery engine supporting HTTPS (port 443) and SMTP:
@@ -134,7 +173,7 @@ def send_system_email(
     if not recipients:
         return False, "No valid recipient email address provided."
 
-    creds = _resolve_email_credentials()
+    creds = _resolve_email_credentials(db=db)
     errors: List[str] = []
 
     # 1. Brevo HTTP API (port 443 - works on Render Free Tier without custom domain)
@@ -156,7 +195,7 @@ def send_system_email(
                 timeout=12.0,
             )
             if 200 <= r.status_code < 300:
-                logger.info("Email dispatched to %s via Brevo HTTPS API", recipients)
+                logger.info("Email dispatched to %d recipient(s) via Brevo HTTPS API", len(recipients))
                 return True, None
             errors.append(f"Brevo API ({r.status_code}): {r.text[:180]}")
         except Exception as e:
@@ -164,67 +203,82 @@ def send_system_email(
 
     # 2. HTTPS Email Webhook / Google Apps Script relay (port 443)
     if creds["email_webhook_url"] and httpx:
-        try:
-            import re as _re
-            plain_text = _re.sub(r"\s+", " ", _re.sub(r"<[^>]+>", " ", html_content)).strip()
-            payload = {
-                "to": ", ".join(recipients),
-                "recipients": recipients,
-                "subject": subject,
-                "html": html_content,
-                "text": plain_text,
-                "sender_name": sender_name,
-            }
-            if creds["email_webhook_secret"]:
-                payload["secret"] = creds["email_webhook_secret"]
-            r = httpx.post(
-                creds["email_webhook_url"],
-                json=payload,
-                follow_redirects=True,
-                timeout=15.0,
-            )
-            if 200 <= r.status_code < 300:
-                try:
-                    j = r.json()
-                    if isinstance(j, dict) and j.get("ok") is True:
-                        logger.info("Email dispatched to %s via HTTPS Webhook", recipients)
-                        return True, None
-                    errors.append(f"Webhook error: {j.get('error') if isinstance(j, dict) else r.text[:150]}")
-                except Exception:
-                    errors.append(f"Webhook returned non-JSON response: {r.text[:150]}")
-            else:
-                errors.append(f"Webhook ({r.status_code}): {r.text[:150]}")
-        except Exception as e:
-            errors.append(f"Webhook error: {e}")
+        if not _is_safe_webhook_url(creds["email_webhook_url"]):
+            errors.append("Webhook error: Only public HTTPS webhook URLs are allowed.")
+        else:
+            try:
+                import hashlib
+                import hmac
+                import re as _re
+                plain_text = _re.sub(r"\s+", " ", _re.sub(r"<[^>]+>", " ", html_content)).strip()
+                payload = {
+                    "to": ", ".join(recipients),
+                    "recipients": recipients,
+                    "subject": subject,
+                    "html": html_content,
+                    "text": plain_text,
+                    "sender_name": sender_name,
+                }
+                req_headers = {"Content-Type": "application/json"}
+                if creds["email_webhook_secret"]:
+                    payload["secret"] = creds["email_webhook_secret"]
+                    body_bytes = json.dumps(payload, sort_keys=True).encode("utf-8")
+                    sig = hmac.new(creds["email_webhook_secret"].encode("utf-8"), body_bytes, hashlib.sha256).hexdigest()
+                    req_headers["X-Webhook-Signature"] = sig
+                r = httpx.post(
+                    creds["email_webhook_url"],
+                    json=payload,
+                    headers=req_headers,
+                    follow_redirects=False,
+                    timeout=15.0,
+                )
+                if 200 <= r.status_code < 300:
+                    try:
+                        j = r.json()
+                        if isinstance(j, dict) and j.get("ok") is True:
+                            logger.info("Email dispatched to %d recipient(s) via HTTPS Webhook", len(recipients))
+                            return True, None
+                        errors.append(f"Webhook error: {j.get('error') if isinstance(j, dict) else r.text[:150]}")
+                    except Exception:
+                        errors.append(f"Webhook returned non-JSON response: {r.text[:150]}")
+                else:
+                    errors.append(f"Webhook ({r.status_code}): {r.text[:150]}")
+            except Exception as e:
+                errors.append(f"Webhook error: {e}")
 
-    # 3. Resend HTTP API (port 443)
+    # 3. Resend HTTP API (port 443) — track unsent subset so partial failure never double-sends
+    pending_recipients = list(recipients)
     resend_key = creds["resend_api_key"]
     if resend and resend_key and resend_key != "re_mock_key_for_dev":
-        try:
-            resend.api_key = resend_key
-            from_addr = (creds["resend_from_email"] or "onboarding@resend.dev").strip()
-            from_sender = f"{sender_name} <{from_addr}>"
-
-            for recipient in recipients:
+        resend.api_key = resend_key
+        from_addr = (creds["resend_from_email"] or "onboarding@resend.dev").strip()
+        from_sender = f"{sender_name} <{from_addr}>"
+        failed_resend: List[str] = []
+        for recipient in pending_recipients:
+            try:
                 resend.Emails.send({
                     "from": from_sender,
                     "to": recipient,
                     "subject": subject,
                     "html": html_content
                 })
-            logger.info("Email dispatched to %s via Resend | Subject: %s", recipients, subject)
+            except Exception as e:
+                failed_resend.append(recipient)
+                resend_err = str(e)
+                if "only send testing emails to your own email address" in resend_err.lower():
+                    resend_err = f"{resend_err} (Verify a custom domain in Resend, or use Brevo / Google Apps Script webhook over HTTPS.)"
+                logger.warning("Resend delivery failure for 1 recipient: %s", resend_err)
+                if f"Resend: {resend_err}" not in errors:
+                    errors.append(f"Resend: {resend_err}")
+        if not failed_resend:
+            logger.info("Email dispatched to %d recipient(s) via Resend", len(pending_recipients))
             return True, None
-        except Exception as e:
-            resend_err = str(e)
-            if "only send testing emails to your own email address" in resend_err.lower():
-                resend_err = f"{resend_err} (Verify a custom domain in Resend, or use Brevo / Google Apps Script webhook over HTTPS.)"
-            logger.warning("Email dispatch to %s failed via Resend: %s", recipients, resend_err)
-            errors.append(f"Resend: {resend_err}")
+        pending_recipients = failed_resend
 
     # 4. Standard SMTP (works locally/VPS; blocked on Render Free Tier ports 25/465/587)
     smtp_user = creds["smtp_user"]
     smtp_pass = creds["smtp_password"]
-    if smtp_user and smtp_pass:
+    if smtp_user and smtp_pass and pending_recipients:
         try:
             import re as _re
             plain_text = _re.sub(r"\s+", " ", _re.sub(r"<[^>]+>", " ", html_content)).strip()
@@ -235,7 +289,7 @@ def send_system_email(
             msg = MIMEMultipart("alternative")
             msg["Subject"] = subject
             msg["From"] = f"{sender_name} <{smtp_user}>"
-            msg["To"] = ", ".join(recipients)
+            msg["To"] = ", ".join(pending_recipients)
             msg.attach(MIMEText(plain_text, "plain"))
             msg.attach(MIMEText(html_content, "html"))
 
@@ -245,9 +299,9 @@ def send_system_email(
                     server.starttls()
                     server.ehlo()
                 server.login(smtp_user, clean_pass)
-                server.sendmail(smtp_user, recipients, msg.as_string())
+                server.sendmail(smtp_user, pending_recipients, msg.as_string())
 
-            logger.info("Email dispatched to %s via %s", recipients, smtp_host)
+            logger.info("Email dispatched to %d recipient(s) via %s", len(pending_recipients), smtp_host)
             return True, None
         except Exception as e:
             smtp_err = str(e)

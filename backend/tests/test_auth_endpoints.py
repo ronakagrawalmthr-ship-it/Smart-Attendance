@@ -1,6 +1,8 @@
+import re
+
 import pytest
 from models import User, RoleEnum
-from security import get_password_hash, create_access_token
+from security import get_password_hash, create_access_token, decode_access_token
 
 def test_health_check_endpoint(client):
     res = client.get("/health")
@@ -132,3 +134,115 @@ def test_refresh_token_lifecycle(client, db_session):
         "refresh_token": "invalid_bogus_token"
     })
     assert bad_res.status_code == 401
+
+def test_refresh_reuse_revokes_token_family(client, db_session):
+    # Reuse of an already-rotated refresh token must revoke the whole family
+    # (OWASP ASVS 10.4.5): the legitimately rotated successor token dies too.
+    user = User(
+        email="reuse_tester@campus.edu",
+        hashed_password=get_password_hash("TestPass123!"),
+        role=RoleEnum.teacher,
+        is_active=True
+    )
+    db_session.add(user)
+    db_session.commit()
+
+    login_res = client.post("/auth/login", json={
+        "email": "reuse_tester@campus.edu",
+        "password": "TestPass123!"
+    })
+    assert login_res.status_code == 200
+    first = login_res.json()
+    first_claims = decode_access_token(first["refresh_token"])
+    assert first_claims and first_claims.get("fam")
+
+    rotated = client.post("/auth/refresh", json={"refresh_token": first["refresh_token"]})
+    assert rotated.status_code == 200
+    second = rotated.json()
+    second_claims = decode_access_token(second["refresh_token"])
+    assert second_claims and second_claims.get("fam") == first_claims["fam"]
+
+    # Attacker replays the consumed (rotated-out) refresh token.
+    replay = client.post("/auth/refresh", json={"refresh_token": first["refresh_token"]})
+    assert replay.status_code == 401
+
+    # The whole family is now revoked, including the successor pair.
+    successor = client.post("/auth/refresh", json={"refresh_token": second["refresh_token"]})
+    assert successor.status_code == 401
+
+def test_readiness_endpoint_reports_database(client):
+    res = client.get("/ready")
+    assert res.status_code == 200
+    data = res.json()
+    assert data["status"] == "ready"
+    assert data["database"] is True
+
+def test_request_id_echoed_and_sanitized(client):
+    ok = client.get("/health", headers={"x-request-id": "test-req-123"})
+    assert ok.headers.get("x-request-id") == "test-req-123"
+
+    bad = client.get("/health", headers={"x-request-id": "bad id with spaces!"})
+    generated = bad.headers.get("x-request-id", "")
+    assert generated != "bad id with spaces!"
+    assert re.fullmatch(r"[0-9a-f]{32}", generated)
+
+def _make_login_user(db_session, email):
+    user = User(
+        email=email,
+        hashed_password=get_password_hash("TestPass123!"),
+        role=RoleEnum.teacher,
+        is_active=True
+    )
+    db_session.add(user)
+    db_session.commit()
+    return user
+
+def test_login_sets_httponly_refresh_cookie(client, db_session):
+    _make_login_user(db_session, "cookie_tester@campus.edu")
+    res = client.post("/auth/login", json={
+        "email": "cookie_tester@campus.edu",
+        "password": "TestPass123!"
+    })
+    assert res.status_code == 200
+    set_cookie = res.headers.get("set-cookie", "")
+    assert "refresh_token=" in set_cookie
+    assert "HttpOnly" in set_cookie
+    assert "Path=/" in set_cookie
+
+def test_cookie_refresh_works_with_custom_header_only(client, db_session):
+    _make_login_user(db_session, "cookie_refresh@campus.edu")
+    login_res = client.post("/auth/login", json={
+        "email": "cookie_refresh@campus.edu",
+        "password": "TestPass123!"
+    })
+    assert login_res.status_code == 200
+    refresh_token = login_res.json()["refresh_token"]
+
+    # Without the CSRF-defense header the cookie must not be honored.
+    blocked = client.post(
+        "/auth/refresh", json={},
+        cookies={"refresh_token": refresh_token},
+    )
+    assert blocked.status_code == 403
+
+    # With it, cookie-only refresh succeeds and rotates the cookie.
+    ok = client.post(
+        "/auth/refresh", json={},
+        cookies={"refresh_token": refresh_token},
+        headers={"X-Requested-With": "XMLHttpRequest"},
+    )
+    assert ok.status_code == 200
+    assert ok.json()["access_token"]
+    assert "refresh_token=" in ok.headers.get("set-cookie", "")
+
+    # Body-token refresh (mobile app path) still works unchanged.
+    body_res = client.post("/auth/refresh", json={"refresh_token": ok.json()["refresh_token"]})
+    assert body_res.status_code == 200
+
+def test_metrics_endpoint_exposes_request_counters(client):
+    assert client.get("/health").status_code == 200
+    res = client.get("/metrics")
+    assert res.status_code == 200
+    body = res.text
+    assert "http_requests_total" in body
+    assert "http_requests_inflight" in body

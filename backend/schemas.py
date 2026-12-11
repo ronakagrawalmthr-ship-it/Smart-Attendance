@@ -1,10 +1,10 @@
 from pydantic import BaseModel, ConfigDict
-from typing import List, Optional
+from typing import Optional
 from datetime import datetime
 try:
     from .models import RoleEnum, SessionType
 except (ImportError, ValueError):
-    from models import RoleEnum, SessionType
+    from models import RoleEnum
 
 class UserBase(BaseModel):
     email: str

@@ -1,10 +1,11 @@
 import asyncio
+import html
 import logging
 import os
-from datetime import datetime, date, timedelta
+from datetime import datetime, timedelta
 from typing import Dict, Any
 from sqlalchemy.orm import Session
-from sqlalchemy import or_, and_
+from sqlalchemy import or_, and_, func
 
 logger = logging.getLogger("smart_attendance.cron")
 
@@ -27,7 +28,7 @@ except (ImportError, ValueError):
     try:
         from services.email_service import send_system_email
     except (ImportError, ValueError):
-        from backend.services.email_service import send_system_email
+        pass
 
 if "now_ist_naive" not in globals():
     from backend.time_utils import now_ist_naive, today_ist_str
@@ -49,10 +50,15 @@ def build_parent_alert_email(
     inst_name: str,
     branch: str,
     semester: int,
+    required_threshold: float = 75.0,
 ) -> str:
     """Builds a premium HTML email for parent/guardian attendance alerts."""
-    status_color = "#DC2626" if attendance_pct < 75.0 else "#D97706"
-    status_label = "Below 75% Attendance" if attendance_pct < 75.0 else "Consecutive Absences"
+    safe_student_name = html.escape(student_name or "Student")
+    safe_roll = html.escape(roll_number or "")
+    safe_inst = html.escape(inst_name or "Campus")
+    safe_branch = html.escape(branch or "Academic Department")
+    status_color = "#DC2626" if attendance_pct < required_threshold else "#D97706"
+    status_label = f"Below {required_threshold:.0f}% Attendance" if attendance_pct < required_threshold else "Consecutive Absences"
     pct_display = f"{attendance_pct:.1f}%"
     consec_text = f"{consecutive} consecutive lecture{'s' if consecutive != 1 else ''}"
 
@@ -61,7 +67,7 @@ def build_parent_alert_email(
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-<title>Attendance Alert - {inst_name}</title>
+<title>Attendance Alert - {safe_inst}</title>
 </head>
 <body style="margin:0;padding:0;background:#F8FAFC;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;">
   <table width="100%" cellpadding="0" cellspacing="0" style="background:#F8FAFC;padding:32px 16px;">
@@ -69,7 +75,7 @@ def build_parent_alert_email(
       <table width="560" cellpadding="0" cellspacing="0" style="background:#FFFFFF;border-radius:20px;border:1px solid #E2E8F0;overflow:hidden;max-width:560px;">
         <tr>
           <td style="background:linear-gradient(135deg,#1E293B 0%,#334155 100%);padding:28px 32px;">
-            <p style="margin:0;font-size:11px;font-weight:700;letter-spacing:2px;color:#94A3B8;text-transform:uppercase;">{inst_name.upper()}</p>
+            <p style="margin:0;font-size:11px;font-weight:700;letter-spacing:2px;color:#94A3B8;text-transform:uppercase;">{safe_inst.upper()}</p>
             <h1 style="margin:8px 0 0;font-size:22px;font-weight:800;color:#FFFFFF;">Attendance Alert Notice</h1>
             <p style="margin:6px 0 0;font-size:13px;color:#CBD5E1;">Automated Attendance Notification</p>
           </td>
@@ -85,7 +91,7 @@ def build_parent_alert_email(
           <td style="padding:20px 32px 0;">
             <p style="margin:0;font-size:15px;color:#334155;line-height:1.7;">Dear Parent / Guardian,</p>
             <p style="margin:12px 0 0;font-size:15px;color:#334155;line-height:1.7;">
-              This is an automated attendance alert from <strong>{inst_name}</strong> regarding your child:
+              This is an automated attendance alert from <strong>{safe_inst}</strong> regarding your child:
             </p>
           </td>
         </tr>
@@ -95,8 +101,8 @@ def build_parent_alert_email(
               <tr>
                 <td>
                   <p style="margin:0;font-size:11px;font-weight:700;letter-spacing:1px;color:#64748B;text-transform:uppercase;">Student</p>
-                  <p style="margin:4px 0 0;font-size:18px;font-weight:800;color:#0F172A;">{student_name}</p>
-                  <p style="margin:2px 0 0;font-size:13px;color:#64748B;">Roll No: <strong>{roll_number}</strong> &nbsp;|&nbsp; {branch} - Semester {semester}</p>
+                  <p style="margin:4px 0 0;font-size:18px;font-weight:800;color:#0F172A;">{safe_student_name}</p>
+                  <p style="margin:2px 0 0;font-size:13px;color:#64748B;">Roll No: <strong>{safe_roll}</strong> &nbsp;|&nbsp; {safe_branch} - Semester {semester}</p>
                 </td>
               </tr>
               <tr>
@@ -106,7 +112,7 @@ def build_parent_alert_email(
                       <td align="center" style="padding:12px;background:#FFFFFF;border-radius:10px;border:1px solid #E2E8F0;">
                         <p style="margin:0;font-size:11px;font-weight:600;color:#64748B;">Overall Attendance</p>
                         <p style="margin:4px 0 0;font-size:28px;font-weight:900;color:{status_color};">{pct_display}</p>
-                        <p style="margin:2px 0 0;font-size:11px;color:#94A3B8;">Minimum Required: 75.0%</p>
+                        <p style="margin:2px 0 0;font-size:11px;color:#94A3B8;">Minimum Required: {required_threshold:.1f}%</p>
                       </td>
                       <td width="12"></td>
                       <td align="center" style="padding:12px;background:#FFFFFF;border-radius:10px;border:1px solid #E2E8F0;">
@@ -125,7 +131,7 @@ def build_parent_alert_email(
           <td style="padding:0 32px 24px;">
             <p style="margin:0;font-size:14px;color:#475569;line-height:1.8;">
               Your child has been marked absent for <strong>{consec_text}</strong>.
-              A minimum of <strong>75% attendance</strong> is required to be eligible
+              A minimum of <strong>{required_threshold:.0f}% attendance</strong> is required to be eligible
               for the semester examinations.
             </p>
             <p style="margin:12px 0 0;font-size:14px;color:#475569;line-height:1.8;">
@@ -137,7 +143,7 @@ def build_parent_alert_email(
         <tr>
           <td style="background:#F8FAFC;padding:20px 32px;border-top:1px solid #E2E8F0;">
             <p style="margin:0;font-size:12px;color:#94A3B8;line-height:1.6;">
-              This is an automated message from the <strong>{inst_name} Smart Attendance System</strong>.<br />
+              This is an automated message from the <strong>{safe_inst} Smart Attendance System</strong>.<br />
               Do not reply to this email. Contact the academic office for queries.
             </p>
           </td>
@@ -159,6 +165,7 @@ def send_parent_alert_email(
     inst_name: str,
     branch: str = "Engineering",
     semester: int = 1,
+    required_threshold: float = 75.0,
 ) -> bool:
     """
     Dispatches a real parent alert email via centralized email service (Resend + SMTP).
@@ -179,11 +186,12 @@ def send_parent_alert_email(
             inst_name=inst_name,
             branch=branch,
             semester=semester,
+            required_threshold=required_threshold,
         )
 
         subject = (
             f"Attendance Alert: {student_name} ({roll_number}) - {attendance_pct:.1f}% | {inst_name}"
-            if attendance_pct < 75.0
+            if attendance_pct < required_threshold
             else f"Absence Notice: {student_name} ({roll_number}) - {consecutive} Consecutive Absences | {inst_name}"
         )
 
@@ -205,14 +213,38 @@ def send_parent_alert_email(
         return False
 
 
+def _purge_vault_safe(db: Session) -> None:
+    try:
+        try:
+            from .recovery_vault import purge_expired_vault
+        except (ImportError, ValueError):
+            from services.recovery_vault import purge_expired_vault
+        purge_expired_vault(db)
+    except Exception:
+        pass
+
+
+def _get_cron_threshold(db: Session) -> float:
+    import json
+    try:
+        row = db.query(models.SystemSetting).filter(models.SystemSetting.key == "admin_system_config").first()
+        if row and row.value:
+            val = json.loads(row.value).get("global_attendance_threshold")
+            if val is not None:
+                return max(1.0, min(99.0, float(val)))
+    except Exception:
+        pass
+    return 75.0
+
+
 def run_midnight_attendance_audit(db: Session, force: bool = False) -> Dict[str, Any]:
     """
     Automated Midnight Background Worker with Distributed Mutex Lock & Idempotency:
     1. Enforces singleton execution across multi-worker environments (Gunicorn/FastAPI).
     2. Recalculates student cumulative attendance matrices.
-    3. Detects students with >= 3 consecutive missed lectures or < 75% attendance.
-    4. Enforces idempotency_key to guarantee zero duplicate parent alerts.
-    5. Records delivery status in the Parent Notification Ledger.
+    3. Detects students with >= 3 consecutive missed lectures or < configured attendance threshold.
+    4. Enforces deterministic idempotency_key + per-student commit to guarantee zero duplicate parent alerts.
+    5. Records delivery status in the Parent Notification Ledger and purges expired vault items.
     """
     now = now_ist_naive()
     today_str = today_ist_str()
@@ -220,7 +252,6 @@ def run_midnight_attendance_audit(db: Session, force: bool = False) -> Dict[str,
     # 1. Distributed Singleton Check: Prevent multiple workers from running audit on the same day
     if not force:
         try:
-            # Acquire row lock when supported (Postgres) to prevent concurrent duplicate runs
             lock_q = db.query(models.SystemSetting).filter(
                 models.SystemSetting.key == "last_midnight_audit_date"
             )
@@ -232,26 +263,12 @@ def run_midnight_attendance_audit(db: Session, force: bool = False) -> Dict[str,
                 models.SystemSetting.key == "last_midnight_audit_date"
             ).first()
         if lock_record and lock_record.value == today_str:
+            _purge_vault_safe(db)
+            db.commit()
             return {
                 "status": "skipped",
                 "timestamp": now.strftime("%Y-%m-%d %H:%M:%S IST"),
                 "message": f"Nightly audit already executed for {today_str}. Skipping to prevent duplicate processing."
-            }
-
-        # Acquire lock for today
-        if not lock_record:
-            lock_record = models.SystemSetting(key="last_midnight_audit_date", value=today_str)
-            db.add(lock_record)
-        else:
-            lock_record.value = today_str
-        try:
-            db.commit()
-        except Exception:
-            db.rollback()
-            return {
-                "status": "skipped",
-                "timestamp": now.strftime("%Y-%m-%d %H:%M:%S IST"),
-                "message": f"Nightly audit lock contention detected for {today_str}. Skipping duplicate run."
             }
 
     inst_setting = db.query(models.SystemSetting).filter(
@@ -259,14 +276,23 @@ def run_midnight_attendance_audit(db: Session, force: bool = False) -> Dict[str,
     ).first()
     inst_name = inst_setting.value if inst_setting else "Campus"
 
-    # Calendar Freeze: Check if today is a Holiday, Preparation Leave, or Exam Break
+    # Calendar Freeze: Check campus-wide Holiday / Exam Break (do not let 1 department's holiday freeze all others)
     today_holiday = db.query(models.Holiday).filter(
         or_(
             models.Holiday.date == today_str,
-            and_(models.Holiday.end_date != None, models.Holiday.date <= today_str, models.Holiday.end_date >= today_str)
-        )
+            and_(models.Holiday.end_date != None, models.Holiday.date <= today_str, models.Holiday.end_date >= today_str)  # noqa: E711
+        ),
+        func.lower(func.coalesce(models.Holiday.department, "all")).in_(["all", "institutional", "college", ""])
     ).first()
     if today_holiday and getattr(today_holiday, "event_type", "HOLIDAY") in ["PREPARATION_LEAVE", "EXAM_PERIOD", "SEMESTER_BREAK", "EMERGENCY_CLOSURE", "HOLIDAY"]:
+        _purge_vault_safe(db)
+        if not force:
+            lock_rec = db.query(models.SystemSetting).filter(models.SystemSetting.key == "last_midnight_audit_date").first()
+            if not lock_rec:
+                db.add(models.SystemSetting(key="last_midnight_audit_date", value=today_str))
+            else:
+                lock_rec.value = today_str
+        db.commit()
         return {
             "status": "calendar_freeze_active",
             "timestamp": now.strftime("%Y-%m-%d %H:%M:%S IST"),
@@ -279,15 +305,41 @@ def run_midnight_attendance_audit(db: Session, force: bool = False) -> Dict[str,
     missed_sessions_count = db.query(models.AcademicSession).outerjoin(
         models.AttendanceLog, models.AcademicSession.id == models.AttendanceLog.session_id
     ).filter(
-        models.AttendanceLog.id.is_(None)
+        models.AttendanceLog.id.is_(None),
+        models.AcademicSession.start_time < now,
     ).count()
 
-    # 3. Audit each student with Idempotency Key checks
+    # 3. Audit each student with Idempotency Key checks (Batch queries — Zero N+1 loop)
     # Eagerly filter only active enrolled students
     students = db.query(models.StudentProfile).join(
         models.User, models.StudentProfile.user_id == models.User.id
-    ).filter(models.User.is_active == True).all()
-    
+    ).filter(models.User.is_active == True).all()  # noqa: E712
+
+    student_ids = [st.id for st in students]
+    logs_by_student_sem: Dict[tuple, list] = {}
+    if student_ids:
+        all_sem_logs = db.query(
+            models.AttendanceLog.student_id,
+            models.AcademicSession.semester,
+            models.AttendanceLog.is_present,
+        ).join(
+            models.AcademicSession, models.AttendanceLog.session_id == models.AcademicSession.id
+        ).filter(
+            models.AttendanceLog.student_id.in_(student_ids)
+        ).order_by(models.AcademicSession.start_time.desc()).all()
+        for sid, sem_val, is_pres in all_sem_logs:
+            logs_by_student_sem.setdefault((sid, sem_val or 1), []).append(bool(is_pres))
+
+    existing_alert_keys = {
+        row[0]
+        for row in db.query(models.ParentNotificationLog.idempotency_key).filter(
+            models.ParentNotificationLog.idempotency_key.like(f"%:{today_str}:%"),
+            models.ParentNotificationLog.status != "Failed",
+        ).all()
+        if row[0]
+    }
+
+    required_threshold = _get_cron_threshold(db)
     defaulters_flagged = []
     emails_sent = 0
     emails_failed = 0
@@ -295,29 +347,23 @@ def run_midnight_attendance_audit(db: Session, force: bool = False) -> Dict[str,
 
     for st in students:
         # Audit attendance strictly scoped to student's current active semester
-        logs_query = db.query(models.AttendanceLog, models.AcademicSession).join(
-            models.AcademicSession, models.AttendanceLog.session_id == models.AcademicSession.id
-        ).filter(
-            models.AttendanceLog.student_id == st.id,
-            models.AcademicSession.semester == (st.semester or 1)
-        ).order_by(models.AcademicSession.start_time.desc()).all()
-
-        total_logs = len(logs_query)
+        sem_logs = logs_by_student_sem.get((st.id, st.semester or 1), [])
+        total_logs = len(sem_logs)
         if total_logs == 0:
             continue  # No attendance recorded in current semester yet - skip
 
-        present_logs = sum(1 for l, s in logs_query if l.is_present)
+        present_logs = sum(1 for is_p in sem_logs if is_p)
         turnout_pct = (present_logs / total_logs * 100.0)
 
         # Check last 3 chronological lectures in current semester for consecutive absences
         consecutive_missed = 0
-        for l, s in logs_query[:3]:
-            if not l.is_present:
+        for is_p in sem_logs[:3]:
+            if not is_p:
                 consecutive_missed += 1
             else:
                 break
 
-        is_critical = (turnout_pct < 75.0) or (consecutive_missed >= 3)
+        is_critical = (turnout_pct < required_threshold) or (consecutive_missed >= 3)
         if not is_critical:
             continue
 
@@ -327,13 +373,10 @@ def run_midnight_attendance_audit(db: Session, force: bool = False) -> Dict[str,
             else f"Defaulter Warning ({turnout_pct:.1f}%)"
         )
 
-        # Idempotency Key check: has this specific alert already been dispatched today?
-        idempotency_key = f"{st.id}:{today_str}:{trigger_reason[:20]}"
-        existing_alert = db.query(models.ParentNotificationLog).filter(
-            models.ParentNotificationLog.idempotency_key == idempotency_key
-        ).first()
-
-        if existing_alert:
+        # Deterministic idempotency key decoupled from minor decimal percentage drift
+        key_kind = "consec3" if consecutive_missed >= 3 else "pct_below"
+        idempotency_key = f"{st.id}:{today_str}:{key_kind}"
+        if idempotency_key in existing_alert_keys:
             skipped_duplicates += 1
             continue
 
@@ -347,7 +390,6 @@ def run_midnight_attendance_audit(db: Session, force: bool = False) -> Dict[str,
         contact_phone = (st.phone or st.emergency_contact or "").strip()
 
         if not dest_email:
-            # Graceful No Contact handling: User Rule "agar kisi ke parents ka contact na ho toh none kar dena"
             notif = models.ParentNotificationLog(
                 idempotency_key=idempotency_key,
                 student_id=st.id,
@@ -363,6 +405,8 @@ def run_midnight_attendance_audit(db: Session, force: bool = False) -> Dict[str,
                 timestamp=now,
             )
             db.add(notif)
+            db.commit()
+            existing_alert_keys.add(idempotency_key)
             defaulters_flagged.append(st.roll_number)
             continue
 
@@ -376,7 +420,27 @@ def run_midnight_attendance_audit(db: Session, force: bool = False) -> Dict[str,
             inst_name=inst_name,
             branch=st.branch or "Academic Department",
             semester=st.semester or 1,
+            required_threshold=required_threshold,
         )
+
+        # Remove prior failed key if retrying so unique idempotency_key updates cleanly
+        if not success:
+            db.query(models.ParentNotificationLog).filter(
+                models.ParentNotificationLog.idempotency_key == idempotency_key,
+                models.ParentNotificationLog.status == "Failed",
+            ).delete(synchronize_session=False)
+        else:
+            existing_row = db.query(models.ParentNotificationLog).filter(
+                models.ParentNotificationLog.idempotency_key == idempotency_key
+            ).first()
+            if existing_row:
+                existing_row.status = "Delivered"
+                existing_row.timestamp = now
+                db.commit()
+                existing_alert_keys.add(idempotency_key)
+                defaulters_flagged.append(st.roll_number)
+                emails_sent += 1
+                continue
 
         notif = models.ParentNotificationLog(
             idempotency_key=idempotency_key,
@@ -393,12 +457,23 @@ def run_midnight_attendance_audit(db: Session, force: bool = False) -> Dict[str,
             timestamp=now,
         )
         db.add(notif)
+        db.commit()
         defaulters_flagged.append(st.roll_number)
         if success:
+            existing_alert_keys.add(idempotency_key)
             emails_sent += 1
         else:
             emails_failed += 1
 
+    _purge_vault_safe(db)
+    if not force:
+        lock_rec = db.query(models.SystemSetting).filter(
+            models.SystemSetting.key == "last_midnight_audit_date"
+        ).first()
+        if not lock_rec:
+            db.add(models.SystemSetting(key="last_midnight_audit_date", value=today_str))
+        else:
+            lock_rec.value = today_str
     db.commit()
 
     return {

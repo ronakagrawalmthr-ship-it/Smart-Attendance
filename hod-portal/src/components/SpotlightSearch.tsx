@@ -53,6 +53,24 @@ export default function SpotlightSearch({ isOpen: propIsOpen, onClose: propOnClo
   const [loading, setLoading] = useState(false);
   const [results, setResults] = useState<SearchItem[]>(DEFAULT_COMMANDS);
   const [selectedIndex, setSelectedIndex] = useState(0);
+const [prevIsOpen, setPrevIsOpen] = useState(isOpen);
+if (isOpen !== prevIsOpen) {
+  setPrevIsOpen(isOpen);
+  if (isOpen) {
+    setSelectedIndex(0);
+  } else {
+    setQuery('');
+    setResults(DEFAULT_COMMANDS);
+  }
+}
+const [prevSpotQuery, setPrevSpotQuery] = useState(query);
+if (query !== prevSpotQuery) {
+  setPrevSpotQuery(query);
+  if (!query.trim()) {
+    setResults(DEFAULT_COMMANDS);
+    setLoading(false);
+  }
+}
 
   const inputRef = useRef<HTMLInputElement>(null);
   const router = useRouter();
@@ -109,19 +127,13 @@ export default function SpotlightSearch({ isOpen: propIsOpen, onClose: propOnClo
   // Focus input
   useEffect(() => {
     if (isOpen) {
-      setSelectedIndex(0);
       setTimeout(() => inputRef.current?.focus(), 60);
-    } else {
-      setQuery('');
-      setResults(DEFAULT_COMMANDS);
     }
   }, [isOpen]);
 
   // Live query
   useEffect(() => {
     if (!query.trim()) {
-      setResults(DEFAULT_COMMANDS);
-      setLoading(false);
       return;
     }
 
@@ -195,11 +207,11 @@ export default function SpotlightSearch({ isOpen: propIsOpen, onClose: propOnClo
 
   return (
     <div 
-      className="fixed inset-0 z-50 flex items-start justify-center pt-24 px-4 bg-stone-900/40 backdrop-blur-md animate-in fade-in duration-150"
+      className="fixed inset-0 z-50 flex items-start justify-center pt-[max(2.75rem,env(safe-area-inset-top))] sm:pt-20 px-3 sm:px-4 bg-stone-900/40 backdrop-blur-md animate-in fade-in duration-150"
       onClick={onClose}
     >
       <div 
-        className="w-full max-w-xl bg-white rounded-3xl border border-stone-200/80 shadow-2xl overflow-hidden animate-in zoom-in-95 duration-150"
+        className="w-full max-w-xl bg-white rounded-3xl border border-stone-200/80 shadow-2xl overflow-hidden animate-in zoom-in-95 duration-150 flex flex-col max-h-[calc(100dvh-3.75rem)]"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="p-4 border-b border-stone-100 flex items-center space-x-3 bg-stone-50/50">
@@ -227,7 +239,7 @@ export default function SpotlightSearch({ isOpen: propIsOpen, onClose: propOnClo
           </button>
         </div>
 
-        <div className="max-h-80 overflow-y-auto p-2 space-y-1">
+        <div className="flex-1 min-h-0 max-h-80 overflow-y-auto p-2 space-y-1">
           {results.map((item, idx) => (
             <div
               key={`${item.title}-${idx}`}

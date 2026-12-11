@@ -1,14 +1,30 @@
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session, joinedload
 from sqlalchemy import func, case
 from datetime import datetime, timedelta
 from collections import defaultdict
-from typing import Optional, List
+from typing import Optional
 from pydantic import BaseModel
 import json
 import logging
 
 logger = logging.getLogger("smart_attendance.portal")
+
+
+def _get_student_alert_prefs(db: Session, student_id: int, default_threshold: float) -> dict:
+    try:
+        row = db.query(models.SystemSetting).filter(models.SystemSetting.key == f"student_alert_prefs:{student_id}").first()
+        if row and row.value:
+            data = json.loads(row.value)
+            if isinstance(data, dict):
+                return {
+                    "alert_threshold": int(data.get("alert_threshold", round(default_threshold))),
+                    "email_alerts": bool(data.get("email_alerts", True)),
+                    "sms_alerts": bool(data.get("sms_alerts", False)),
+                }
+    except Exception:
+        pass
+    return {"alert_threshold": int(round(default_threshold)), "email_alerts": True, "sms_alerts": False}
 
 
 def _get_required_threshold(db: Session) -> float:
@@ -29,11 +45,13 @@ except (ImportError, ValueError):
     import models, schemas, database, security
 from .auth import get_current_user
 try:
-    from ..academic_config import resolve_program_meta, calculate_attendance_ia_marks, branch_filter_clause, departments_match
+    from ..academic_config import resolve_program_meta, calculate_attendance_ia_marks, branch_filter_clause, departments_match, holiday_department_filter_clause
 except (ImportError, ValueError):
     try:
-        from academic_config import resolve_program_meta, calculate_attendance_ia_marks, branch_filter_clause, departments_match
+        from academic_config import resolve_program_meta, calculate_attendance_ia_marks, branch_filter_clause, departments_match, holiday_department_filter_clause
     except (ImportError, ValueError):
+        def holiday_department_filter_clause(column, target_dept, db=None):
+            return column.isnot(None)
         def resolve_program_meta(branch=None, db=None):
             return {"duration_years": 4, "total_semesters": 8}
         def calculate_attendance_ia_marks(attendance_pct):
@@ -68,10 +86,10 @@ router = APIRouter(
     tags=["Student Self-Service Portal"]
 )
 
-def get_year_details(semester: int, branch: Optional[str] = None):
+def get_year_details(semester: int, branch: Optional[str] = None, db: Optional[Session] = None):
     sem = semester if semester and semester > 0 else 1
     year_num = (sem + 1) // 2
-    prog_meta = resolve_program_meta(branch)
+    prog_meta = resolve_program_meta(branch, db=db)
     total_years = prog_meta.get("duration_years", 4)
     total_sems = prog_meta.get("total_semesters", total_years * 2)
 
@@ -113,7 +131,7 @@ def get_student_metrics(
             detail="Student profile not linked to this authenticated account. Contact university administration."
         )
 
-    year_info = get_year_details(student.semester, student.branch)
+    year_info = get_year_details(student.semester, student.branch, db=db)
         
     # Get all logs for this student
     logs_query = db.query(models.AttendanceLog, models.AcademicSession).join(
@@ -145,8 +163,15 @@ def get_student_metrics(
         recovery_goal = 0
 
     today_str = today_ist_str()
-    today_holiday = db.query(models.Holiday).filter(models.Holiday.date == today_str).first()
-    upcoming_holidays = db.query(models.Holiday).filter(models.Holiday.date >= today_str).order_by(models.Holiday.date.asc()).limit(5).all()
+    today_holiday = db.query(models.Holiday).filter(
+        models.Holiday.date <= today_str,
+        func.coalesce(models.Holiday.end_date, models.Holiday.date) >= today_str,
+        holiday_department_filter_clause(models.Holiday.department, student.branch, db),
+    ).first()
+    upcoming_holidays = db.query(models.Holiday).filter(
+        func.coalesce(models.Holiday.end_date, models.Holiday.date) >= today_str,
+        holiday_department_filter_clause(models.Holiday.department, student.branch, db),
+    ).order_by(models.Holiday.date.asc()).limit(5).all()
 
     # 1. Day-Wise Attendance Grouping
     day_groups = defaultdict(list)
@@ -214,7 +239,7 @@ def get_student_metrics(
         s_present = sum(1 for l, sess in subj_logs if l.is_present)
         s_pct = round(s_present / s_total * 100, 1) if s_total > 0 else 0.0
 
-        for l, sess in subj_logs:
+        for _l, sess in subj_logs:
             accounted_session_ids.add(sess.id)
 
         conductors = list({
@@ -399,6 +424,10 @@ def submit_grievance(
     final_subject_name = payload.subject_name if payload and payload.subject_name else subject_name
     final_doc_url = payload.document_url if payload and payload.document_url else document_url
     final_doc_name = payload.document_name if payload and payload.document_name else document_name
+    if final_doc_url:
+        low_url = final_doc_url.strip().lower()
+        if not (low_url.startswith("https://") or low_url.startswith("http://") or low_url.startswith("data:image/") or low_url.startswith("/uploads/")):
+            raise HTTPException(status_code=400, detail="Unsupported document URL format.")
 
     student = db.query(models.StudentProfile).filter(models.StudentProfile.user_id == current_user.id).first()
     if not student:
@@ -478,11 +507,11 @@ def get_student_grievances(
     current_user: models.User = Depends(get_current_user)
 ):
     student = db.query(models.StudentProfile).filter(models.StudentProfile.user_id == current_user.id).first()
-    if not student:
-        roll_prefix = (current_user.email or "").split('@')[0].strip().upper()
-        student = db.query(models.StudentProfile).filter(models.StudentProfile.roll_number.ilike(roll_prefix)).first()
-        if student and student.user_id and student.user_id != current_user.id:
-            student = None
+    if not student and current_user.email:
+        roll_prefix = current_user.email.split('@')[0].strip().upper()
+        cand = db.query(models.StudentProfile).filter(func.upper(func.trim(models.StudentProfile.roll_number)) == roll_prefix).first()
+        if cand and cand.user_id is None and current_user.email.strip().lower() == f"{roll_prefix.lower()}@student.university.edu":
+            student = cand
     if not student:
         return []
     records = db.query(models.Grievance).filter(models.Grievance.student_id == student.id).order_by(models.Grievance.created_at.desc()).all()
@@ -512,7 +541,7 @@ def get_student_profile(
             detail="Student profile not linked to this authenticated account. Contact university administration."
         )
         
-    year_info = get_year_details(student.semester, student.branch)
+    year_info = get_year_details(student.semester, student.branch, db=db)
 
     # Calculate live attendance standing and telemetry for this student
     logs_query = db.query(models.AttendanceLog, models.AcademicSession).join(
@@ -599,10 +628,13 @@ def get_student_profile(
         "stage": year_info["stage"],
         "section": student.section or "A",
         "email": current_user.email,
-        "phone": student.phone if student.phone and student.phone.strip() else "None",
-        "emergency_contact": student.emergency_contact if student.emergency_contact and student.emergency_contact.strip() else "None",
-        "parent_email": student.parent_email if student.parent_email and student.parent_email.strip() else "None",
-        "parent_contact": student.emergency_contact or student.phone or student.parent_email or "None",
+        "phone": student.phone.strip() if student.phone and student.phone.strip() else "",
+        "emergency_contact": student.emergency_contact.strip() if student.emergency_contact and student.emergency_contact.strip() else "",
+        "parent_email": student.parent_email.strip() if student.parent_email and student.parent_email.strip() else "",
+        "parent_contact": (student.emergency_contact or student.phone or student.parent_email or "").strip(),
+        "alert_threshold": _get_student_alert_prefs(db, student.id, required_threshold)["alert_threshold"],
+        "email_alerts": _get_student_alert_prefs(db, student.id, required_threshold)["email_alerts"],
+        "sms_alerts": _get_student_alert_prefs(db, student.id, required_threshold)["sms_alerts"],
         "sub_batch": student.sub_batch or "A1",
         "mentor_name": student.mentor_name,
         "has_face_enrolled": bool(student.face_encoding),
@@ -648,6 +680,8 @@ def update_student_profile(
     
     # Update Email if changed
     if payload.email and payload.email.strip() and payload.email.strip().lower() != current_user.email.lower():
+        if not payload.current_password or not security.verify_password(payload.current_password, current_user.hashed_password):
+            raise HTTPException(status_code=401, detail="Current password is required to change your account email.")
         new_email = payload.email.strip().lower()
         existing_user = db.query(models.User).filter(func.lower(func.trim(models.User.email)) == new_email).first()
         if existing_user and existing_user.id != current_user.id:
@@ -681,11 +715,34 @@ def update_student_profile(
         
         current_user.hashed_password = security.get_password_hash(payload.new_password.strip())
         updated_fields.append("password")
-        
+
+    # Persist personal alert preferences (threshold, email_alerts, sms_alerts)
+    req_thresh = _get_required_threshold(db)
+    prefs = _get_student_alert_prefs(db, student.id, req_thresh)
+    prefs_changed = False
+    if payload.alert_threshold is not None:
+        prefs["alert_threshold"] = max(50, min(99, int(payload.alert_threshold)))
+        prefs_changed = True
+        updated_fields.append("alert_threshold")
+    if payload.email_alerts is not None:
+        prefs["email_alerts"] = bool(payload.email_alerts)
+        prefs_changed = True
+        updated_fields.append("email_alerts")
+    if payload.sms_alerts is not None:
+        prefs["sms_alerts"] = bool(payload.sms_alerts)
+        prefs_changed = True
+        updated_fields.append("sms_alerts")
+    if prefs_changed:
+        pref_row = db.query(models.SystemSetting).filter(models.SystemSetting.key == f"student_alert_prefs:{student.id}").first()
+        if pref_row:
+            pref_row.value = json.dumps(prefs)
+        else:
+            db.add(models.SystemSetting(key=f"student_alert_prefs:{student.id}", value=json.dumps(prefs)))
+
     db.commit()
     db.refresh(current_user)
     db.refresh(student)
-    
+
     return {
         "success": True,
         "message": f"Profile updated successfully ({', '.join(updated_fields) if updated_fields else 'no changes'}).",
@@ -700,7 +757,10 @@ def update_student_profile(
             "emergency_contact": student.emergency_contact or "",
             "parent_email": student.parent_email or "",
             "has_face_enrolled": bool(student.face_encoding),
-            "photo_thumbnail": student.photo_thumbnail
+            "photo_thumbnail": student.photo_thumbnail,
+            "alert_threshold": prefs["alert_threshold"],
+            "email_alerts": prefs["email_alerts"],
+            "sms_alerts": prefs["sms_alerts"],
         }
     }
 
@@ -722,11 +782,11 @@ def get_student_live_notifications(
         raise HTTPException(status_code=403, detail="Student authorization required.")
 
     student = db.query(models.StudentProfile).filter(models.StudentProfile.user_id == current_user.id).first()
-    if not student:
-        roll_prefix = (current_user.email or "").split('@')[0].strip().upper()
-        student = db.query(models.StudentProfile).filter(models.StudentProfile.roll_number.ilike(roll_prefix)).first()
-        if student and student.user_id and student.user_id != current_user.id:
-            student = None
+    if not student and current_user.email:
+        roll_prefix = current_user.email.split('@')[0].strip().upper()
+        cand = db.query(models.StudentProfile).filter(func.upper(func.trim(models.StudentProfile.roll_number)) == roll_prefix).first()
+        if cand and cand.user_id is None and current_user.email.strip().lower() == f"{roll_prefix.lower()}@student.university.edu":
+            student = cand
 
     if not student:
         return []
@@ -797,7 +857,7 @@ def get_student_live_notifications(
     # 4. Personal Defaulter / Low Attendance Alert (<75%)
     log_stats = db.query(
         func.count(models.AttendanceLog.id),
-        func.sum(case((models.AttendanceLog.is_present == True, 1), else_=0))
+        func.sum(case((models.AttendanceLog.is_present == True, 1), else_=0))  # noqa: E712
     ).filter(models.AttendanceLog.student_id == student.id).first()
     total_logs = log_stats[0] if log_stats else 0
     present_count = int(log_stats[1] or 0) if (log_stats and log_stats[1] is not None) else 0

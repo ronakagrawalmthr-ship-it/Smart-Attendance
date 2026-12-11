@@ -40,7 +40,7 @@ export default function TeacherSettingsPage() {
   const [showPasswords, setShowPasswords] = useState(false);
 
   // Preferences
-  const [preferredCamera, setPreferredCamera] = useState('front');
+  const [preferredCamera, setPreferredCamera] = useState('user');
   const [defaultDuration, setDefaultDuration] = useState('60');
 
   useEffect(() => {
@@ -55,7 +55,7 @@ export default function TeacherSettingsPage() {
         setLoading(true);
         const savedCam = localStorage.getItem('teacher_preferred_camera');
         const savedDur = localStorage.getItem('teacher_default_duration');
-        if (savedCam) setPreferredCamera(savedCam);
+        if (savedCam) setPreferredCamera(savedCam === 'front' ? 'user' : savedCam);
         if (savedDur) setDefaultDuration(savedDur);
 
         const res = await authFetchWithRetry(`${getApiBaseUrl()}/management/teacher/profile`, {}, { retries: 2, backoffMs: 350 });
@@ -66,7 +66,7 @@ export default function TeacherSettingsPage() {
           setDepartment(data.department || localStorage.getItem('teacher_department') || '');
           setEmployeeId(data.employee_id || '');
           setPhone(data.phone || '');
-          if (data.preferred_camera) setPreferredCamera(data.preferred_camera);
+          if (data.preferred_camera) setPreferredCamera(data.preferred_camera === 'front' ? 'user' : data.preferred_camera);
           if (data.default_duration) setDefaultDuration(String(data.default_duration));
         } else {
           // Fallback to localStorage
@@ -120,11 +120,6 @@ export default function TeacherSettingsPage() {
         payload.new_password = newPassword;
       }
 
-      if (typeof window !== 'undefined') {
-        localStorage.setItem('teacher_preferred_camera', preferredCamera);
-        localStorage.setItem('teacher_default_duration', defaultDuration);
-      }
-
       const res = await authFetch(`${getApiBaseUrl()}/management/teacher/profile`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
@@ -136,12 +131,17 @@ export default function TeacherSettingsPage() {
         throw new Error(err.detail || 'Failed to update teacher settings.');
       }
 
+      if (typeof window !== 'undefined') {
+        localStorage.setItem('teacher_preferred_camera', preferredCamera);
+        localStorage.setItem('teacher_default_duration', defaultDuration);
+      }
+
       setSuccessMessage('Faculty profile and settings updated successfully!');
       setCurrentPassword('');
       setNewPassword('');
       setConfirmPassword('');
       setTimeout(() => setSuccessMessage(null), 4000);
-    } catch (err: any) {
+    } catch (err) {
       setErrorMessage(formatApiError(err));
     } finally {
       setSaving(false);
@@ -347,7 +347,7 @@ export default function TeacherSettingsPage() {
                     onChange={(e) => setPreferredCamera(e.target.value)}
                     className="w-full px-3.5 py-2.5 rounded-xl bg-white border border-stone-200 text-stone-900 text-xs font-medium focus:outline-none focus:border-stone-400 transition"
                   >
-                    <option value="front">Front Facing / Webcam</option>
+                    <option value="user">Front Facing / Webcam</option>
                     <option value="environment">Back / External USB Camera</option>
                   </select>
                   <p className="text-[11px] text-stone-400 mt-1">Default camera used during classroom live face-scan mode.</p>
@@ -360,8 +360,11 @@ export default function TeacherSettingsPage() {
                     onChange={(e) => setDefaultDuration(e.target.value)}
                     className="w-full px-3.5 py-2.5 rounded-xl bg-white border border-stone-200 text-stone-900 text-xs font-medium focus:outline-none focus:border-stone-400 transition"
                   >
+                    <option value="40">40 Minutes (Short Period)</option>
+                    <option value="45">45 Minutes (Period)</option>
                     <option value="50">50 Minutes (Standard Period)</option>
                     <option value="60">60 Minutes (1 Hour Class)</option>
+                    <option value="90">90 Minutes (Extended Tutorial)</option>
                     <option value="120">120 Minutes (2 Hour Practical / Workshop)</option>
                   </select>
                   <p className="text-[11px] text-stone-400 mt-1">Pre-fills the duration when starting a new class session.</p>

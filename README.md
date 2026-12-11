@@ -152,14 +152,16 @@ npm run dev -- -p <port>
 
 ---
 
-## 🔐 Default Demo Credentials
+## 🔐 Initial Provisioning & Account Access
 
-| Role | Email / Identifier | Password | Default Scope |
-| :--- | :--- | :--- | :--- |
-| **Student** | `ronakagrawalmthr@gmail.com` *(or Roll: `2500650100111`)* | `student123` | Computer Science, Sem 3, Sec C |
-| **Teacher** | `teacher@gmail.com` | `teacher123` | CSE Department Faculty |
-| **HOD** | `hodcse@gmail.com` | `admin123` | Head of Computer Science |
-| **Administrator** | `spideronak@gmail.com` | `admin123` | University Registrar & Governance |
+Default demo passwords are no longer hardcoded for production deploys. Configure `DEFAULT_ADMIN_PASSWORD`, `DEFAULT_HOD_PASSWORD`, `DEFAULT_TEACHER_PASSWORD`, and `DEFAULT_STUDENT_PASSWORD` as secret environment variables (minimum 8 characters), or use OTP password recovery on any portal login screen.
+
+| Role | Email / Identifier | Default Scope |
+| :--- | :--- | :--- |
+| **Student** | `ronakagrawalmthr@gmail.com` *(or Roll: `2500650100111`)* | Computer Science, Sem 3, Sec C |
+| **Teacher** | `teacher@gmail.com` | CSE Department Faculty |
+| **HOD** | `hodcse@gmail.com` | Head of Computer Science |
+| **Administrator** | `spideronak@gmail.com` | University Registrar & Governance |
 
 ---
 

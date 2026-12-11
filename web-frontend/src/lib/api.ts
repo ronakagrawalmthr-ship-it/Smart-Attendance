@@ -33,7 +33,7 @@ export function warmUpCloudBackend(): void {
   const base = getApiBaseUrl();
   if (!base.includes('onrender.com')) return;
   _warmedUp = true;
-  fetch(`${base}/health`, { method: 'GET', mode: 'cors' }).catch(() => {});
+  fetch(`${base}/health`, { method: 'GET', mode: 'cors' }).catch(() => { });
 }
 
 export function getApiBaseUrl(): string {
@@ -79,7 +79,7 @@ export function getApiBaseUrl(): string {
             return cleaned;
           }
         }
-      } catch {}
+      } catch { }
     }
 
     // If accessed from another laptop/phone/tablet on LAN, prefer the active LAN host for port 8000
@@ -147,11 +147,116 @@ export const getWebMasterUrl = (path: string = '') => getPortalUrl(3000, path);
 
 export class ApiError extends Error {
   status: number;
-  data: any;
-  constructor(status: number, message: string, data?: any) {
+  data: unknown;
+  constructor(status: number, message: string, data?: unknown) {
     super(message);
     this.status = status;
     this.data = data;
+  }
+}
+
+function getRoleScopedAccessKey(): string {
+  if (typeof window === 'undefined') return 'token';
+  const path = (window.location?.pathname || '').toLowerCase();
+  if (path.startsWith('/admin')) return 'admin_token';
+  if (path.startsWith('/hod')) return 'hod_token';
+  if (path.startsWith('/student')) return 'student_token';
+  if (path.startsWith('/teacher')) return 'teacher_token';
+  return 'token';
+}
+
+function getRoleScopedToken(): string | null {
+  if (typeof window === 'undefined') return null;
+  const scopedKey = getRoleScopedAccessKey();
+  return (
+    localStorage.getItem(scopedKey) ||
+    localStorage.getItem('token') ||
+    localStorage.getItem('access_token')
+  );
+}
+
+let _webRefreshPromise: Promise<string | null> | null = null;
+
+async function refreshRoleScopedSession(): Promise<string | null> {
+  if (typeof window === 'undefined') return null;
+  if (_webRefreshPromise) return _webRefreshPromise;
+
+  _webRefreshPromise = (async () => {
+    const clearLegacyRefreshKeys = () => {
+      localStorage.removeItem('admin_refresh_token');
+      localStorage.removeItem('hod_refresh_token');
+      localStorage.removeItem('student_refresh_token');
+      localStorage.removeItem('teacher_refresh_token');
+      localStorage.removeItem('refresh_token');
+    };
+    const exchange = async (body: Record<string, string>): Promise<string | null> => {
+      const res = await fetch(`${getApiBaseUrl()}/auth/refresh`, {
+        method: 'POST',
+        credentials: 'include',
+        headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'XMLHttpRequest', 'ngrok-skip-browser-warning': 'true' },
+        body: JSON.stringify(body),
+      });
+      if (!res.ok) return null;
+      const data = await res.json();
+      return data?.access_token || null;
+    };
+    try {
+      // Preferred: httpOnly refresh cookie set by the backend at login/rotation.
+      let accessToken = await exchange({});
+      if (!accessToken) {
+        // Legacy migration: pre-cookie sessions still hold a refresh token in
+        // localStorage. Exchange it once (backend sets the cookie), then drop it.
+        const path = (window.location?.pathname || '').toLowerCase();
+        const refreshKey = path.startsWith('/admin')
+          ? 'admin_refresh_token'
+          : path.startsWith('/hod')
+            ? 'hod_refresh_token'
+            : path.startsWith('/student')
+              ? 'student_refresh_token'
+              : path.startsWith('/teacher')
+                ? 'teacher_refresh_token'
+                : 'refresh_token';
+        const rt = localStorage.getItem(refreshKey) || localStorage.getItem('refresh_token');
+        if (rt) accessToken = await exchange({ refresh_token: rt });
+      }
+      clearLegacyRefreshKeys();
+      if (accessToken) {
+        const accessKey = getRoleScopedAccessKey();
+        localStorage.setItem(accessKey, accessToken);
+        localStorage.setItem('token', accessToken);
+        return accessToken;
+      }
+      return null;
+    } catch {
+      return null;
+    } finally {
+      _webRefreshPromise = null;
+    }
+  })();
+  return _webRefreshPromise;
+}
+
+function purgeRoleScopedAuth(finalUrl: string) {
+  if (typeof window === 'undefined' || finalUrl.includes('/auth/')) return;
+  const path = (window.location?.pathname || '').toLowerCase();
+  if (path.startsWith('/admin')) {
+    localStorage.removeItem('admin_token');
+    localStorage.removeItem('admin_refresh_token');
+  } else if (path.startsWith('/hod')) {
+    localStorage.removeItem('hod_token');
+    localStorage.removeItem('hod_refresh_token');
+  } else if (path.startsWith('/student')) {
+    localStorage.removeItem('student_token');
+    localStorage.removeItem('student_refresh_token');
+  } else if (path.startsWith('/teacher')) {
+    localStorage.removeItem('teacher_token');
+    localStorage.removeItem('teacher_refresh_token');
+  }
+  localStorage.removeItem('token');
+  localStorage.removeItem('access_token');
+  localStorage.removeItem('refresh_token');
+  if (!path.includes('/login') && !path.includes('/register') && !path.includes('/forgot-password')) {
+    window.location.href = '/login';
   }
 }
 
@@ -159,38 +264,13 @@ export async function apiClient<T>(
   endpoint: string,
   options: RequestInit = {}
 ): Promise<T> {
-  const token = typeof window !== 'undefined' ? (localStorage.getItem('token') || localStorage.getItem('teacher_token') || localStorage.getItem('access_token')) : null;
-
-  const headers: Record<string, string> = {
-    ...(options.headers as Record<string, string>),
-  };
-
-  // Only set Content-Type to JSON if body is not FormData
-  if (!(options.body instanceof FormData) && !headers['Content-Type']) {
-    headers['Content-Type'] = 'application/json';
-  }
-
-  if (token && !headers['Authorization']) {
-    headers['Authorization'] = `Bearer ${token}`;
-  }
-
-  if (!headers['ngrok-skip-browser-warning']) {
-    headers['ngrok-skip-browser-warning'] = 'true';
-  }
-
-  let finalUrl = endpoint.startsWith('http') ? endpoint : `${getApiBaseUrl()}${endpoint}`;
-  if (typeof window !== 'undefined' && window.location?.hostname) {
-    const h = window.location.hostname;
-    if (h.includes('vercel.app')) {
-      finalUrl = finalUrl.replace(/^https?:\/\/(localhost|127\.0\.0\.1):8000/i, getApiBaseUrl()).replace(/^https?:\/\/[a-z0-9.-]+\.ngrok-free\.(dev|app)/i, getApiBaseUrl());
-    } else if (h !== 'localhost' && h !== '127.0.0.1') {
-      finalUrl = finalUrl.replace(/https?:\/\/(localhost|127\.0\.0\.1):8000/g, getApiBaseUrl());
-    }
-  }
-
-  const response = await fetch(finalUrl, {
+  const url = endpoint.startsWith('http') ? endpoint : `${getApiBaseUrl()}${endpoint}`;
+  const response = await authFetch(url, {
     ...options,
-    headers,
+    headers: {
+      ...(!(options.body instanceof FormData) ? { 'Content-Type': 'application/json' } : {}),
+      ...(options.headers as Record<string, string>),
+    },
   });
 
   if (!response.ok) {
@@ -208,14 +288,7 @@ export async function apiClient<T>(
 }
 
 export async function authFetch(url: string, options: RequestInit = {}): Promise<Response> {
-  const token = typeof window !== 'undefined'
-    ? (localStorage.getItem('token') ||
-       localStorage.getItem('teacher_token') ||
-       localStorage.getItem('hod_token') ||
-       localStorage.getItem('admin_token') ||
-       localStorage.getItem('student_token') ||
-       localStorage.getItem('access_token'))
-    : null;
+  const token = getRoleScopedToken();
   const headers = new Headers(options.headers || {});
   if (token && !headers.has('Authorization')) {
     headers.set('Authorization', `Bearer ${token}`);
@@ -234,7 +307,18 @@ export async function authFetch(url: string, options: RequestInit = {}): Promise
     }
   }
 
-  return fetch(finalUrl, { ...options, headers });
+  let res = await fetch(finalUrl, { ...options, credentials: options.credentials ?? 'include', headers });
+  if (res.status === 401 && typeof window !== 'undefined' && !finalUrl.includes('/auth/')) {
+    const refreshed = await refreshRoleScopedSession();
+    if (refreshed) {
+      headers.set('Authorization', `Bearer ${refreshed}`);
+      res = await fetch(finalUrl, { ...options, credentials: options.credentials ?? 'include', headers });
+    }
+  }
+  if (res.status === 401) {
+    purgeRoleScopedAuth(finalUrl);
+  }
+  return res;
 }
 
 export interface RetryOptions {
@@ -243,7 +327,7 @@ export interface RetryOptions {
   backoffMs?: number;
   delayMs?: number;
   retryOnStatus?: number[];
-  onRetry?: (attempt: number, error: any) => void;
+  onRetry?: (attempt: number, error: unknown) => void;
 }
 
 export async function authFetchWithRetry(
@@ -257,11 +341,12 @@ export async function authFetchWithRetry(
   const retryOnStatus = retryOptions.retryOnStatus ?? [502, 503, 504];
   const onRetry = retryOptions.onRetry;
 
-  let lastError: any = null;
+  let lastError: unknown = null;
   for (let attempt = 0; attempt <= retries; attempt++) {
     try {
-      const reqOptions = !options.signal && typeof AbortSignal !== 'undefined' && typeof (AbortSignal as any).timeout === 'function'
-        ? { ...options, signal: (AbortSignal as any).timeout(isCloud ? 25000 : 12000) }
+      const timeoutFn = (AbortSignal as unknown as { timeout?: (ms: number) => AbortSignal }).timeout;
+      const reqOptions = !options.signal && typeof AbortSignal !== 'undefined' && typeof timeoutFn === 'function'
+        ? { ...options, signal: timeoutFn(isCloud ? 25000 : 12000) }
         : options;
       const res = await authFetch(url, reqOptions);
       if (retryOnStatus.includes(res.status) && attempt < retries) {
@@ -271,7 +356,7 @@ export async function authFetchWithRetry(
         continue;
       }
       return res;
-    } catch (err: any) {
+    } catch (err) {
       lastError = err;
       if (attempt < retries) {
         const delay = Math.min(8000, backoffMs * Math.pow(1.6, attempt));
@@ -283,15 +368,15 @@ export async function authFetchWithRetry(
   throw lastError || new Error(`Network request failed after ${retries} retries`);
 }
 
-export function isNetworkError(error: any): boolean {
+export function isNetworkError(error: unknown): boolean {
   if (!error) return false;
-  const msg = String(error.message || error).toLowerCase();
+  const msg = String((error as { message?: unknown }).message || error).toLowerCase();
   return msg.includes('fetch') || msg.includes('network') || msg.includes('failed') || msg.includes('connection');
 }
 
-export function formatApiError(err: any): string {
+export function formatApiError(err: unknown): string {
   if (!err) return 'An unexpected error occurred. Please try again.';
-  const msg = String(err.message || err.detail || err);
+  const msg = String((err as { message?: unknown }).message || (err as { detail?: unknown }).detail || err);
   if (isNetworkError(err) || msg.includes('Failed to fetch') || msg.includes('Network request failed') || msg.includes('Load failed')) {
     return 'Campus Server Unreachable: Please ensure the attendance backend service is running or check network connection.';
   }

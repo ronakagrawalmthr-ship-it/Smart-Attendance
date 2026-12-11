@@ -1,9 +1,9 @@
-from fastapi import APIRouter, Depends, HTTPException, status, Request
+from fastapi import APIRouter, Depends, HTTPException, Request
 from sqlalchemy.orm import Session
 from sqlalchemy import func
 from pydantic import BaseModel
 from typing import Optional, List
-from datetime import datetime, timedelta, date
+from datetime import datetime, timedelta
 
 try:
     from .. import models, database
@@ -15,7 +15,7 @@ try:
 except (ImportError, ValueError):
     import models, database
     from routers.auth import get_current_user, get_current_user_optional
-    from services.push_notification_service import notify_user_id, send_expo_push_batch
+    from services.push_notification_service import notify_user_id
     from services.special_days import observances_in_range
     from services.live_calendar import fetch_live_today
     try:
@@ -254,7 +254,7 @@ def get_recent_notifications(
                     func.count(models.AttendanceLog.id),
                 ).filter(
                     models.AttendanceLog.session_id.in_(sess_ids),
-                    models.AttendanceLog.is_present == True,
+                    models.AttendanceLog.is_present == True,  # noqa: E712
                 ).group_by(models.AttendanceLog.session_id).all()
                 present_map = {sid: c for sid, c in rows}
             for s in sessions:

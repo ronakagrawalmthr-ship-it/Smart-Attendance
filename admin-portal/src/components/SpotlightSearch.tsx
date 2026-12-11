@@ -52,6 +52,25 @@ export default function SpotlightSearch({ isOpen: propIsOpen, onClose: propOnClo
   const [loading, setLoading] = useState(false);
   const [results, setResults] = useState<SearchItem[]>(DEFAULT_COMMANDS);
   const [selectedIndex, setSelectedIndex] = useState(0);
+const [prevIsOpen, setPrevIsOpen] = useState(isOpen);
+if (isOpen !== prevIsOpen) {
+  setPrevIsOpen(isOpen);
+  if (isOpen) {
+    setSelectedIndex(0);
+  } else {
+    setQuery('');
+    setResults(DEFAULT_COMMANDS);
+  }
+}
+const [prevSpotQuery, setPrevSpotQuery] = useState(query);
+if (query !== prevSpotQuery) {
+  setPrevSpotQuery(query);
+  if (!query.trim()) {
+    setResults(DEFAULT_COMMANDS);
+    setLoading(false);
+    setSelectedIndex(0);
+  }
+}
 
   const inputRef = useRef<HTMLInputElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
@@ -109,20 +128,13 @@ export default function SpotlightSearch({ isOpen: propIsOpen, onClose: propOnClo
   // Focus input when opened
   useEffect(() => {
     if (isOpen) {
-      setSelectedIndex(0);
       setTimeout(() => inputRef.current?.focus(), 60);
-    } else {
-      setQuery('');
-      setResults(DEFAULT_COMMANDS);
     }
   }, [isOpen]);
 
   // Live database query
   useEffect(() => {
     if (!query.trim()) {
-      setResults(DEFAULT_COMMANDS);
-      setLoading(false);
-      setSelectedIndex(0);
       return;
     }
 
@@ -215,7 +227,7 @@ export default function SpotlightSearch({ isOpen: propIsOpen, onClose: propOnClo
   if (!isOpen) return null;
 
   return (
-    <div className="fixed inset-0 z-50 flex items-start justify-center pt-16 sm:pt-24 px-4">
+    <div className="fixed inset-0 z-50 flex items-start justify-center pt-[max(2.75rem,env(safe-area-inset-top))] sm:pt-20 px-3 sm:px-4">
       {/* Backdrop with creamy glass blur */}
       <div 
         className="fixed inset-0 bg-stone-900/35 backdrop-blur-sm transition-opacity"
@@ -223,7 +235,7 @@ export default function SpotlightSearch({ isOpen: propIsOpen, onClose: propOnClo
       />
 
           {/* Modal Card */}
-          <div className="relative w-full max-w-2xl rounded-3xl bg-white/95 backdrop-blur-2xl border border-stone-200/80 shadow-[0_25px_60px_-15px_rgba(0,0,0,0.3)] overflow-hidden z-10">
+          <div className="relative w-full max-w-2xl rounded-3xl bg-white/95 backdrop-blur-2xl border border-stone-200/80 shadow-[0_25px_60px_-15px_rgba(0,0,0,0.3)] overflow-hidden z-10 flex flex-col max-h-[calc(100dvh-3.75rem)]">
             {/* Search Input Bar */}
             <div className="flex items-center space-x-3 px-5 py-4 border-b border-stone-100">
               <Search className="h-5 w-5 text-indigo-600 shrink-0" />
@@ -251,7 +263,7 @@ export default function SpotlightSearch({ isOpen: propIsOpen, onClose: propOnClo
             </div>
 
             {/* Results List */}
-            <div ref={listRef} className="max-h-[60vh] overflow-y-auto p-2.5 space-y-1">
+            <div ref={listRef} className="flex-1 min-h-0 max-h-[60dvh] overflow-y-auto p-2.5 space-y-1">
               {results.length > 0 ? (
                 results.map((item, idx) => {
                   const isSelected = idx === selectedIndex;

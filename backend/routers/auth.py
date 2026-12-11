@@ -1,8 +1,8 @@
 import re
 import secrets
-import random
 from datetime import datetime, timedelta
-from fastapi import APIRouter, Depends, HTTPException, status, Request, BackgroundTasks
+from fastapi import APIRouter, Depends, HTTPException, status, Request
+from fastapi.responses import JSONResponse
 from fastapi.security import OAuth2PasswordBearer, OAuth2PasswordRequestForm
 try:
     from ..limiter import limiter
@@ -11,7 +11,6 @@ except (ImportError, ValueError):
 
 import os
 from sqlalchemy.orm import Session
-from jose import JWTError, jwt
 from pydantic import BaseModel
 from typing import Optional, Tuple
 from sqlalchemy import func
@@ -21,7 +20,7 @@ try:
     from ..time_utils import now_ist_naive, now_ist
     from ..services.email_service import send_system_email
 except (ImportError, ValueError):
-    import models, schemas, security, database
+    import models, security, database
     try:
         from services.email_service import send_system_email
     except (ImportError, ValueError):
@@ -50,19 +49,108 @@ router = APIRouter(
 
 oauth2_scheme = OAuth2PasswordBearer(tokenUrl="auth/token")
 
+def _is_token_revoked(payload: dict, db: Session) -> bool:
+    jti = payload.get("jti")
+    if jti:
+        if db.query(models.RevokedToken.id).filter(models.RevokedToken.jti == jti).first() is not None:
+            return True
+    fam = payload.get("fam")
+    if fam:
+        # Family marker row ("fam:<id>") revokes every token in the session family.
+        return db.query(models.RevokedToken.id).filter(models.RevokedToken.jti == f"fam:{fam}").first() is not None
+    return False
+
+
+def _revoke_decoded_token(payload: Optional[dict], db: Session) -> None:
+    if not payload or not payload.get("jti"):
+        return
+    jti = str(payload["jti"])
+    if db.query(models.RevokedToken.id).filter(models.RevokedToken.jti == jti).first():
+        return
+    exp_val = payload.get("exp")
+    exp_dt = None
+    if isinstance(exp_val, (int, float)):
+        exp_dt = datetime.fromtimestamp(exp_val)
+    db.add(models.RevokedToken(jti=jti, user_id=payload.get("id"), expires_at=exp_dt))
+
+
+def _revoke_token_family(payload: Optional[dict], db: Session) -> None:
+    """Revoke every token sharing the payload's family (refresh-reuse containment)."""
+    if not payload or not payload.get("fam"):
+        return
+    marker = f"fam:{payload['fam']}"
+    if db.query(models.RevokedToken.id).filter(models.RevokedToken.jti == marker).first():
+        return
+    exp_val = payload.get("exp")
+    exp_dt = datetime.fromtimestamp(exp_val) if isinstance(exp_val, (int, float)) else now_ist_naive() + timedelta(days=security.REFRESH_TOKEN_EXPIRE_DAYS)
+    db.add(models.RevokedToken(jti=marker, user_id=payload.get("id"), expires_at=exp_dt))
+
+
+def _refresh_cookie_options() -> dict:
+    """httpOnly refresh cookie options.
+
+    Web portals are cross-origin in production (Vercel <-> Render), so the
+    cookie needs SameSite=None + Secure there; on localhost dev origins are
+    same-site, where Lax without Secure is the correct, debuggable choice.
+    The mobile app ignores cookies and uses the JSON body token as before.
+    """
+    env = os.getenv("ENVIRONMENT", "production").lower()
+    is_local = env in ("development", "dev", "local", "test")
+    return {
+        "httponly": True,
+        "secure": not is_local,
+        "samesite": "lax" if is_local else "none",
+        "path": "/",
+        "max_age": security.REFRESH_TOKEN_EXPIRE_DAYS * 24 * 3600,
+    }
+
+
+def _set_refresh_cookie(response: JSONResponse, refresh_token: str) -> None:
+    response.set_cookie(key="refresh_token", value=refresh_token, **_refresh_cookie_options())
+
+
+def _clear_refresh_cookie(response: JSONResponse) -> None:
+    opts = _refresh_cookie_options()
+    opts.pop("max_age", None)
+    response.delete_cookie(key="refresh_token", **opts)
+
+
+def _check_account_lockout(user: models.User, db: Session) -> None:
+    locked_until = getattr(user, "locked_until", None)
+    if locked_until and locked_until > now_ist_naive():
+        remaining_mins = max(1, int((locked_until - now_ist_naive()).total_seconds() // 60) + 1)
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail=f"Account temporarily locked due to repeated failed sign-ins. Try again in {remaining_mins} minute(s) or reset your password.",
+        )
+
+
+def _record_failed_login(user: models.User, db: Session) -> None:
+    attempts = int(getattr(user, "failed_login_attempts", 0) or 0) + 1
+    user.failed_login_attempts = attempts
+    if attempts >= 5:
+        user.locked_until = now_ist_naive() + timedelta(minutes=15)
+    db.commit()
+
+
+def _clear_failed_logins(user: models.User, db: Session) -> None:
+    if getattr(user, "failed_login_attempts", 0) or getattr(user, "locked_until", None):
+        user.failed_login_attempts = 0
+        user.locked_until = None
+        db.commit()
+
+
 def get_current_user(token: str = Depends(oauth2_scheme), db: Session = Depends(database.get_db)):
     credentials_exception = HTTPException(
         status_code=status.HTTP_401_UNAUTHORIZED,
         detail="Could not validate credentials or token expired",
         headers={"WWW-Authenticate": "Bearer"},
     )
-    try:
-        # Strict signature and expiration verification
-        payload = jwt.decode(token, security.SECRET_KEY, algorithms=[security.ALGORITHM])
-    except JWTError:
+    payload = security.decode_access_token(token)
+    if not payload:
         raise credentials_exception
 
-    if payload.get("type") not in (None, "access"):
+    if payload.get("type") not in (None, "access") or _is_token_revoked(payload, db):
         raise credentials_exception
 
     email: str = payload.get("sub")
@@ -82,12 +170,12 @@ def get_current_user_optional(request: Request, db: Session = Depends(database.g
     if not token or token in ("null", "undefined"):
         return None
     try:
-        payload = jwt.decode(token, security.SECRET_KEY, algorithms=[security.ALGORITHM])
-        if payload.get("type") not in (None, "access"):
+        payload = security.decode_access_token(token)
+        if not payload or payload.get("type") not in (None, "access") or _is_token_revoked(payload, db):
             return None
         email = payload.get("sub")
         if email:
-            return db.query(models.User).filter(models.User.email == email, models.User.is_active == True).first()
+            return db.query(models.User).filter(models.User.email == email, models.User.is_active == True).first()  # noqa: E712
     except Exception:
         pass
     return None
@@ -142,9 +230,18 @@ def verify_user_password(plain_password: str, user: models.User, db: Session = N
     if not plain_password:
         return False
 
-    # Zero backdoor policy: Strictly verify against stored bcrypt hash
-    if user.hashed_password and security.verify_password(plain_password, user.hashed_password):
-        return True
+    # Verify against stored hash (Argon2id for new hashes, legacy bcrypt still
+    # accepted) and transparently upgrade legacy hashes on successful login.
+    if user.hashed_password:
+        valid, upgraded_hash = security.verify_password_and_update(plain_password, user.hashed_password)
+        if valid:
+            if upgraded_hash and db is not None:
+                try:
+                    user.hashed_password = upgraded_hash
+                    db.commit()
+                except Exception:
+                    db.rollback()
+            return True
 
     return False
 
@@ -152,7 +249,11 @@ def verify_user_password(plain_password: str, user: models.User, db: Session = N
 @limiter.limit("120/minute")
 def login_for_access_token(request: Request, form_data: OAuth2PasswordRequestForm = Depends(), db: Session = Depends(database.get_db)):
     user = resolve_user(form_data.username, db)
+    if user:
+        _check_account_lockout(user, db)
     if not user or not verify_user_password(form_data.password, user, db):
+        if user:
+            _record_failed_login(user, db)
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Incorrect username or password",
@@ -163,21 +264,20 @@ def login_for_access_token(request: Request, form_data: OAuth2PasswordRequestFor
             status_code=status.HTTP_403_FORBIDDEN,
             detail="This account has been deactivated. Contact your institution administrator.",
         )
+    _clear_failed_logins(user, db)
     
-    access_token_expires = timedelta(minutes=security.ACCESS_TOKEN_EXPIRE_MINUTES)
-    access_token = security.create_access_token(
-        data={"sub": user.email, "role": user.role.value, "id": user.id}, expires_delta=access_token_expires
-    )
-    refresh_token = security.create_refresh_token(
-        data={"sub": user.email, "role": user.role.value, "id": user.id}
+    access_token, refresh_token = security.create_token_pair(
+        {"sub": user.email, "role": user.role.value, "id": user.id}
     )
     
-    return {
-        "access_token": access_token, 
+    response = JSONResponse({
+        "access_token": access_token,
         "refresh_token": refresh_token,
-        "token_type": "bearer", 
+        "token_type": "bearer",
         "user": {"email": user.email, "role": user.role.value}
-    }
+    })
+    _set_refresh_cookie(response, refresh_token)
+    return response
 
 @router.post("/login")
 @limiter.limit("120/minute")
@@ -219,7 +319,9 @@ async def login_json(request: Request, db: Session = Depends(database.get_db)):
             detail="No account found matching this roll number or email. If you are a new student, please complete registration first.",
             headers={"WWW-Authenticate": "Bearer"},
         )
+    _check_account_lockout(user, db)
     if not verify_user_password(pwd, user, db):
+        _record_failed_login(user, db)
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Incorrect password. Please verify your credentials or use Forgot Password.",
@@ -230,13 +332,10 @@ async def login_json(request: Request, db: Session = Depends(database.get_db)):
             status_code=status.HTTP_403_FORBIDDEN,
             detail="This account has been deactivated. Contact your institution administrator.",
         )
+    _clear_failed_logins(user, db)
         
-    access_token_expires = timedelta(minutes=security.ACCESS_TOKEN_EXPIRE_MINUTES)
-    access_token = security.create_access_token(
-        data={"sub": user.email, "role": user.role.value, "id": user.id}, expires_delta=access_token_expires
-    )
-    refresh_token = security.create_refresh_token(
-        data={"sub": user.email, "role": user.role.value, "id": user.id}
+    access_token, refresh_token = security.create_token_pair(
+        {"sub": user.email, "role": user.role.value, "id": user.id}
     )
     
     user_name = None
@@ -259,35 +358,66 @@ async def login_json(request: Request, db: Session = Depends(database.get_db)):
             user_name = user.email.split("@")[0].replace(".", " ").title()
         user_dept = "Institutional Administration"
 
-    return {
-        "access_token": access_token, 
+    response = JSONResponse({
+        "access_token": access_token,
         "refresh_token": refresh_token,
-        "token_type": "bearer", 
+        "token_type": "bearer",
         "user": {
-            "id": user.id, 
-            "email": user.email, 
+            "id": user.id,
+            "email": user.email,
             "role": user.role.value,
             "full_name": user_name,
             "department": user_dept,
             "roll_number": roll_number,
             "semester": semester
         }
-    }
+    })
+    _set_refresh_cookie(response, refresh_token)
+    return response
 
 class RefreshTokenRequest(BaseModel):
-    refresh_token: str
+    refresh_token: Optional[str] = None
 
 @router.post("/refresh")
 @limiter.limit("20/minute")
 def refresh_access_token(request: Request, payload: RefreshTokenRequest, db: Session = Depends(database.get_db)):
     """
     Exchanges a valid 7-day refresh token for a fresh access token and rotated refresh token.
+    Revokes the consumed refresh token JTI to prevent replay attacks.
     """
-    decoded = security.decode_access_token(payload.refresh_token)
+    raw_refresh_token = payload.refresh_token if payload else None
+    if not raw_refresh_token:
+        # Cookie path (web portals): the refresh token lives in an httpOnly
+        # cookie. Require the custom X-Requested-With header as the CSRF
+        # defense — cross-origin forms cannot set custom headers, and CORS
+        # preflight would block the attempt before any state changes.
+        raw_refresh_token = request.cookies.get("refresh_token")
+        if raw_refresh_token and request.headers.get("x-requested-with") != "XMLHttpRequest":
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Cookie-based refresh requires the X-Requested-With header",
+            )
+    if not raw_refresh_token:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid, expired, or revoked refresh token",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+    decoded = security.decode_access_token(raw_refresh_token)
     if not decoded or decoded.get("type") != "refresh":
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Invalid or expired refresh token",
+            detail="Invalid, expired, or revoked refresh token",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+    if _is_token_revoked(decoded, db):
+        # Reuse of a rotated/revoked refresh token signals possible theft:
+        # revoke the whole token family so the attacker's copy dies too (ASVS 10.4.5).
+        _revoke_token_family(decoded, db)
+        db.commit()
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid, expired, or revoked refresh token",
             headers={"WWW-Authenticate": "Bearer"},
         )
     email = decoded.get("sub")
@@ -298,17 +428,50 @@ def refresh_access_token(request: Request, payload: RefreshTokenRequest, db: Ses
             detail="Account is inactive or not found",
             headers={"WWW-Authenticate": "Bearer"},
         )
-    new_access_token = security.create_access_token(
-        data={"sub": user.email, "role": user.role.value, "id": user.id}
+    _revoke_decoded_token(decoded, db)
+    new_access_token, new_refresh_token = security.create_token_pair(
+        {"sub": user.email, "role": user.role.value, "id": user.id},
+        family=decoded.get("fam"),
     )
-    new_refresh_token = security.create_refresh_token(
-        data={"sub": user.email, "role": user.role.value, "id": user.id}
-    )
-    return {
+    db.commit()
+    response = JSONResponse({
         "access_token": new_access_token,
         "refresh_token": new_refresh_token,
         "token_type": "bearer"
-    }
+    })
+    _set_refresh_cookie(response, new_refresh_token)
+    return response
+
+
+class LogoutRequest(BaseModel):
+    refresh_token: Optional[str] = None
+
+
+@router.post("/logout")
+def logout_revoke_tokens(
+    request: Request,
+    payload: Optional[LogoutRequest] = None,
+    db: Session = Depends(database.get_db),
+):
+    """Revokes current access token and optional refresh token via JTI blacklist."""
+    auth_header = request.headers.get("Authorization")
+    if auth_header and auth_header.startswith("Bearer "):
+        acc_decoded = security.decode_access_token(auth_header.split(" ")[1].strip())
+        _revoke_decoded_token(acc_decoded, db)
+    if payload and payload.refresh_token:
+        ref_decoded = security.decode_access_token(payload.refresh_token)
+        _revoke_decoded_token(ref_decoded, db)
+        _revoke_token_family(ref_decoded, db)
+    else:
+        cookie_token = request.cookies.get("refresh_token")
+        if cookie_token:
+            ref_decoded = security.decode_access_token(cookie_token)
+            _revoke_decoded_token(ref_decoded, db)
+            _revoke_token_family(ref_decoded, db)
+    db.commit()
+    response = JSONResponse({"success": True, "message": "Session tokens revoked cleanly."})
+    _clear_refresh_cookie(response)
+    return response
 
 class ForgotPasswordRequest(BaseModel):
     identifier: Optional[str] = None  # Email or Roll number
@@ -395,7 +558,7 @@ def forgot_password(
     db.query(models.EmailVerificationOTP).filter(
         models.EmailVerificationOTP.email == clean_email,
         models.EmailVerificationOTP.purpose == "password_reset",
-        models.EmailVerificationOTP.is_verified == False
+        models.EmailVerificationOTP.is_verified == False  # noqa: E712
     ).delete()
 
     otp = f"{secrets.randbelow(900000) + 100000}"
@@ -438,7 +601,6 @@ def reset_password(
     if not target_id:
         raise HTTPException(status_code=400, detail="Email or roll number is required.")
 
-    clean_id = target_id.lower()
     user = resolve_user(target_id, db)
     if not user:
         raise HTTPException(status_code=404, detail="User account not found.")
@@ -450,7 +612,7 @@ def reset_password(
     otp_record = db.query(models.EmailVerificationOTP).filter(
         models.EmailVerificationOTP.email == clean_email,
         models.EmailVerificationOTP.purpose == "password_reset",
-        models.EmailVerificationOTP.is_verified == False,
+        models.EmailVerificationOTP.is_verified == False,  # noqa: E712
         models.EmailVerificationOTP.expires_at >= now_dt
     ).order_by(models.EmailVerificationOTP.id.desc()).first()
 
@@ -461,6 +623,8 @@ def reset_password(
         raise HTTPException(status_code=400, detail="New password must be at least 8 characters long.")
 
     user.hashed_password = security.get_password_hash(payload.new_password.strip())
+    user.failed_login_attempts = 0
+    user.locked_until = None
     otp_record.is_verified = True
     db.commit()
         
@@ -562,20 +726,27 @@ def send_verification_otp(
     if not re.match(email_regex, clean_email):
         raise HTTPException(status_code=400, detail="Please provide a valid email address.")
 
+    cleanup_expired_otps(db)
+    # Only allow recognized non-privileged OTP purposes
+    req_purpose = (payload.purpose or "registration").strip().lower()
+    if req_purpose not in ("registration", "password_reset", "email_verification"):
+        req_purpose = "registration"
+
     # Generate 6-digit secure numeric code
     otp_code = str(secrets.randbelow(900000) + 100000)
     expiry = now_ist_naive() + timedelta(minutes=10)
 
-    # Invalidate previous unverified OTPs for this email
+    # Invalidate previous unverified OTPs for this email & purpose
     db.query(models.EmailVerificationOTP).filter(
         models.EmailVerificationOTP.email == clean_email,
-        models.EmailVerificationOTP.is_verified == False
+        models.EmailVerificationOTP.purpose == req_purpose,
+        models.EmailVerificationOTP.is_verified == False  # noqa: E712
     ).delete()
 
     otp_record = models.EmailVerificationOTP(
         email=clean_email,
         otp_code=otp_code,
-        purpose=payload.purpose or "registration",
+        purpose=req_purpose,
         expires_at=expiry,
         is_verified=False
     )
@@ -642,17 +813,19 @@ def verify_otp_and_set_password(
     Verifies the email OTP, creates/activates the verified account, and sets the secure password.
     Blocks any fake unverified registrations.
     """
+    cleanup_expired_otps(db)
     clean_email = payload.email.strip().lower()
     clean_otp = payload.otp.strip()
 
     if len(payload.password) < 8:
         raise HTTPException(status_code=400, detail="Password must be at least 8 characters long.")
 
-    # 1. Look up valid unverified OTP
+    # 1. Look up valid unverified registration OTP (must match registration purpose)
     otp_record = db.query(models.EmailVerificationOTP).filter(
         models.EmailVerificationOTP.email == clean_email,
         models.EmailVerificationOTP.otp_code == clean_otp,
-        models.EmailVerificationOTP.is_verified == False,
+        models.EmailVerificationOTP.purpose.in_(("registration", "email_verification")),
+        models.EmailVerificationOTP.is_verified == False,  # noqa: E712
         models.EmailVerificationOTP.expires_at >= now_ist_naive()
     ).order_by(models.EmailVerificationOTP.id.desc()).first()
 
@@ -662,14 +835,8 @@ def verify_otp_and_set_password(
     # 2. Mark OTP as verified
     otp_record.is_verified = True
 
-    # 3. Resolve role enum
-    target_role_str = (payload.role or "student").lower()
-    try:
-        role_enum = models.RoleEnum(target_role_str)
-    except Exception:
-        role_enum = models.RoleEnum.student
-
-    # 4. Find existing User or create new verified User
+    # 3. SECURITY: Public OTP self-registration is strictly limited to student accounts.
+    # Staff/HOD/Admin accounts must never be self-provisioned via public OTP.
     user = db.query(models.User).filter(func.lower(models.User.email) == clean_email).first()
     hashed = security.get_password_hash(payload.password)
 
@@ -677,11 +844,19 @@ def verify_otp_and_set_password(
         user.hashed_password = hashed
         user.is_verified = True
         user.is_active = True
+        user.failed_login_attempts = 0
+        user.locked_until = None
     else:
+        requested_role = (payload.role or "student").strip().lower()
+        if requested_role in ("admin", "hod", "teacher"):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Privileged roles (Admin/HOD/Teacher) cannot be self-registered via public OTP.",
+            )
         user = models.User(
             email=clean_email,
             hashed_password=hashed,
-            role=role_enum,
+            role=models.RoleEnum.student,
             is_active=True,
             is_verified=True
         )
@@ -689,41 +864,29 @@ def verify_otp_and_set_password(
         db.commit()
         db.refresh(user)
 
-    # 5. Link Student Profile if student
-    if role_enum == models.RoleEnum.student:
+    # 4. Link Student Profile ONLY if user is a student
+    if user.role == models.RoleEnum.student:
         roll = (payload.roll_number or clean_email.split("@")[0]).strip().upper()
         st_prof = db.query(models.StudentProfile).filter(models.StudentProfile.user_id == user.id).first()
         if not st_prof:
-            st_prof = models.StudentProfile(
-                user_id=user.id,
-                full_name=payload.full_name or clean_email.split("@")[0].title(),
-                roll_number=roll,
-                branch=payload.branch or "CSE",
-                semester=payload.semester or 1,
-                section=(payload.section or "A").upper()
-            )
-            db.add(st_prof)
+            st_prof = db.query(models.StudentProfile).filter(func.upper(func.trim(models.StudentProfile.roll_number)) == roll).first()
+            if not st_prof:
+                st_prof = models.StudentProfile(
+                    user_id=user.id,
+                    full_name=payload.full_name or clean_email.split("@")[0].title(),
+                    roll_number=roll,
+                    branch=payload.branch or "CSE",
+                    semester=payload.semester or 1,
+                    section=(payload.section or "A").upper()
+                )
+                db.add(st_prof)
         else:
             if payload.full_name:
                 st_prof.full_name = payload.full_name
             if payload.branch:
                 st_prof.branch = payload.branch
 
-    # 6. Link Teacher Profile if faculty/hod
-    elif role_enum in [models.RoleEnum.teacher, models.RoleEnum.hod]:
-        tp = db.query(models.TeacherProfile).filter(models.TeacherProfile.user_id == user.id).first()
-        if not tp:
-            tp = models.TeacherProfile(
-                user_id=user.id,
-                full_name=payload.full_name or clean_email.split("@")[0].title(),
-                department=payload.branch or "CSE"
-            )
-            db.add(tp)
-        else:
-            if payload.full_name:
-                tp.full_name = payload.full_name
-
-    # 7. Audit Log
+    # 5. Audit Log
     audit = models.AuditLog(
         user_id=user.id,
         action=f"User {clean_email} completed email OTP verification and configured password.",
@@ -732,15 +895,16 @@ def verify_otp_and_set_password(
     db.add(audit)
     db.commit()
 
-    # 8. Issue immediate login access token
-    access_token = security.create_access_token(
-        data={"sub": user.email, "role": user.role.value, "user_id": user.id}
+    # 6. Issue immediate login access + refresh tokens with standard id claim
+    access_token, refresh_token = security.create_token_pair(
+        {"sub": user.email, "role": user.role.value, "id": user.id}
     )
 
-    return {
+    response = JSONResponse({
         "success": True,
         "message": "Email verified! Your account is ready.",
         "access_token": access_token,
+        "refresh_token": refresh_token,
         "token_type": "bearer",
         "user": {
             "id": user.id,
@@ -748,4 +912,6 @@ def verify_otp_and_set_password(
             "role": user.role.value,
             "is_verified": user.is_verified
         }
-    }
+    })
+    _set_refresh_cookie(response, refresh_token)
+    return response

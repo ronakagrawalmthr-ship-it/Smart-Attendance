@@ -28,6 +28,7 @@ import AppleSelect from '@/components/AppleSelect';
 
 export default function HODStudentRosterPage() {
   const [loading, setLoading] = useState(true);
+  const [fetchError, setFetchError] = useState<string | null>(null);
   const [students, setStudents] = useState<any[]>([]);
   const [searchQuery, setSearchQuery] = useState('');
 
@@ -37,7 +38,7 @@ export default function HODStudentRosterPage() {
   const [selectedBiometric, setSelectedBiometric] = useState<string>('all');
 
   const [departmentName, setDepartmentName] = useState(() => (typeof window !== 'undefined' && localStorage.getItem('hod_department')) || 'Department');
-  const [hodName, setHodName] = useState('Head of Department');
+  const [hodName, setHodName] = useState(() => (typeof window !== 'undefined' && localStorage.getItem('hod_name')) || 'Head of Department');
   const [metaSemesters, setMetaSemesters] = useState<number[]>([]);
   const [metaSections, setMetaSections] = useState<string[]>([]);
   const [branchPrograms, setBranchPrograms] = useState<Record<string, any>>({});
@@ -117,6 +118,7 @@ export default function HODStudentRosterPage() {
   const fetchStudents = async () => {
     try {
       setLoading(true);
+      setFetchError(null);
       const [res, metaRes] = await Promise.all([
         authFetch(`${API_BASE_URL}/management/crud/students`),
         fetch(`${API_BASE_URL}/attendance/departments-meta`, { cache: 'no-store' }).catch(() => null),
@@ -124,9 +126,15 @@ export default function HODStudentRosterPage() {
       if (res.ok) {
         const data = await res.json();
         setStudents(data.students || []);
-        if (data.students && data.students.length > 0 && data.students[0].branch) {
+        const storedDept = typeof window !== 'undefined' ? localStorage.getItem('hod_department') : '';
+        if (storedDept) {
+          setDepartmentName(storedDept);
+        } else if (data.students && data.students.length > 0 && data.students[0].branch) {
           setDepartmentName(data.students[0].branch);
         }
+      } else {
+        const err = await res.json().catch(() => ({}));
+        setFetchError(err?.detail || `Failed to load student roster (HTTP ${res.status}).`);
       }
       if (metaRes && metaRes.ok) {
         const m = await metaRes.json();
@@ -142,18 +150,14 @@ export default function HODStudentRosterPage() {
       }
     } catch (err) {
       console.error('Error fetching department student roster:', err);
+      setFetchError('Network error loading student directory.');
     } finally {
       setLoading(false);
     }
   };
 
   useEffect(() => {
-    if (typeof window !== 'undefined') {
-      const stored = localStorage.getItem('hod_name');
-      if (stored) setHodName(stored);
-      const storedDept = localStorage.getItem('hod_department');
-      if (storedDept) setDepartmentName(storedDept);
-    }
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- mount data fetch; state updates after await
     fetchStudents();
   }, []);
 
@@ -239,6 +243,19 @@ export default function HODStudentRosterPage() {
             <span>Sync Live DB</span>
           </button>
         </header>
+
+        {fetchError && (
+          <div className="p-4 rounded-2xl bg-rose-50 border border-rose-200 text-rose-800 text-xs font-semibold flex items-center justify-between gap-3">
+            <span>{fetchError}</span>
+            <button
+              type="button"
+              onClick={fetchStudents}
+              className="px-3 py-1 rounded-xl bg-rose-600 text-white font-bold hover:bg-rose-700 transition cursor-pointer shrink-0"
+            >
+              Retry
+            </button>
+          </div>
+        )}
 
         {/* Metrics Grid */}
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
@@ -389,7 +406,7 @@ export default function HODStudentRosterPage() {
             <div className="py-20 text-center text-stone-500 text-xs space-y-2">
               <AlertCircle className="h-8 w-8 text-stone-400 mx-auto" />
               <p className="font-semibold text-stone-700">No students found matching the selected class criteria.</p>
-              <p className="text-stone-400">Try selecting "All Semesters" or resetting your search filter.</p>
+              <p className="text-stone-400">Try selecting &quot;All Semesters&quot; or resetting your search filter.</p>
             </div>
           ) : (
             <>

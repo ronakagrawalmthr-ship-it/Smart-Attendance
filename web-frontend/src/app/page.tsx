@@ -46,7 +46,15 @@ export default function Home() {
     turnout: '0.0%'
   });
   const [specialDayHeadline, setSpecialDayHeadline] = useState<string>('');
-  const [ssoTokens, setSsoTokens] = useState<{ admin_token?: string; hod_token?: string; student_token?: string }>({});
+  const [ssoTokens, setSsoTokens] = useState<{ admin_token?: string; hod_token?: string; student_token?: string }>(() =>
+    typeof window !== 'undefined'
+      ? {
+          admin_token: localStorage.getItem('admin_token') || undefined,
+          hod_token: localStorage.getItem('hod_token') || undefined,
+          student_token: localStorage.getItem('student_token') || undefined,
+        }
+      : {}
+  );
 
   const getSsoUrl = (baseUrl: string, tokenKey?: 'admin_token' | 'hod_token' | 'student_token') => {
     if (!tokenKey) return baseUrl;
@@ -57,15 +65,6 @@ export default function Home() {
   };
 
   useEffect(() => {
-    setAdminUrl(getAdminPortalUrl());
-    setStudentUrl(getStudentPortalUrl());
-    setHodUrl(getHodPortalUrl());
-    setSsoTokens({
-      admin_token: localStorage.getItem('admin_token') || undefined,
-      hod_token: localStorage.getItem('hod_token') || undefined,
-      student_token: localStorage.getItem('student_token') || undefined,
-    });
-
     authFetch(`${API_BASE_URL}/`)
       .then(res => res.ok ? setBackendStatus('online') : setBackendStatus('offline'))
       .catch(() => setBackendStatus('offline'));
@@ -185,11 +184,11 @@ export default function Home() {
   ];
 
   return (
-    <div className="min-h-screen bg-[#FAF7F2] text-stone-900 font-sans selection:bg-stone-200 selection:text-stone-900 antialiased">
+    <div className="min-h-[100dvh] bg-[#FAF7F2] text-stone-900 font-sans selection:bg-stone-200 selection:text-stone-900 antialiased pl-[env(safe-area-inset-left)] pr-[env(safe-area-inset-right)]">
       {/* Sticky Unified Top Wrapper (Dynamic Island + Navigation Bar never overlap on narrow screens) */}
       <div className="sticky top-0 z-50">
         {/* Dynamic Island Banner */}
-        <div className="bg-[#FAF7F2]/90 backdrop-blur-xl py-2 px-3 sm:px-4 flex justify-center border-b border-stone-200/40 pointer-events-none">
+        <div className="bg-[#FAF7F2]/90 backdrop-blur-xl py-1.5 sm:py-2 px-3 sm:px-4 flex justify-center border-b border-stone-200/40 pointer-events-none">
           <div className="pointer-events-auto bg-stone-900/95 hover:bg-stone-900 text-white px-4 sm:px-5 py-1.5 sm:py-2 rounded-full text-[11px] sm:text-xs font-semibold shadow-lg backdrop-blur-xl border border-stone-800 flex items-center space-x-2.5 sm:space-x-3 transition-all max-w-full">
             <span className="relative flex h-2 w-2 shrink-0">
               <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75"></span>

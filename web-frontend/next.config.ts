@@ -15,6 +15,21 @@ const nextConfig: NextConfig = {
     "localhost",
     "127.0.0.1",
   ],
+  async headers() {
+    return [
+      {
+        source: '/:path*',
+        headers: [
+          { key: 'X-Content-Type-Options', value: 'nosniff' },
+          { key: 'X-Frame-Options', value: 'SAMEORIGIN' },
+          { key: 'Referrer-Policy', value: 'strict-origin-when-cross-origin' },
+          { key: 'Permissions-Policy', value: 'camera=(self), geolocation=(self)' },
+          { key: 'Strict-Transport-Security', value: 'max-age=31536000; includeSubDomains' },
+          // Content-Security-Policy is set per-request with a nonce in src/proxy.ts.
+        ],
+      },
+    ];
+  },
   async rewrites() {
     return [
       {

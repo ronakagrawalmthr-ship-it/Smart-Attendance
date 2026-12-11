@@ -22,7 +22,7 @@ import uuid
 import pytest
 import numpy as np
 from datetime import datetime, timedelta, timezone
-from jose import jwt
+import jwt
 from starlette.testclient import TestClient
 from sqlalchemy.orm import Session
 
@@ -129,7 +129,34 @@ def test_dpdp_biometric_enrollment_and_quality(db_session: Session, client: Test
     is_valid, reason = validate_face_quality(valid_face, box)
     assert "Lighting" not in reason
     
-    # 2. Register student with explicit DPDP consent
+    # 2. Anonymous roll-squatting without email/OTP must be blocked (400)
+    squat_res = client.post(
+        "/students/register",
+        data={
+            "full_name": f"Squatter {ts}",
+            "roll_number": roll_no,
+            "branch": "CSE",
+            "semester": 6,
+            "section": "A",
+            "biometric_consent": "true",
+        },
+    )
+    assert squat_res.status_code == 400
+
+    # 3. Register student with verified email OTP + explicit DPDP consent
+    reg_email = f"pooja_{ts}@campus.edu"
+    from time_utils import now_ist_naive
+    db_session.add(
+        models.EmailVerificationOTP(
+            email=reg_email,
+            otp_code="654321",
+            purpose="registration",
+            expires_at=now_ist_naive() + timedelta(minutes=15),
+            is_verified=False,
+        )
+    )
+    db_session.commit()
+
     res = client.post(
         "/students/register",
         data={
@@ -138,6 +165,8 @@ def test_dpdp_biometric_enrollment_and_quality(db_session: Session, client: Test
             "branch": "CSE",
             "semester": 6,
             "section": "A",
+            "email": reg_email,
+            "otp": "654321",
             "biometric_consent": "true"
         }
     )

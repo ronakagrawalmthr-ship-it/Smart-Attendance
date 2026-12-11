@@ -13,17 +13,21 @@ import {
   AlertCircle,
   Paperclip,
   ExternalLink,
-  FileText
+  FileText,
+  RotateCcw
 } from 'lucide-react';
 import { motion } from 'framer-motion';
 import { API_BASE_URL, authFetch } from '@/lib/api';
 import { useLiveSyncRefresh } from '@/lib/liveSync';
 import AppleDeluxeShell from '@/components/AppleDeluxeShell';
+import UndoToast, { UndoToastItem } from '@/components/UndoToast';
 
 export default function HODGrievanceResolution() {
   const [actionNotice, setActionNotice] = useState<string | null>(null);
   const [grievances, setGrievances] = useState<any[]>([]);
   const [resolvingId, setResolvingId] = useState<string | null>(null);
+  const [reopeningId, setReopeningId] = useState<string | null>(null);
+  const [undoItem, setUndoItem] = useState<UndoToastItem | null>(null);
 
   const fetchGrievances = async () => {
     try {
@@ -33,11 +37,12 @@ export default function HODGrievanceResolution() {
         setGrievances(Array.isArray(data) ? data : []);
       }
     } catch {
-      console.log("Using cached grievances.");
+      console.warn("Using cached grievances.");
     }
   };
 
   useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- mount data fetch; state updates after await
     fetchGrievances();
   }, []);
 
@@ -60,6 +65,13 @@ export default function HODGrievanceResolution() {
       }
       const data = await res.json();
       setActionNotice(data.message || `Grievance ${id} for ${student} marked as ${decision}. Student attendance record updated in database.`);
+      if (data.trash_id) {
+        setUndoItem({
+          trashId: data.trash_id,
+          label: `${id}: Marked ${decision}`,
+          sublabel: `${student} • Undo restores prior decision & attendance (7d vault)`,
+        });
+      }
       setGrievances(prev => prev.map(g => {
         if (g.id === id) {
           return { ...g, status: decision === 'Granted' ? 'Granted by HOD' : 'Rejected by HOD' };
@@ -68,7 +80,7 @@ export default function HODGrievanceResolution() {
       }));
       fetchGrievances();
     } catch (e) {
-      console.log("Resolve sync error:", e);
+      console.warn("Resolve sync error:", e);
       setActionNotice(`Network error: Unable to resolve grievance. Please check your connection.`);
     } finally {
       setResolvingId(null);
@@ -77,16 +89,45 @@ export default function HODGrievanceResolution() {
     setTimeout(() => setActionNotice(null), 4500);
   };
 
+  const handleReopen = async (id: string, student: string) => {
+    if (reopeningId || resolvingId) return;
+    setReopeningId(id);
+    try {
+      const res = await authFetch(`${API_BASE_URL}/management/grievances/reopen?ticket_id=${id}`, {
+        method: 'POST',
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setActionNotice(`Error: ${data.detail || `Could not reopen grievance ${id}.`}`);
+      } else {
+        setActionNotice(data.message || `Grievance ${id} for ${student} reopened to Pending Review.`);
+        await fetchGrievances();
+      }
+    } catch {
+      setActionNotice(`Network error: Could not reopen grievance ${id}.`);
+    } finally {
+      setReopeningId(null);
+    }
+    setTimeout(() => setActionNotice(null), 4500);
+  };
+
   return (
     <AppleDeluxeShell>
       <div className="w-full space-y-6">
-        <div className="flex items-center justify-between">
+        <div className="flex flex-wrap items-center justify-between gap-2">
           <Link
             href="/dashboard"
             className="inline-flex items-center space-x-2 text-xs font-semibold text-stone-500 hover:text-stone-900 transition"
           >
             <ArrowLeft className="h-4 w-4" />
             <span>Back to Department Overview</span>
+          </Link>
+          <Link
+            href="/recovery?category=grievance_decision"
+            className="inline-flex items-center space-x-1.5 px-3.5 py-1.5 rounded-full bg-white border border-stone-200 hover:bg-stone-50 text-stone-700 text-xs font-bold shadow-2xs transition"
+          >
+            <RotateCcw className="h-3.5 w-3.5 text-amber-600" />
+            <span>7-Day Recovery Bin</span>
           </Link>
         </div>
 
@@ -164,15 +205,27 @@ export default function HODGrievanceResolution() {
                         <span className="font-semibold text-blue-950 truncate block max-w-xs">{g.document_name || 'Medical / On-Duty Verification Certificate'}</span>
                       </div>
                     </div>
-                    <a
-                      href={g.document_url}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="inline-flex items-center space-x-1.5 text-xs font-bold text-blue-700 hover:text-blue-900 bg-white hover:bg-blue-100/80 px-3.5 py-1.5 rounded-xl border border-blue-200 transition shadow-2xs shrink-0 self-start sm:self-auto"
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        try {
+                          if (g.document_url.startsWith('data:')) {
+                            const blob = await (await fetch(g.document_url)).blob();
+                            const objUrl = URL.createObjectURL(blob);
+                            window.open(objUrl, '_blank', 'noopener,noreferrer');
+                            setTimeout(() => URL.revokeObjectURL(objUrl), 60000);
+                          } else {
+                            window.open(g.document_url, '_blank', 'noopener,noreferrer');
+                          }
+                        } catch {
+                          window.open(g.document_url, '_blank', 'noopener,noreferrer');
+                        }
+                      }}
+                      className="inline-flex items-center space-x-1.5 text-xs font-bold text-blue-700 hover:text-blue-900 bg-white hover:bg-blue-100/80 px-3.5 py-1.5 rounded-xl border border-blue-200 transition shadow-2xs shrink-0 self-start sm:self-auto cursor-pointer"
                     >
                       <ExternalLink className="h-3.5 w-3.5" />
                       <span>Inspect Document</span>
-                    </a>
+                    </button>
                   </div>
                 ) : (
                   <div className="text-[11px] text-stone-400 font-medium italic px-1">
@@ -180,7 +233,7 @@ export default function HODGrievanceResolution() {
                   </div>
                 )}
 
-                {isPending && (
+                {isPending ? (
                   <div className="flex justify-end space-x-3 pt-2">
                     <button
                       onClick={() => handleResolve(g.id, 'Rejected', g.studentName)}
@@ -199,12 +252,34 @@ export default function HODGrievanceResolution() {
                       <span>{resolvingId === g.id ? 'Processing...' : 'Approve & Grant Attendance'}</span>
                     </button>
                   </div>
+                ) : (
+                  <div className="flex justify-end pt-2">
+                    <button
+                      type="button"
+                      onClick={() => handleReopen(g.id, g.studentName)}
+                      disabled={reopeningId !== null || resolvingId !== null}
+                      className="px-4 py-2 rounded-full bg-amber-50 hover:bg-amber-100 disabled:opacity-50 text-amber-800 text-xs font-bold border border-amber-200 transition flex items-center space-x-1.5 shadow-2xs"
+                    >
+                      <RotateCcw className="h-3.5 w-3.5" />
+                      <span>{reopeningId === g.id ? 'Reopening...' : 'Reopen / Undo Decision'}</span>
+                    </button>
+                  </div>
                 )}
               </div>
             );
           })}
         </div>
       </div>
+      <UndoToast
+        item={undoItem}
+        onDismiss={() => setUndoItem(null)}
+        onRestored={(msg) => {
+          setActionNotice(msg);
+          fetchGrievances();
+        }}
+        onError={(msg) => setActionNotice(`Error: ${msg}`)}
+        recoveryHref="/recovery?category=grievance_decision"
+      />
     </AppleDeluxeShell>
   );
 }

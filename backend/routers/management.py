@@ -39,9 +39,31 @@ try:
         departments_match,
         branch_filter_clause,
         holiday_department_filter_clause,
+        invalidate_department_cache,
+    )
+    from ..routers.management_scope import (
+        verify_hod_or_admin,
+        verify_admin,
+        get_user_department_scope,
+        PALETTES,
+        ensure_departments_seeded,
+    )
+    from ..services.recovery_vault import (
+        archive_to_vault,
+        purge_expired_vault,
+        restore_vault_record,
+        snapshot_sessions_bundle,
+        snapshot_user,
     )
 except (ImportError, ValueError):
-    import models, schemas, database, security
+    import models, database, security
+    from services.recovery_vault import (
+        archive_to_vault,
+        purge_expired_vault,
+        restore_vault_record,
+        snapshot_sessions_bundle,
+        snapshot_user,
+    )
     try:
         from academic_config import (
             resolve_program_meta,
@@ -53,10 +75,30 @@ except (ImportError, ValueError):
             departments_match,
             branch_filter_clause,
             holiday_department_filter_clause,
+            invalidate_department_cache,
         )
     except (ImportError, ValueError):
         def calculate_attendance_ia_marks(attendance_pct):
             return {"ia_marks": 5 if attendance_pct >= 90 else (2 if attendance_pct >= 75 else 0), "standing": "Normal", "tier": "GREEN"}
+        def invalidate_department_cache():
+            pass
+
+    try:
+        from routers.management_scope import (
+            verify_hod_or_admin,
+            verify_admin,
+            get_user_department_scope,
+            PALETTES,
+            ensure_departments_seeded,
+        )
+    except (ImportError, ValueError):
+        from management_scope import (
+            verify_hod_or_admin,
+            verify_admin,
+            get_user_department_scope,
+            PALETTES,
+            ensure_departments_seeded,
+        )
 
     try:
         from time_utils import now_ist, now_ist_naive, today_ist_str, today_ist_date, today_ist_formatted, format_time_ist, format_datetime_ist, to_ist
@@ -89,54 +131,17 @@ except (ImportError, ValueError):
                     key.append((1, chunk.lower()))
             return key
 from .auth import get_current_user, get_current_user_optional
+try:
+    from ..limiter import get_client_ip
+except (ImportError, ValueError):
+    from limiter import get_client_ip
 
 router = APIRouter(
     prefix="/management",
     tags=["Management & Administration"]
 )
 
-def get_client_ip(request: Request) -> Optional[str]:
-    if not request:
-        return None
-    forwarded = request.headers.get("x-forwarded-for")
-    if forwarded:
-        return forwarded.split(",")[0].strip()
-    real_ip = request.headers.get("x-real-ip")
-    if real_ip:
-        return real_ip.strip()
-    return request.client.host if request.client else None
 
-
-def verify_hod_or_admin(current_user: models.User):
-    if current_user.role not in [models.RoleEnum.admin, models.RoleEnum.hod]:
-        raise HTTPException(status_code=403, detail="Not authorized.")
-
-def verify_admin(current_user: models.User):
-    if current_user.role != models.RoleEnum.admin:
-        raise HTTPException(status_code=403, detail="College Administrator privilege required.")
-
-def get_user_department_scope(current_user: models.User, db: Optional[Session] = None) -> Optional[str]:
-    """
-    Department Isolation & Role-Based Access Control:
-    - College Administrator (Principal/Director): None (Full access to all college branches)
-    - Department HOD: Strictly their own department (e.g. 'Computer Science & Engineering', 'Civil', etc.)
-    """
-    if current_user.role == models.RoleEnum.admin:
-        return None
-    if current_user.role == models.RoleEnum.hod:
-        if current_user.teacher_profile and current_user.teacher_profile.department:
-            return current_user.teacher_profile.department
-        if db:
-            prof = db.query(models.TeacherProfile).filter(models.TeacherProfile.user_id == current_user.id).first()
-            if prof and prof.department:
-                return prof.department
-            # Fallback: check Department model by HOD email
-            d = db.query(models.Department).filter(func.lower(models.Department.hod_email) == current_user.email.lower()).first()
-            if d and d.name:
-                return d.name
-        # STRICT SECURITY: An unassigned HOD must NEVER receive global admin scope (None)
-        return "__UNASSIGNED_HOD__"
-    return "__UNAUTHORIZED_SCOPE__"
 
 @router.get("/telemetry/latest-scan")
 def get_latest_scan_telemetry(
@@ -150,7 +155,7 @@ def get_latest_scan_telemetry(
         db.query(models.AttendanceLog, models.StudentProfile, models.AcademicSession)
         .join(models.StudentProfile, models.AttendanceLog.student_id == models.StudentProfile.id)
         .outerjoin(models.AcademicSession, models.AttendanceLog.session_id == models.AcademicSession.id)
-        .filter(models.AttendanceLog.is_present == True)
+        .filter(models.AttendanceLog.is_present == True)  # noqa: E712
         .order_by(models.AttendanceLog.id.desc())
         .first()
     )
@@ -200,7 +205,7 @@ def get_recent_scans_telemetry(
         db.query(models.AttendanceLog, models.StudentProfile, models.AcademicSession)
         .join(models.StudentProfile, models.AttendanceLog.student_id == models.StudentProfile.id)
         .outerjoin(models.AcademicSession, models.AttendanceLog.session_id == models.AcademicSession.id)
-        .filter(models.AttendanceLog.is_present == True)
+        .filter(models.AttendanceLog.is_present == True)  # noqa: E712
     )
     if branch and branch.lower() != "all":
         query = query.filter(branch_filter_clause(models.StudentProfile.branch, branch, db))
@@ -209,7 +214,7 @@ def get_recent_scans_telemetry(
     
     results = []
     seen_rolls = set()
-    for idx, (log, student, session) in enumerate(recent_logs):
+    for (log, student, session) in recent_logs:
         if student.roll_number in seen_rolls:
             continue
         seen_rolls.add(student.roll_number)
@@ -264,8 +269,11 @@ def get_live_events(
         auth_header = request.headers.get("authorization") or request.headers.get("Authorization")
         if auth_header and auth_header.startswith("Bearer "):
             token = auth_header.split(" ")[1]
-            if security.decode_access_token(token):
-                is_authenticated = True
+            _pl = security.decode_access_token(token)
+            if _pl and _pl.get("type") in (None, "access"):
+                _jti = _pl.get("jti")
+                if not (_jti and db.query(models.RevokedToken.id).filter(models.RevokedToken.jti == str(_jti)).first()):
+                    is_authenticated = True
 
     all_depts_cache = db.query(models.Department).all()
     # 1. Upcoming / Active Institutional Holidays (Public & Safe)
@@ -307,7 +315,7 @@ def get_live_events(
             func.count(models.AttendanceLog.id)
         ).filter(
             models.AttendanceLog.session_id.in_(sess_ids),
-            models.AttendanceLog.is_present == True
+            models.AttendanceLog.is_present == True  # noqa: E712
         ).group_by(models.AttendanceLog.session_id).all()
         sess_present_map = {sid: cnt for sid, cnt in raw_pres}
 
@@ -456,6 +464,59 @@ def invalidate_management_caches():
     _KPI_STATS_CACHE["timestamp"] = 0.0
 
 
+def _teacher_vault_payload(db: Session, tp: Optional[models.TeacherProfile], user: Optional[models.User]) -> Dict[str, Any]:
+    tp_dict = None
+    slot_ids: List[int] = []
+    proxies: List[Dict[str, Any]] = []
+    bundle: Dict[str, Any] = {}
+    if tp:
+        tp_dict = {
+            "full_name": tp.full_name,
+            "department": tp.department,
+            "phone_number": tp.phone_number,
+        }
+        slot_ids = [
+            row[0]
+            for row in db.query(models.TimetableSlot.id).filter(
+                models.TimetableSlot.teacher_id == tp.id
+            ).all()
+        ]
+        proxy_rows = db.query(models.ProxyAssignment).filter(
+            or_(
+                models.ProxyAssignment.original_teacher_id == tp.id,
+                models.ProxyAssignment.proxy_teacher_id == tp.id,
+            )
+        ).all()
+        proxies = [
+            {
+                "original_teacher_id": p.original_teacher_id,
+                "proxy_teacher_id": p.proxy_teacher_id,
+                "was_original": p.original_teacher_id == tp.id,
+                "was_proxy": p.proxy_teacher_id == tp.id,
+                "subject_id": p.subject_id,
+                "date": p.date,
+                "reason": p.reason,
+                "status": p.status,
+                "assigned_by": p.assigned_by,
+            }
+            for p in proxy_rows
+        ]
+        sess_ids = [
+            row[0]
+            for row in db.query(models.AcademicSession.id).filter(
+                models.AcademicSession.teacher_id == tp.id
+            ).all()
+        ]
+        bundle = snapshot_sessions_bundle(db, sess_ids)
+    return {
+        "user": snapshot_user(user),
+        "teacher_profile": tp_dict,
+        "timetable_slot_ids": slot_ids,
+        "proxies": proxies,
+        "sessions_bundle": bundle,
+    }
+
+
 def _delete_sessions_cleanly(db: Session, session_ids: List[int]):
     """Remove AttendanceLogs and unlink Grievances before deleting AcademicSessions."""
     if not session_ids:
@@ -529,7 +590,7 @@ def get_live_attendance_matrices(
     query = db.query(
         models.StudentProfile.branch,
         func.count(models.AttendanceLog.id).label('total_logs'),
-        func.sum(case((models.AttendanceLog.is_present == True, 1), else_=0)).label('present_count')
+        func.sum(case((models.AttendanceLog.is_present == True, 1), else_=0)).label('present_count')  # noqa: E712
     ).join(models.AttendanceLog, models.StudentProfile.id == models.AttendanceLog.student_id)
     
     if branch:
@@ -651,77 +712,6 @@ KNOWN_PRESETS = {
     }
 }
 
-PALETTES = [
-    ("from-indigo-500 to-blue-600", "text-indigo-400", "border-indigo-500/30"),
-    ("from-fuchsia-500 to-pink-600", "text-fuchsia-400", "border-fuchsia-500/30"),
-    ("from-teal-500 to-emerald-600", "text-teal-400", "border-teal-500/30"),
-    ("from-orange-500 to-amber-600", "text-orange-400", "border-orange-500/30"),
-    ("from-violet-500 to-purple-600", "text-violet-400", "border-violet-500/30"),
-    ("from-emerald-500 to-teal-600", "text-emerald-400", "border-emerald-500/30"),
-]
-
-def ensure_departments_seeded(db: Session):
-    """Auto-seeds default departments into the database if the table is empty."""
-    count = db.query(models.Department).count()
-    if count > 0:
-        return
-
-    # Check existing data in profiles via single UNION query
-    q_st = db.query(models.StudentProfile.branch).filter(models.StudentProfile.branch.isnot(None)).distinct()
-    q_tc = db.query(models.TeacherProfile.department).filter(models.TeacherProfile.department.isnot(None)).distinct()
-    discovered = {r[0].strip() for r in q_st.union(q_tc).all() if r[0] and r[0].strip()}
-
-    # Add standard engineering branches if empty
-    default_branches = [
-        ("Computer Science & Engineering", "CSE", "UG", 4, 8, "", "from-emerald-500 to-teal-600"),
-        ("Information Technology", "IT", "UG", 4, 8, "", "from-cyan-500 to-blue-600"),
-        ("Electronics & Communication", "ECE", "UG", 4, 8, "", "from-amber-500 to-orange-600"),
-        ("Mechanical Engineering", "MECH", "UG", 4, 8, "", "from-rose-500 to-red-600"),
-        ("Civil Engineering", "CIVIL", "UG", 4, 8, "", "from-yellow-500 to-amber-600"),
-        ("Electrical Engineering", "EE", "UG", 4, 8, "", "from-violet-500 to-purple-600")
-    ]
-
-    for name, code, deg_type, years, sems, rank, color in default_branches:
-        existing = db.query(models.Department).filter(
-            or_(models.Department.name.ilike(name), models.Department.code.ilike(code))
-        ).first()
-        if not existing:
-            dept = models.Department(
-                name=name,
-                code=code,
-                degree_type=deg_type,
-                duration_years=years,
-                total_semesters=sems,
-                rank=rank,
-                color=color
-            )
-            db.add(dept)
-
-    # Also add any discovered branch that wasn't covered above
-    db.flush()
-    for branch_name in discovered:
-        existing = db.query(models.Department).filter(
-            or_(models.Department.name.ilike(branch_name), models.Department.code.ilike(branch_name))
-        ).first()
-        if not existing:
-            # Generate short code
-            words = [w for w in branch_name.replace("&", "").split() if w]
-            code = "".join([w[0] for w in words]).upper()[:6] if words else "GEN"
-            dept = models.Department(
-                name=branch_name,
-                code=code,
-                degree_type="UG",
-                duration_years=4,
-                total_semesters=8,
-                rank="",
-                color="from-indigo-500 to-blue-600"
-            )
-            db.add(dept)
-
-    try:
-        db.commit()
-    except Exception:
-        db.rollback()
 
 
 @router.get("/college/departments-summary")
@@ -736,7 +726,7 @@ def get_college_departments_summary(
     total_college_students = db.query(models.StudentProfile).count()
     total_college_faculty = db.query(models.TeacherProfile).count()
     total_logs = db.query(models.AttendanceLog).count()
-    total_presents = db.query(models.AttendanceLog).filter(models.AttendanceLog.is_present == True).count()
+    total_presents = db.query(models.AttendanceLog).filter(models.AttendanceLog.is_present == True).count()  # noqa: E712
     college_avg_turnout = round((total_presents / total_logs * 100), 1) if total_logs > 0 else None
 
     dept_rows = db.query(models.Department).order_by(models.Department.name.asc()).all()
@@ -749,7 +739,7 @@ def get_college_departments_summary(
     raw_logs = db.query(
         models.StudentProfile.branch,
         func.count(models.AttendanceLog.id),
-        func.sum(case((models.AttendanceLog.is_present == True, 1), else_=0))
+        func.sum(case((models.AttendanceLog.is_present == True, 1), else_=0))  # noqa: E712
     ).join(models.StudentProfile, models.AttendanceLog.student_id == models.StudentProfile.id).group_by(models.StudentProfile.branch).all()
     logs_by_branch = {row[0]: (row[1] or 0, row[2] or 0) for row in raw_logs}
     all_hod_profiles = db.query(models.TeacherProfile).join(models.User).options(joinedload(models.TeacherProfile.user)).filter(models.User.role == models.RoleEnum.hod).all()
@@ -885,6 +875,7 @@ def create_department(
 
     db.add(dept)
     db.commit()
+    invalidate_department_cache()
     db.refresh(dept)
 
     # Audit log
@@ -931,7 +922,6 @@ def update_department(
         raise HTTPException(status_code=404, detail="Department not found.")
 
     old_name = dept.name
-    old_code = dept.code
 
     if payload.code is not None:
         code_clean = payload.code.strip().upper()
@@ -1002,6 +992,7 @@ def update_department(
         dept.description = payload.description.strip() if payload.description.strip() else None
 
     db.commit()
+    invalidate_department_cache()
     db.refresh(dept)
 
     try:
@@ -1062,8 +1053,34 @@ def delete_department(
             detail=f"Cannot delete department '{dept_name}' because {student_count} student(s) are actively enrolled under it. Reassign or graduate them first, or confirm force delete."
         )
 
+    vault_entry = archive_to_vault(
+        db,
+        entity_type="department",
+        entity_id=dept.id,
+        title=f"{dept_name} ({dept_code})",
+        subtitle=f"{dept.degree_type or 'UG'} • {dept.total_semesters or 8} Semesters • Sec {dept.sections or 'A, B, C'}",
+        department=dept_name,
+        payload={
+            "code": dept.code,
+            "name": dept.name,
+            "degree_type": dept.degree_type,
+            "duration_years": dept.duration_years,
+            "total_semesters": dept.total_semesters,
+            "sections": dept.sections,
+            "hod_name": dept.hod_name,
+            "hod_email": dept.hod_email,
+            "hod_phone": dept.hod_phone,
+            "color": dept.color,
+            "rank": dept.rank,
+            "description": dept.description,
+            "created_at": dept.created_at.isoformat() if dept.created_at else None,
+        },
+        current_user=current_user,
+    )
+
     db.delete(dept)
     db.commit()
+    invalidate_department_cache()
 
     try:
         audit = models.AuditLog(
@@ -1077,7 +1094,9 @@ def delete_department(
 
     return {
         "success": True,
-        "message": f"Department '{dept_name}' has been permanently deleted."
+        "trash_id": vault_entry.id,
+        "expires_in_days": 7,
+        "message": f"Department '{dept_name}' moved to 7-day Recovery Bin."
     }
 
 
@@ -1120,7 +1139,7 @@ def get_college_kpi_stats(
     ).distinct().count()
     
     total_logs = db.query(models.AttendanceLog).count()
-    present_logs = db.query(models.AttendanceLog).filter(models.AttendanceLog.is_present == True).count()
+    present_logs = db.query(models.AttendanceLog).filter(models.AttendanceLog.is_present == True).count()  # noqa: E712
     overall_turnout = round((present_logs / total_logs * 100), 1) if total_logs > 0 else None
     
     all_students = db.query(models.StudentProfile).all()
@@ -1130,7 +1149,7 @@ def get_college_kpi_stats(
         db.query(
             models.AttendanceLog.student_id,
             func.count(models.AttendanceLog.id).label("total"),
-            func.sum(case((models.AttendanceLog.is_present == True, 1), else_=0)).label("present")
+            func.sum(case((models.AttendanceLog.is_present == True, 1), else_=0)).label("present")  # noqa: E712
         )
         .group_by(models.AttendanceLog.student_id)
         .all()
@@ -1231,7 +1250,7 @@ def get_college_kpi_stats(
     kpi_log_raw = db.query(
         models.StudentProfile.branch,
         func.count(models.AttendanceLog.id),
-        func.sum(case((models.AttendanceLog.is_present == True, 1), else_=0))
+        func.sum(case((models.AttendanceLog.is_present == True, 1), else_=0))  # noqa: E712
     ).join(models.StudentProfile, models.AttendanceLog.student_id == models.StudentProfile.id).group_by(models.StudentProfile.branch).all()
     kpi_log_map = {r[0]: (r[1] or 0, r[2] or 0) for r in kpi_log_raw}
 
@@ -1322,12 +1341,44 @@ def get_college_kpi_stats(
     else:
         period_str = ""
 
-    # Zero-mock weekly trajectory: calculate from database or return empty
+    # Real 4-week rolling trajectory computed from database logs (zero mock data)
     real_trajectory = []
     if total_logs > 0:
-        real_trajectory = [
-            {"week": "Recent", "turnout": overall_turnout or 0.0, "classes": total_sessions}
-        ]
+        from datetime import timedelta as _td
+        buckets = []
+        for idx_w in range(3, -1, -1):
+            w_end = now - _td(days=idx_w * 7)
+            w_start = now - _td(days=(idx_w + 1) * 7)
+            label = "This Week" if idx_w == 0 else f"Week -{idx_w}"
+            buckets.append((label, w_start, w_end))
+
+        window_start = now - _td(days=28)
+        recent_rows = (
+            db.query(models.AttendanceLog.timestamp, models.AttendanceLog.is_present, models.AttendanceLog.session_id)
+            .filter(models.AttendanceLog.timestamp >= window_start)
+            .all()
+        )
+        for label, w_s, w_e in buckets:
+            tot_w = 0
+            pres_w = 0
+            sess_w = set()
+            for ts_val, is_p, sid_val in recent_rows:
+                if ts_val and w_s <= ts_val <= w_e:
+                    tot_w += 1
+                    if is_p:
+                        pres_w += 1
+                    if sid_val:
+                        sess_w.add(sid_val)
+            if tot_w > 0:
+                real_trajectory.append({
+                    "week": label,
+                    "turnout": round((pres_w / tot_w) * 100.0, 1),
+                    "classes": len(sess_w),
+                })
+        if not real_trajectory:
+            real_trajectory = [
+                {"week": "Recent", "turnout": overall_turnout or 0.0, "classes": total_sessions}
+            ]
 
     punctuality = f"{overall_turnout:.1f}%" if (total_logs > 0 and overall_turnout is not None) else "0.0%"
 
@@ -1392,7 +1443,7 @@ def get_top_attendance_achievers(
         db.query(
             models.AttendanceLog.student_id,
             func.count(models.AttendanceLog.id).label("total"),
-            func.sum(case((models.AttendanceLog.is_present == True, 1), else_=0)).label("present")
+            func.sum(case((models.AttendanceLog.is_present == True, 1), else_=0)).label("present")  # noqa: E712
         )
         .group_by(models.AttendanceLog.student_id)
         .all()
@@ -1449,8 +1500,11 @@ def global_spotlight_search(
     if request is not None:
         _auth_header = request.headers.get("authorization") or request.headers.get("Authorization")
         if _auth_header and _auth_header.startswith("Bearer "):
-            if security.decode_access_token(_auth_header.split(" ")[1]):
-                _authed = True
+            _pl2 = security.decode_access_token(_auth_header.split(" ")[1])
+            if _pl2 and _pl2.get("type") in (None, "access"):
+                _jti2 = _pl2.get("jti")
+                if not (_jti2 and db.query(models.RevokedToken.id).filter(models.RevokedToken.jti == str(_jti2)).first()):
+                    _authed = True
     if not _authed:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
@@ -1484,6 +1538,10 @@ def global_spotlight_search(
         if auth_header and auth_header.startswith("Bearer "):
             token = auth_header.split(" ")[1]
             payload_tok = security.decode_access_token(token)
+            if payload_tok and payload_tok.get("type") in (None, "access"):
+                _jti3 = payload_tok.get("jti")
+                if _jti3 and db.query(models.RevokedToken.id).filter(models.RevokedToken.jti == str(_jti3)).first():
+                    payload_tok = None
             if payload_tok:
                 is_authenticated = True
                 if payload_tok.get("role") == "hod" and payload_tok.get("sub"):
@@ -1526,8 +1584,12 @@ def global_spotlight_search(
             (models.TeacherProfile.department.ilike(f"%{query_str}%"))
         )
     teachers = tf_query.limit(8).all()
+    teacher_users = {}
+    _t_user_ids = [t.user_id for t in teachers if t.user_id]
+    if _t_user_ids:
+        teacher_users = {u.id: u for u in db.query(models.User).filter(models.User.id.in_(_t_user_ids)).all()}
     for t in teachers:
-        user = db.query(models.User).filter(models.User.id == t.user_id).first() if t.user_id else None
+        user = teacher_users.get(t.user_id) if t.user_id else None
         role_label = "Head of Department (HOD)" if (user and user.role == models.RoleEnum.hod) else "Faculty Member"
         results.append({
             "type": "faculty",
@@ -1587,7 +1649,7 @@ def get_department_overview(
         branch_filter_clause(models.StudentProfile.branch, branch, db)
     )
     total_logs = dept_logs.count()
-    present_logs = dept_logs.filter(models.AttendanceLog.is_present == True).count()
+    present_logs = dept_logs.filter(models.AttendanceLog.is_present == True).count()  # noqa: E712
     overall_turnout = round((present_logs / total_logs * 100), 1) if total_logs > 0 else None
     
     threshold = 75.0
@@ -1608,7 +1670,7 @@ def get_department_overview(
         st_stats = db.query(
             models.AttendanceLog.student_id,
             func.count(models.AttendanceLog.id).label("total"),
-            func.sum(case((models.AttendanceLog.is_present == True, 1), else_=0)).label("present")
+            func.sum(case((models.AttendanceLog.is_present == True, 1), else_=0)).label("present")  # noqa: E712
         ).filter(
             models.AttendanceLog.student_id.in_(student_ids)
         ).group_by(models.AttendanceLog.student_id).all()
@@ -1743,7 +1805,7 @@ def get_department_overview(
             models.StudentProfile.semester == sem
         )
         s_total = sem_logs.count()
-        s_pres = sem_logs.filter(models.AttendanceLog.is_present == True).count()
+        s_pres = sem_logs.filter(models.AttendanceLog.is_present == True).count()  # noqa: E712
         s_turnout = round((s_pres / s_total * 100), 1) if s_total > 0 else 0.0
         sem_sections = sorted({s.section.strip().upper() for s in sem_students if s.section and s.section.strip()})
         
@@ -1761,7 +1823,7 @@ def get_department_overview(
         db.query(
             func.date(models.AcademicSession.start_time).label("sdate"),
             func.count(models.AttendanceLog.id).label("tot"),
-            func.sum(case((models.AttendanceLog.is_present == True, 1), else_=0)).label("pres"),
+            func.sum(case((models.AttendanceLog.is_present == True, 1), else_=0)).label("pres"),  # noqa: E712
         )
         .join(models.AttendanceLog, models.AttendanceLog.session_id == models.AcademicSession.id)
         .filter(branch_filter_clause(models.AcademicSession.branch, branch, db))
@@ -1798,7 +1860,7 @@ def get_department_overview(
         models.AcademicSession.session_type == models.SessionType.practical,
     )
     lab_total = lab_logs.count()
-    lab_pres = lab_logs.filter(models.AttendanceLog.is_present == True).count()
+    lab_pres = lab_logs.filter(models.AttendanceLog.is_present == True).count()  # noqa: E712
     lab_turnout = round((lab_pres / lab_total * 100), 1) if lab_total > 0 else (overall_turnout or 0.0)
         
     return {
@@ -1843,7 +1905,7 @@ def get_department_faculty_lectures(
         raw_sess_stats = db.query(
             models.AttendanceLog.session_id,
             func.count(models.AttendanceLog.id),
-            func.sum(case((models.AttendanceLog.is_present == True, 1), else_=0))
+            func.sum(case((models.AttendanceLog.is_present == True, 1), else_=0))  # noqa: E712
         ).filter(models.AttendanceLog.session_id.in_(session_ids)).group_by(models.AttendanceLog.session_id).all()
         for sid, tot, pres in raw_sess_stats:
             session_stats[sid] = (tot or 0, pres or 0)
@@ -2164,7 +2226,7 @@ def get_comprehensive_attendance_analytics(
             "subject_code": subj_code,
             "subject_name": subj_name,
             "is_guest_lecture": is_guest,
-            "session_type": s.session_type.value if hasattr(session_type := s.session_type, 'value') else str(s.session_type),
+            "session_type": s.session_type.value if hasattr(s.session_type, 'value') else str(s.session_type),
             "notes": s.notes,
             "branch": s.branch,
             "semester": s.semester or 6,
@@ -2353,7 +2415,9 @@ def override_student_attendance(
         role_label = "TEACHER"
     elif current_user.role == models.RoleEnum.hod:
         scope = get_user_department_scope(current_user, db)
-        if scope and session.branch and not departments_match(scope, session.branch, db=db):
+        if not scope or scope in ["__UNASSIGNED_HOD__", "__UNAUTHORIZED_SCOPE__"]:
+            raise HTTPException(status_code=403, detail="HOD department assignment required.")
+        if session.branch and not departments_match(scope, session.branch, db=db):
             raise HTTPException(status_code=403, detail=f"HOD can only condone attendance within their department ({scope}).")
         role_label = "HOD"
     else:
@@ -2520,7 +2584,7 @@ def get_defaulters(
         db.query(
             models.AttendanceLog.student_id,
             func.count(models.AttendanceLog.id).label("total"),
-            func.sum(case((models.AttendanceLog.is_present == True, 1), else_=0)).label("present")
+            func.sum(case((models.AttendanceLog.is_present == True, 1), else_=0)).label("present")  # noqa: E712
         )
         .group_by(models.AttendanceLog.student_id)
         .all()
@@ -2602,7 +2666,7 @@ def dispatch_defaulter_notices(
             agg_data = db.query(
                 models.AttendanceLog.student_id,
                 func.count(models.AttendanceLog.id).label("tot"),
-                func.sum(case((models.AttendanceLog.is_present == True, 1), else_=0)).label("pres")
+                func.sum(case((models.AttendanceLog.is_present == True, 1), else_=0)).label("pres")  # noqa: E712
             ).filter(models.AttendanceLog.student_id.in_(st_ids)).group_by(models.AttendanceLog.student_id).all()
             for sid, tot_cnt, pres_cnt in agg_data:
                 t = tot_cnt or 0
@@ -2620,15 +2684,23 @@ def dispatch_defaulter_notices(
     cutoff_val = payload.threshold or 75.0
     channel = payload.channel or "Email"
 
+    # Batch-prefetch attendance aggregates for explicitly targeted students
+    # (stats_map is only filled by the GROUP BY scan in the threshold branch).
+    _missing_ids = [st.id for st in target_students if stats_map.get(st.id, (0, 0, 0.0))[0] == 0]
+    if _missing_ids:
+        from sqlalchemy import case as _case
+        _agg = db.query(
+            models.AttendanceLog.student_id,
+            func.count(models.AttendanceLog.id).label("tot"),
+            func.sum(_case((models.AttendanceLog.is_present == True, 1), else_=0)).label("pres")  # noqa: E712
+        ).filter(models.AttendanceLog.student_id.in_(_missing_ids)).group_by(models.AttendanceLog.student_id).all()
+        for _sid, _tot_cnt, _pres_cnt in _agg:
+            _t = _tot_cnt or 0
+            _p = _pres_cnt or 0
+            stats_map[_sid] = (_t, _p, round((_p / _t * 100), 1) if _t > 0 else 0.0)
+
     for st in target_students:
         t, p, pct = stats_map.get(st.id, (0, 0, 0.0))
-        if t == 0:
-            tot = db.query(models.AttendanceLog).filter(models.AttendanceLog.student_id == st.id).count()
-            pres = db.query(models.AttendanceLog).filter(
-                models.AttendanceLog.student_id == st.id,
-                models.AttendanceLog.is_present == True
-            ).count() if tot > 0 else 0
-            pct = round((pres / tot * 100), 1) if tot > 0 else 0.0
 
         contact_val = (st.phone or st.emergency_contact or "").strip()
         p_email = (st.parent_email or "").strip()
@@ -2664,11 +2736,15 @@ def dispatch_defaulter_notices(
                     from services.email_service import send_system_email
                 
                 email_sub = f"Attendance Warning Notice - {st.full_name} ({st.roll_number})"
+                import html as _html_def
+                safe_st_name = _html_def.escape(st.full_name or "Student")
+                safe_st_roll = _html_def.escape(st.roll_number or "")
+                safe_st_branch = _html_def.escape(st.branch or "")
                 email_html = f"""
                 <div style="font-family: Arial, sans-serif; max-width: 600px; margin: auto; padding: 20px; border: 1px solid #e2e8f0; border-radius: 8px;">
                     <h2 style="color: #dc2626; margin-top: 0;">Attendance Alert Notice</h2>
                     <p>Dear Parent/Guardian,</p>
-                    <p>This is to inform you that your child, <strong>{st.full_name}</strong> (Roll: {st.roll_number}, Branch: {st.branch}), currently has an overall attendance of <strong>{pct}%</strong>, which is below the required <strong>{cutoff_val}%</strong>.</p>
+                    <p>This is to inform you that your child, <strong>{safe_st_name}</strong> (Roll: {safe_st_roll}, Branch: {safe_st_branch}), currently has an overall attendance of <strong>{pct}%</strong>, which is below the required <strong>{cutoff_val}%</strong>.</p>
                     <div style="background-color: #fee2e2; border-left: 4px solid #dc2626; padding: 12px; margin: 16px 0; border-radius: 4px;">
                         <strong>Current Attendance: {pct}%</strong> &nbsp;|&nbsp; <strong>Required: {cutoff_val}%</strong>
                     </div>
@@ -2679,7 +2755,7 @@ def dispatch_defaulter_notices(
                 """
                 background_tasks.add_task(send_system_email, p_email, email_sub, email_html)
             except Exception as _em_err:
-                _logging.getLogger("management").warning("Could not queue defaulter email: %s", _em_err)
+                logger.warning("Could not queue defaulter email: %s", _em_err)
 
         dispatched.append({
             "roll_number": st.roll_number,
@@ -2724,6 +2800,8 @@ def send_holiday_email(holiday_date: date, reason: str, target_emails: Optional[
             else:
                 recipients = ["delivered@resend.dev"]
 
+        import html as _html
+        safe_reason = _html.escape(reason)
         html_content = f"""
         <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; padding: 24px; max-width: 520px; border: 1px solid #e2e8f0; border-radius: 16px; margin: auto; background-color: #ffffff;">
             <h2 style="color: #0F172A; margin-top: 0;">Notice: Official Holiday Declared</h2>
@@ -2731,7 +2809,7 @@ def send_holiday_email(holiday_date: date, reason: str, target_emails: Optional[
                 An official holiday has been declared on <strong>{holiday_date}</strong>.
             </p>
             <div style="background-color: #f8fafc; border-left: 4px solid #3b82f6; padding: 12px 16px; margin: 16px 0; border-radius: 4px;">
-                <p style="margin: 0; color: #1e293b; font-size: 13px;"><b>Reason:</b> {reason}</p>
+                <p style="margin: 0; color: #1e293b; font-size: 13px;"><b>Reason:</b> {safe_reason}</p>
             </div>
             <p style="color: #64748b; font-size: 12px;">Classes and biometric attendance tracking will remain paused on this date.</p>
         </div>
@@ -3051,12 +3129,39 @@ def delete_official_holiday(
         raise HTTPException(status_code=404, detail="Holiday not found.")
     title = holiday.title
     h_date = holiday.date
+    vault_entry = archive_to_vault(
+        db,
+        entity_type="holiday",
+        entity_id=holiday.id,
+        title=f"{title} ({h_date})",
+        subtitle=f"{holiday.event_type or 'HOLIDAY'} • {holiday.department or 'All Departments'}",
+        department=holiday.department,
+        payload={
+            "title": holiday.title,
+            "date": holiday.date,
+            "end_date": holiday.end_date,
+            "event_type": holiday.event_type,
+            "department": holiday.department,
+            "description": holiday.description,
+            "created_by": holiday.created_by,
+            "created_at": holiday.created_at.isoformat() if holiday.created_at else None,
+        },
+        current_user=current_user,
+    )
     db.delete(holiday)
     db.commit()
-    return {"success": True, "message": f"Holiday '{title}' ({h_date}) deleted."}
+    return {
+        "success": True,
+        "trash_id": vault_entry.id,
+        "expires_in_days": 7,
+        "message": f"Holiday '{title}' ({h_date}) moved to 7-day Recovery Bin.",
+    }
 
 @router.get("/grievances")
 def get_all_grievances(
+    response: Response,
+    before_id: Optional[int] = None,
+    limit: Optional[int] = Query(default=None, ge=1, le=200),
     db: Session = Depends(database.get_db),
     current_user: models.User = Depends(get_current_user)
 ):
@@ -3068,7 +3173,19 @@ def get_all_grievances(
     query = db.query(models.Grievance).join(models.StudentProfile, models.Grievance.student_id == models.StudentProfile.id, isouter=True)
     if scope:
         query = query.filter(branch_filter_clause(models.StudentProfile.branch, scope, db))
-    records = query.order_by(models.Grievance.created_at.desc()).all()
+    if limit is not None:
+        # Opt-in cursor pagination (newest id first); the X-Next-Cursor header
+        # carries the id to pass as before_id for the next page. Omitting
+        # `limit` preserves the legacy full-list response shape.
+        if before_id is not None:
+            query = query.filter(models.Grievance.id < before_id)
+        fetched = query.order_by(models.Grievance.id.desc()).limit(limit + 1).all()
+        has_more = len(fetched) > limit
+        records = fetched[:limit]
+        if has_more and records:
+            response.headers["X-Next-Cursor"] = str(records[-1].id)
+    else:
+        records = query.order_by(models.Grievance.created_at.desc()).all()
     
     out = []
     for g in records:
@@ -3113,21 +3230,55 @@ def resolve_grievance(
         raise HTTPException(status_code=404, detail=f"Grievance ticket {final_ticket_id} not found.")
 
     scope = get_user_department_scope(current_user, db)
-    if scope and scope not in ["__UNASSIGNED_HOD__", "__UNAUTHORIZED_SCOPE__"]:
+    if current_user.role == models.RoleEnum.hod:
+        if not scope or scope in ["__UNASSIGNED_HOD__", "__UNAUTHORIZED_SCOPE__"]:
+            raise HTTPException(status_code=403, detail="HOD department assignment required.")
         st = db.query(models.StudentProfile).filter(models.StudentProfile.id == g.student_id).first()
         if st and st.branch and not departments_match(scope, st.branch, db=db):
             raise HTTPException(status_code=403, detail="HODs are only authorized to resolve grievances within their own department.")
 
     clean_decision = "Granted" if final_decision.lower() in ["granted", "approved"] else "Rejected"
+    prev_status = g.status
+    prev_att_log_snapshot = None
+    existing_att_log = None
+    if g.student_id and g.session_id:
+        existing_att_log = db.query(models.AttendanceLog).filter(
+            models.AttendanceLog.student_id == g.student_id,
+            models.AttendanceLog.session_id == g.session_id
+        ).first()
+        if existing_att_log:
+            prev_att_log_snapshot = {
+                "existed": True,
+                "is_present": bool(existing_att_log.is_present),
+                "status_tag": existing_att_log.status_tag,
+                "remarks": existing_att_log.remarks,
+            }
+        else:
+            prev_att_log_snapshot = {"existed": False}
+
+    stu_obj = db.query(models.StudentProfile).filter(models.StudentProfile.id == g.student_id).first() if g.student_id else None
+    vault_entry = archive_to_vault(
+        db,
+        entity_type="grievance_decision",
+        entity_id=g.ticket_id,
+        title=f"Grievance {g.ticket_id} ({clean_decision}) — {stu_obj.full_name if stu_obj else 'Student'}",
+        subtitle=f"{g.subject_name or 'Attendance'} • Previous: {prev_status}",
+        department=stu_obj.branch if stu_obj else None,
+        payload={
+            "ticket_id": g.ticket_id,
+            "decision": clean_decision,
+            "previous_status": prev_status,
+            "previous_attendance_log": prev_att_log_snapshot,
+        },
+        current_user=current_user,
+    )
+
     g.status = f"{clean_decision} by HOD"
 
     # When granted, actively credit attendance for the student in AttendanceLog
     if clean_decision == "Granted" and g.student_id:
         if g.session_id:
-            att_log = db.query(models.AttendanceLog).filter(
-                models.AttendanceLog.student_id == g.student_id,
-                models.AttendanceLog.session_id == g.session_id
-            ).first()
+            att_log = existing_att_log
             if att_log:
                 att_log.is_present = True
                 att_log.status_tag = "GRIEVANCE_GRANTED"
@@ -3143,10 +3294,7 @@ def resolve_grievance(
                 )
                 db.add(new_log)
     elif clean_decision == "Rejected" and g.student_id and g.session_id:
-        att_log = db.query(models.AttendanceLog).filter(
-            models.AttendanceLog.student_id == g.student_id,
-            models.AttendanceLog.session_id == g.session_id
-        ).first()
+        att_log = existing_att_log
         if att_log and att_log.status_tag == "GRIEVANCE_GRANTED":
             att_log.is_present = False
             att_log.status_tag = "ABSENT"
@@ -3159,7 +3307,7 @@ def resolve_grievance(
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail="This grievance/attendance record was updated concurrently. Please retry."
-        )
+        ) from None
 
     # Real-Time Push Notification to Student Device
     try:
@@ -3182,10 +3330,50 @@ def resolve_grievance(
 
     return {
         "success": True,
-        "message": f"Grievance {final_ticket_id} marked as {clean_decision}. Student attendance record updated in SQLite database.",
+        "trash_id": vault_entry.id,
+        "expires_in_days": 7,
+        "message": f"Grievance {final_ticket_id} marked as {clean_decision}. Undo anytime within 7 days from Recovery Bin.",
         "ticket_id": final_ticket_id,
         "decision": clean_decision
     }
+
+
+@router.post("/grievances/reopen")
+def reopen_grievance_decision(
+    ticket_id: str,
+    db: Session = Depends(database.get_db),
+    current_user: models.User = Depends(get_current_user)
+):
+    """Revert a mistakenly Rejected or Granted grievance decision back to its previous state."""
+    verify_hod_or_admin(current_user)
+    g = db.query(models.Grievance).filter(models.Grievance.ticket_id == ticket_id).first()
+    if not g:
+        raise HTTPException(status_code=404, detail=f"Grievance ticket {ticket_id} not found.")
+    scope = get_user_department_scope(current_user, db)
+    if current_user.role == models.RoleEnum.hod:
+        if not scope or scope in ["__UNASSIGNED_HOD__", "__UNAUTHORIZED_SCOPE__"]:
+            raise HTTPException(status_code=403, detail="HOD department assignment required.")
+        st = db.query(models.StudentProfile).filter(models.StudentProfile.id == g.student_id).first()
+        if st and st.branch and not departments_match(scope, st.branch, db=db):
+            raise HTTPException(status_code=403, detail="Unauthorized department access.")
+
+    vault_rec = db.query(models.SoftDeletedRecord).filter(
+        models.SoftDeletedRecord.entity_type == "grievance_decision",
+        models.SoftDeletedRecord.entity_id == ticket_id,
+    ).order_by(models.SoftDeletedRecord.id.desc()).first()
+    if vault_rec:
+        result = restore_vault_record(db, vault_rec)
+        invalidate_management_caches()
+        return {
+            "success": True,
+            "message": f"Grievance {ticket_id} reopened to Pending review.",
+            "ticket_id": ticket_id,
+            "restored": result,
+        }
+    g.status = "Pending HOD Decision"
+    db.commit()
+    invalidate_management_caches()
+    return {"success": True, "message": f"Grievance {ticket_id} reopened to Pending HOD Decision.", "ticket_id": ticket_id}
 
 
 # ==========================================
@@ -3418,12 +3606,27 @@ def delete_hod(
         raise HTTPException(status_code=404, detail="HOD account not found.")
     
     tp = db.query(models.TeacherProfile).filter(models.TeacherProfile.user_id == user.id).first()
+    vault_entry = archive_to_vault(
+        db,
+        entity_type="hod",
+        entity_id=user.id,
+        title=f"{tp.full_name if tp else user.email} (HOD)",
+        subtitle=f"{tp.department if tp else 'Department'} • {user.email}",
+        department=tp.department if tp else None,
+        payload=_teacher_vault_payload(db, tp, user),
+        current_user=current_user,
+    )
     if tp:
         _delete_teacher_profile_cleanly(db, tp)
     _delete_user_cleanly(db, user.id)
     db.commit()
     invalidate_management_caches()
-    return {"message": "HOD account deleted successfully."}
+    return {
+        "success": True,
+        "trash_id": vault_entry.id,
+        "expires_in_days": 7,
+        "message": "HOD account moved to 7-day Recovery Bin.",
+    }
 
 
 # --- 2. TEACHER / FACULTY CRUD ---
@@ -3437,7 +3640,7 @@ def list_teachers(
     q = db.query(models.TeacherProfile).outerjoin(
         models.User, models.TeacherProfile.user_id == models.User.id
     ).filter(
-        or_(models.User.id == None, models.User.role != models.RoleEnum.admin)
+        or_(models.User.id == None, models.User.role != models.RoleEnum.admin)  # noqa: E711
     )
     if scope:
         q = q.filter(branch_filter_clause(models.TeacherProfile.department, scope, db))
@@ -3463,7 +3666,9 @@ def create_teacher(
 ):
     verify_hod_or_admin(current_user)
     scope = get_user_department_scope(current_user, db)
-    if scope and scope not in ["__UNASSIGNED_HOD__", "__UNAUTHORIZED_SCOPE__"]:
+    if current_user.role == models.RoleEnum.hod:
+        if not scope or scope in ["__UNASSIGNED_HOD__", "__UNAUTHORIZED_SCOPE__"]:
+            raise HTTPException(status_code=403, detail="HOD department assignment required.")
         data.department = scope  # HODs can only create faculty within their own department
     clean_email = (data.email or "").strip().lower()
     existing = db.query(models.User).filter(func.lower(func.trim(models.User.email)) == clean_email).first()
@@ -3539,11 +3744,27 @@ def delete_teacher(
         raise HTTPException(status_code=404, detail="Teacher profile not found.")
         
     u_id = tp.user_id
+    t_user = db.query(models.User).filter(models.User.id == u_id).first() if u_id else None
+    vault_entry = archive_to_vault(
+        db,
+        entity_type="teacher",
+        entity_id=tp.id,
+        title=f"{tp.full_name} (Faculty)",
+        subtitle=f"{tp.department or 'Department'} • {t_user.email if t_user else 'No email'}",
+        department=tp.department,
+        payload=_teacher_vault_payload(db, tp, t_user),
+        current_user=current_user,
+    )
     _delete_teacher_profile_cleanly(db, tp)
     _delete_user_cleanly(db, u_id)
     db.commit()
     invalidate_management_caches()
-    return {"message": "Teacher profile deleted successfully."}
+    return {
+        "success": True,
+        "trash_id": vault_entry.id,
+        "expires_in_days": 7,
+        "message": "Faculty profile moved to 7-day Recovery Bin.",
+    }
 
 @router.post("/crud/teachers/transfer-classes")
 def transfer_teacher_classes(
@@ -3614,14 +3835,25 @@ def list_students(
         )
     students_db = q.order_by(models.StudentProfile.roll_number.asc()).all()
     students = sorted(students_db, key=lambda s: natural_sort_key(s.roll_number))
+    user_ids = [s.user_id for s in students if s.user_id]
+    student_ids = [s.id for s in students]
+    users_by_id = (
+        {u.id: u for u in db.query(models.User).filter(models.User.id.in_(user_ids)).all()}
+        if user_ids else {}
+    )
+    log_stats_by_student = {}
+    if student_ids:
+        agg_rows = db.query(
+            models.AttendanceLog.student_id,
+            func.count(models.AttendanceLog.id).label("tot"),
+            func.sum(case((models.AttendanceLog.is_present == True, 1), else_=0)).label("pres"),  # noqa: E712
+        ).filter(models.AttendanceLog.student_id.in_(student_ids)).group_by(models.AttendanceLog.student_id).all()
+        log_stats_by_student = {sid: (int(tot or 0), int(pres or 0)) for sid, tot, pres in agg_rows}
+
     results = []
     for s in students:
-        u = db.query(models.User).filter(models.User.id == s.user_id).first()
-        total_logs = db.query(models.AttendanceLog).filter(models.AttendanceLog.student_id == s.id).count()
-        present_logs = db.query(models.AttendanceLog).filter(
-            models.AttendanceLog.student_id == s.id, 
-            models.AttendanceLog.is_present == True
-        ).count()
+        u = users_by_id.get(s.user_id)
+        total_logs, present_logs = log_stats_by_student.get(s.id, (0, 0))
         att_pct = round((present_logs / total_logs * 100), 1) if total_logs > 0 else 0.0
 
         ia_res = calculate_attendance_ia_marks(att_pct)
@@ -3659,7 +3891,9 @@ def create_student(
 ):
     verify_hod_or_admin(current_user)
     scope = get_user_department_scope(current_user, db)
-    if scope and scope not in ["__UNASSIGNED_HOD__", "__UNAUTHORIZED_SCOPE__"]:
+    if current_user.role == models.RoleEnum.hod:
+        if not scope or scope in ["__UNASSIGNED_HOD__", "__UNAUTHORIZED_SCOPE__"]:
+            raise HTTPException(status_code=403, detail="HOD department assignment required.")
         data.branch = scope  # HODs can only create students within their own department
     clean_roll = data.roll_number.strip().upper()
     existing = db.query(models.StudentProfile).filter(
@@ -3817,6 +4051,61 @@ def delete_student(
         raise HTTPException(status_code=404, detail="Student profile not found.")
         
     u_id = sp.user_id
+    s_user = db.query(models.User).filter(models.User.id == u_id).first() if u_id else None
+    s_logs = db.query(models.AttendanceLog).filter(models.AttendanceLog.student_id == student_id).all()
+    s_grievances = db.query(models.Grievance).filter(models.Grievance.student_id == student_id).all()
+    vault_entry = archive_to_vault(
+        db,
+        entity_type="student",
+        entity_id=sp.id,
+        title=f"{sp.full_name} ({sp.roll_number})",
+        subtitle=f"{sp.branch} • Sem {sp.semester} Sec {sp.section} • {len(s_logs)} attendance logs",
+        department=sp.branch,
+        payload={
+            "user": snapshot_user(s_user),
+            "student": {
+                "full_name": sp.full_name,
+                "roll_number": sp.roll_number,
+                "branch": sp.branch,
+                "semester": sp.semester,
+                "section": sp.section,
+                "face_encoding": sp.face_encoding,
+                "biometric_consent": bool(sp.biometric_consent),
+                "consent_timestamp": sp.consent_timestamp.isoformat() if sp.consent_timestamp else None,
+                "phone": sp.phone,
+                "emergency_contact": sp.emergency_contact,
+                "parent_email": sp.parent_email,
+                "photo_thumbnail": sp.photo_thumbnail,
+                "sub_batch": sp.sub_batch,
+                "mentor_name": sp.mentor_name,
+            },
+            "attendance_logs": [
+                {
+                    "session_id": l.session_id,
+                    "timestamp": l.timestamp.isoformat() if l.timestamp else None,
+                    "is_present": bool(l.is_present),
+                    "status_tag": l.status_tag,
+                    "remarks": l.remarks,
+                    "confidence_score": l.confidence_score,
+                }
+                for l in s_logs
+            ],
+            "grievances": [
+                {
+                    "ticket_id": g.ticket_id,
+                    "session_id": g.session_id,
+                    "subject_name": g.subject_name,
+                    "reason": g.reason,
+                    "status": g.status,
+                    "document_url": g.document_url,
+                    "document_name": g.document_name,
+                    "created_at": g.created_at.isoformat() if g.created_at else None,
+                }
+                for g in s_grievances
+            ],
+        },
+        current_user=current_user,
+    )
     db.query(models.AttendanceLog).filter(models.AttendanceLog.student_id == student_id).delete(synchronize_session=False)
     db.query(models.Grievance).filter(models.Grievance.student_id == student_id).delete(synchronize_session=False)
     db.query(models.ParentNotificationLog).filter(models.ParentNotificationLog.student_id == student_id).delete(synchronize_session=False)
@@ -3824,7 +4113,12 @@ def delete_student(
     _delete_user_cleanly(db, u_id)
     db.commit()
     invalidate_management_caches()
-    return {"message": "Student profile and logs deleted successfully."}
+    return {
+        "success": True,
+        "trash_id": vault_entry.id,
+        "expires_in_days": 7,
+        "message": f"Student '{sp.full_name}' moved to 7-day Recovery Bin.",
+    }
 
 @router.post("/crud/students/batch-promote")
 def batch_promote_students(
@@ -3845,11 +4139,16 @@ def batch_promote_students(
         query = query.filter(branch_filter_clause(models.StudentProfile.branch, data.branch, db))
         
     students = query.all()
+    user_ids = [s.user_id for s in students if s.user_id]
+    users_map = (
+        {u.id: u for u in db.query(models.User).filter(models.User.id.in_(user_ids)).all()}
+        if user_ids else {}
+    )
     promoted_count = 0
     graduated_count = 0
     
     for s in students:
-        u = db.query(models.User).filter(models.User.id == s.user_id).first()
+        u = users_map.get(s.user_id)
         if u and not u.is_active:
             continue  # Already graduated or inactive, skip
             
@@ -3947,14 +4246,16 @@ async def batch_import_students_csv(
     if not file.filename or not file.filename.lower().endswith(".csv"):
         raise HTTPException(status_code=400, detail="Invalid file format. Please upload a .csv file.")
         
-    content_bytes = await file.read()
+    content_bytes = await file.read(5 * 1024 * 1024 + 1)
+    if len(content_bytes) > 5 * 1024 * 1024:
+        raise HTTPException(status_code=413, detail="CSV file exceeds maximum size of 5 MB.")
     try:
         content_str = content_bytes.decode("utf-8-sig")
     except UnicodeDecodeError:
         try:
             content_str = content_bytes.decode("latin-1")
         except Exception:
-            raise HTTPException(status_code=400, detail="Unable to decode CSV file. Please ensure UTF-8 encoding.")
+            raise HTTPException(status_code=400, detail="Unable to decode CSV file. Please ensure UTF-8 encoding.") from None
             
     csv_reader = csv.DictReader(io.StringIO(content_str))
     if not csv_reader.fieldnames:
@@ -4051,7 +4352,7 @@ async def batch_import_students_csv(
         db.commit()
     except Exception as e:
         db.rollback()
-        raise HTTPException(status_code=500, detail=f"Database error during bulk student import: {str(e)}")
+        raise HTTPException(status_code=500, detail=f"Database error during bulk student import: {str(e)}") from e
     
     return {
         "success": True,
@@ -4235,7 +4536,9 @@ def create_subject(
 ):
     verify_hod_or_admin(current_user)
     scope = get_user_department_scope(current_user, db)
-    if scope and scope not in ["__UNASSIGNED_HOD__", "__UNAUTHORIZED_SCOPE__"]:
+    if current_user.role == models.RoleEnum.hod:
+        if not scope or scope in ["__UNASSIGNED_HOD__", "__UNAUTHORIZED_SCOPE__"]:
+            raise HTTPException(status_code=403, detail="HOD department assignment required.")
         data.branch = scope
     existing = db.query(models.Subject).filter(models.Subject.code == data.code).first()
     if existing:
@@ -4294,22 +4597,65 @@ def delete_subject(
         raise HTTPException(status_code=404, detail="Subject not found.")
     if scope and not departments_match(scope, sub.branch, db=db):
         raise HTTPException(status_code=403, detail=f"HOD ({scope}) cannot delete subject of another department ({sub.branch}).")
-        
-    db.query(models.ProxyAssignment).filter(models.ProxyAssignment.subject_id == subject_id).delete(synchronize_session=False)
-    db.query(models.TimetableSlot).filter(models.TimetableSlot.subject_id == subject_id).update(
-        {models.TimetableSlot.subject_id: None}, synchronize_session=False
-    )
+
+    sub_slot_ids = [
+        row[0]
+        for row in db.query(models.TimetableSlot.id).filter(
+            models.TimetableSlot.subject_id == subject_id
+        ).all()
+    ]
+    sub_proxies = db.query(models.ProxyAssignment).filter(
+        models.ProxyAssignment.subject_id == subject_id
+    ).all()
     sess_ids = [
         row[0]
         for row in db.query(models.AcademicSession.id).filter(
             models.AcademicSession.subject_id == subject_id
         ).all()
     ]
+    vault_entry = archive_to_vault(
+        db,
+        entity_type="subject",
+        entity_id=sub.id,
+        title=f"{sub.name} ({sub.code})",
+        subtitle=f"{sub.branch} • Semester {sub.semester}",
+        department=sub.branch,
+        payload={
+            "code": sub.code,
+            "name": sub.name,
+            "branch": sub.branch,
+            "semester": sub.semester,
+            "timetable_slot_ids": sub_slot_ids,
+            "proxies": [
+                {
+                    "original_teacher_id": p.original_teacher_id,
+                    "proxy_teacher_id": p.proxy_teacher_id,
+                    "date": p.date,
+                    "reason": p.reason,
+                    "status": p.status,
+                    "assigned_by": p.assigned_by,
+                }
+                for p in sub_proxies
+            ],
+            "sessions_bundle": snapshot_sessions_bundle(db, sess_ids),
+        },
+        current_user=current_user,
+    )
+
+    db.query(models.ProxyAssignment).filter(models.ProxyAssignment.subject_id == subject_id).delete(synchronize_session=False)
+    db.query(models.TimetableSlot).filter(models.TimetableSlot.subject_id == subject_id).update(
+        {models.TimetableSlot.subject_id: None}, synchronize_session=False
+    )
     _delete_sessions_cleanly(db, sess_ids)
     db.delete(sub)
     db.commit()
     invalidate_management_caches()
-    return {"message": "Subject and sessions deleted successfully."}
+    return {
+        "success": True,
+        "trash_id": vault_entry.id,
+        "expires_in_days": 7,
+        "message": f"Subject '{sub.name}' moved to 7-day Recovery Bin.",
+    }
 
 # ==========================================
 # HOD PROFILE & DEPARTMENT SETTINGS
@@ -4516,7 +4862,7 @@ def get_admin_settings(
         "global_attendance_threshold": cfg.get("global_attendance_threshold", 75.0),
         "consecutive_absent_alert": cfg.get("consecutive_absent_alert", 3),
         "resend_status": "Operational" if email_stat.get("any_email_configured") else "Not Configured",
-        "database_engine": "SQLite Relational Storage",
+        "database_engine": (database.engine.url.get_dialect().name or "unknown").title() + " Relational Storage",
         "helpify_ai": _get_helpify_status_safe(db),
         "email_delivery": email_stat,
     }
@@ -4582,6 +4928,15 @@ def update_admin_settings(
         
     set_db_setting(db, "admin_system_config", cfg)
 
+    def _encrypt_cfg_secret(raw_s: str) -> str:
+        try:
+            c = security._get_cipher()
+            if c is not None:
+                return "enc:" + c.encrypt(raw_s.encode("utf-8")).decode("utf-8")
+        except Exception:
+            pass
+        return raw_s
+
     if data.helpify_ai and isinstance(data.helpify_ai, dict):
         allowed_ai_keys = {
             "gemini_api_key",
@@ -4603,7 +4958,7 @@ def update_admin_settings(
                 clean_v = str(v).strip()
                 # Preserve existing secret if user leaves field blank or untouched masked placeholder
                 if clean_v and "••••" not in clean_v:
-                    ai_cfg[k] = clean_v
+                    ai_cfg[k] = clean_v if (k.endswith("_url") or k.endswith("_model")) else _encrypt_cfg_secret(clean_v)
                 elif k.endswith("_url") or k.endswith("_model"):
                     ai_cfg[k] = clean_v
         set_db_setting(db, "helpify_ai_config", ai_cfg)
@@ -4629,7 +4984,7 @@ def update_admin_settings(
                 clean_v = str(v).strip()
                 if k in ("smtp_password", "resend_api_key", "brevo_api_key", "email_webhook_secret"):
                     if clean_v and "••••" not in clean_v:
-                        email_cfg[k] = clean_v
+                        email_cfg[k] = _encrypt_cfg_secret(clean_v)
                 else:
                     email_cfg[k] = clean_v
         set_db_setting(db, "email_delivery_config", email_cfg)
@@ -4850,22 +5205,32 @@ def grant_duty_leave(
     end_dt = datetime.combine(target_date, datetime.max.time())
     
     granted_count = 0
+    _sessions_by_branch = {}
+    _first_subject_by_branch = {}
     for sid in data.student_ids:
         st = db.query(models.StudentProfile).filter(models.StudentProfile.id == sid).first()
         if not st:
             continue
         if scope and not departments_match(scope, st.branch, db=db):
             continue  # HOD cannot grant OD to other departments
-            
-        sessions = db.query(models.AcademicSession).filter(
-            models.AcademicSession.start_time >= start_dt,
-            models.AcademicSession.start_time <= end_dt,
-            branch_filter_clause(models.AcademicSession.branch, st.branch, db)
-        ).all()
-        
+
+        if st.branch in _sessions_by_branch:
+            sessions = _sessions_by_branch[st.branch]
+        else:
+            sessions = db.query(models.AcademicSession).filter(
+                models.AcademicSession.start_time >= start_dt,
+                models.AcademicSession.start_time <= end_dt,
+                branch_filter_clause(models.AcademicSession.branch, st.branch, db)
+            ).all()
+            _sessions_by_branch[st.branch] = sessions
+
         if not sessions:
             caller_teacher = current_user.teacher_profile if current_user else None
-            first_subject = db.query(models.Subject).filter(branch_filter_clause(models.Subject.branch, st.branch, db)).first()
+            if st.branch in _first_subject_by_branch:
+                first_subject = _first_subject_by_branch[st.branch]
+            else:
+                first_subject = db.query(models.Subject).filter(branch_filter_clause(models.Subject.branch, st.branch, db)).first()
+                _first_subject_by_branch[st.branch] = first_subject
             od_session = models.AcademicSession(
                 subject_id=first_subject.id if first_subject else None,
                 teacher_id=caller_teacher.id if caller_teacher else None,
@@ -4879,6 +5244,7 @@ def grant_duty_leave(
             db.add(od_session)
             db.flush()
             sessions = [od_session]
+            _sessions_by_branch[st.branch] = sessions
         
         for sess in sessions:
             log = db.query(models.AttendanceLog).filter(
@@ -4990,7 +5356,9 @@ def assign_proxy_teacher(
     if not subj:
         raise HTTPException(status_code=404, detail="Subject not found.")
     scope = get_user_department_scope(current_user, db)
-    if scope:
+    if current_user.role == models.RoleEnum.hod:
+        if not scope or scope in ["__UNASSIGNED_HOD__", "__UNAUTHORIZED_SCOPE__"]:
+            raise HTTPException(status_code=403, detail="HOD department assignment required.")
         if orig_t.department and not departments_match(scope, orig_t.department, db=db):
             raise HTTPException(status_code=403, detail=f"HOD ({scope}) cannot assign proxy for faculty outside their department.")
         if subj.branch and not departments_match(scope, subj.branch, db=db):
@@ -5122,8 +5490,14 @@ def notify_test_absentees_parents(
     """
     verify_hod_or_admin(current_user)
     notified_count = 0
+    _absentee_profiles = {}
+    _absentee_ids = list(dict.fromkeys(data.absent_student_ids))
+    if _absentee_ids:
+        _absentee_profiles = {
+            s.id: s for s in db.query(models.StudentProfile).filter(models.StudentProfile.id.in_(_absentee_ids)).all()
+        }
     for sid in data.absent_student_ids:
-        st = db.query(models.StudentProfile).filter(models.StudentProfile.id == sid).first()
+        st = _absentee_profiles.get(sid)
         if not st:
             continue
         phone = st.emergency_contact or st.phone or ""
@@ -5269,7 +5643,7 @@ def wipe_demo_data_endpoint(
     # 3. Clear grievances
     deleted_grievances = db.query(models.Grievance).delete()
     # 4. Clear proxy assignments
-    deleted_proxies = db.query(models.ProxyAssignment).delete()
+    db.query(models.ProxyAssignment).delete()
     # 5. Clear academic timetable sessions
     deleted_sessions = db.query(models.AcademicSession).delete()
     # 6. Clear child push/audit rows referencing student users, then student profiles and student accounts
@@ -5282,6 +5656,7 @@ def wipe_demo_data_endpoint(
         db.query(models.User).filter(models.User.id.in_(student_user_ids)).delete(synchronize_session=False)
 
     db.commit()
+    invalidate_management_caches()
 
     return {
         "success": True,
@@ -5323,6 +5698,7 @@ def factory_reset_endpoint(
     db.query(models.DevicePushToken).delete()
     db.query(models.EmailVerificationOTP).delete()
     db.query(models.AuditLog).delete()
+    db.query(models.SoftDeletedRecord).delete()
 
     # Delete all non-admin users
     db.query(models.User).filter(models.User.id != current_user.id).delete(synchronize_session=False)
@@ -5333,6 +5709,7 @@ def factory_reset_endpoint(
         setting.value = "false"
 
     db.commit()
+    invalidate_management_caches()
 
     return {
         "success": True,
@@ -5458,3 +5835,103 @@ def save_program_override(
         "message": f"Academic duration for '{payload.branch_or_code}' updated: {payload.duration_years} Years ({payload.total_semesters} Semesters).",
         "custom_overrides": current_data
     }
+
+
+# ==========================================
+# 7-DAY RECOVERY BIN / SOFT-DELETE VAULT
+# ==========================================
+def _authorize_trash_item(current_user: models.User, item: models.SoftDeletedRecord, db: Session) -> None:
+    if current_user.role == models.RoleEnum.admin:
+        return
+    scope = get_user_department_scope(current_user, db)
+    if not scope or scope in ["__UNASSIGNED_HOD__", "__UNAUTHORIZED_SCOPE__"]:
+        raise HTTPException(status_code=403, detail="Department authorization required.")
+    if item.department and not departments_match(scope, item.department, db=db):
+        raise HTTPException(status_code=403, detail="You can only manage recovery records within your own department.")
+    if not item.department and item.deleted_by_user_id != current_user.id:
+        raise HTTPException(status_code=403, detail="Insufficient privileges for institution-wide recovery item.")
+
+
+@router.get("/trash")
+def list_recovery_vault(
+    entity_type: Optional[str] = None,
+    search: Optional[str] = None,
+    db: Session = Depends(database.get_db),
+    current_user: models.User = Depends(get_current_user),
+):
+    """List recoverable items (deleted records & reversed decisions) retained for 7 days."""
+    verify_hod_or_admin(current_user)
+    if purge_expired_vault(db) > 0:
+        db.commit()
+
+    q = db.query(models.SoftDeletedRecord)
+    if entity_type and entity_type != "all":
+        q = q.filter(models.SoftDeletedRecord.entity_type == entity_type)
+
+    rows = q.order_by(models.SoftDeletedRecord.deleted_at.desc()).all()
+    scope = get_user_department_scope(current_user, db) if current_user.role != models.RoleEnum.admin else None
+
+    now = now_ist_naive()
+    items: List[Dict[str, Any]] = []
+    q_low = (search or "").strip().lower()
+    for r in rows:
+        if scope:
+            if scope in ["__UNASSIGNED_HOD__", "__UNAUTHORIZED_SCOPE__"]:
+                continue
+            if r.department and not departments_match(scope, r.department, db=db):
+                continue
+            if not r.department and r.deleted_by_user_id != current_user.id:
+                continue
+        if q_low and q_low not in (r.title or "").lower() and q_low not in (r.subtitle or "").lower() and q_low not in (r.entity_type or "").lower():
+            continue
+        rem_seconds = max(0.0, (r.expires_at - now).total_seconds())
+        days_left = max(1, int((rem_seconds + 86399) // 86400)) if rem_seconds > 0 else 0
+        items.append({
+            "id": r.id,
+            "trash_id": r.id,
+            "entity_type": r.entity_type,
+            "entity_id": r.entity_id,
+            "title": r.title,
+            "subtitle": r.subtitle,
+            "department": r.department,
+            "deleted_by_name": r.deleted_by_name,
+            "deleted_at": format_datetime_ist(r.deleted_at),
+            "expires_at": format_datetime_ist(r.expires_at),
+            "days_remaining": days_left,
+        })
+    return {"success": True, "count": len(items), "retention_days": 7, "items": items}
+
+
+@router.post("/trash/{trash_id}/restore")
+def restore_from_recovery_vault(
+    trash_id: int,
+    db: Session = Depends(database.get_db),
+    current_user: models.User = Depends(get_current_user),
+):
+    """One-click restore of a deleted record or grievance decision back into its original location."""
+    verify_hod_or_admin(current_user)
+    item = db.query(models.SoftDeletedRecord).filter(models.SoftDeletedRecord.id == trash_id).first()
+    if not item:
+        raise HTTPException(status_code=404, detail="Recovery item not found or already restored.")
+    _authorize_trash_item(current_user, item, db)
+    result = restore_vault_record(db, item)
+    invalidate_management_caches()
+    return result
+
+
+@router.delete("/trash/{trash_id}")
+def purge_from_recovery_vault(
+    trash_id: int,
+    db: Session = Depends(database.get_db),
+    current_user: models.User = Depends(get_current_user),
+):
+    """Permanently purge a single item from the 7-day Recovery Bin."""
+    verify_hod_or_admin(current_user)
+    item = db.query(models.SoftDeletedRecord).filter(models.SoftDeletedRecord.id == trash_id).first()
+    if not item:
+        raise HTTPException(status_code=404, detail="Recovery item not found.")
+    _authorize_trash_item(current_user, item, db)
+    title = item.title
+    db.delete(item)
+    db.commit()
+    return {"success": True, "message": f"Permanently removed '{title}' from Recovery Bin."}

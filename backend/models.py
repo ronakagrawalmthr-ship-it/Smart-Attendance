@@ -1,7 +1,6 @@
-from sqlalchemy import Boolean, Column, ForeignKey, Integer, String, Float, DateTime, Enum, ARRAY, UniqueConstraint, Index
+from sqlalchemy import Boolean, Column, ForeignKey, Integer, String, Float, DateTime, Enum, UniqueConstraint, Index, Text
 from sqlalchemy.orm import relationship
 import enum
-from datetime import datetime
 try:
     from .time_utils import now_ist_naive
 except (ImportError, ValueError):
@@ -33,6 +32,8 @@ class User(Base):
     role = Column(Enum(RoleEnum))
     is_active = Column(Boolean, default=True)
     is_verified = Column(Boolean, default=True)
+    failed_login_attempts = Column(Integer, default=0)
+    locked_until = Column(DateTime, nullable=True)
 
     # Relationships
     student_profile = relationship("StudentProfile", back_populates="user", uselist=False)
@@ -281,4 +282,30 @@ class Department(Base):
     rank = Column(String, default="Academic Faculty")
     description = Column(String, nullable=True)
     created_at = Column(DateTime, default=now_ist_naive)
+
+
+class SoftDeletedRecord(Base):
+    __tablename__ = "soft_deleted_records"
+
+    id = Column(Integer, primary_key=True, index=True)
+    entity_type = Column(String, index=True, nullable=False)
+    entity_id = Column(String, index=True, nullable=True)
+    title = Column(String, nullable=False)
+    subtitle = Column(String, nullable=True)
+    department = Column(String, index=True, nullable=True)
+    payload_json = Column(Text, nullable=False)
+    deleted_by_user_id = Column(Integer, nullable=True, index=True)
+    deleted_by_name = Column(String, nullable=True)
+    deleted_at = Column(DateTime, default=now_ist_naive, index=True)
+    expires_at = Column(DateTime, index=True, nullable=False)
+
+
+class RevokedToken(Base):
+    __tablename__ = "revoked_tokens"
+
+    id = Column(Integer, primary_key=True, index=True)
+    jti = Column(String, unique=True, index=True, nullable=False)
+    user_id = Column(Integer, index=True, nullable=True)
+    expires_at = Column(DateTime, index=True, nullable=True)
+    revoked_at = Column(DateTime, default=now_ist_naive)
 

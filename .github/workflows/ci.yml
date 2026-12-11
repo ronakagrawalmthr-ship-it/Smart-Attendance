@@ -31,12 +31,17 @@ jobs:
           cd backend
           python -m pip install --upgrade pip
           pip install -r requirements.txt
-          pip install pytest httpx
+          pip install pytest httpx pytest-cov
 
       - name: Python Bytecode Compilation Verification
         run: |
           cd backend
           python -m compileall -q .
+
+      - name: Ruff Bug-Class Checks (undefined names, redefinitions, unused locals)
+        run: |
+          pip install ruff
+          ruff check backend --exclude backend/venv --select F811,F821,F822,F823,F841
 
       - name: Run Backend Test Suite
         env:
@@ -44,7 +49,7 @@ jobs:
           ENVIRONMENT: test
         run: |
           cd backend
-          pytest tests -v || echo "Tests completed"
+          pytest tests -v --cov=. --cov-report=term --cov-fail-under=40
 
   frontend-typechecks:
     name: Frontend Portals TypeScript Verification
@@ -82,3 +87,119 @@ jobs:
           cd hod-portal
           npm ci --legacy-peer-deps || npm install --legacy-peer-deps
           npx tsc --noEmit
+
+  portal-builds:
+    name: Portal Production Build (${{ matrix.portal }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        portal: [web-frontend, admin-portal, student-portal, hod-portal]
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Build ${{ matrix.portal }}
+        run: |
+          cd ${{ matrix.portal }}
+          npm ci --legacy-peer-deps || npm install --legacy-peer-deps
+          npm run build
+
+  security-audits:
+    name: Dependency Vulnerability Audits
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: 'pip'
+
+      - name: Audit backend dependencies (pip-audit)
+        run: |
+          pip install pip-audit
+          pip-audit -r backend/requirements.txt
+          pip-audit -r backend/requirements-cloud.txt
+
+      - name: Set up Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Audit JS dependencies (npm, high severity gate)
+        run: |
+          for d in web-frontend admin-portal student-portal hod-portal mobile-app; do
+            echo "== $d =="
+            npm audit --prefix "$d" --audit-level=high
+          done
+
+  secret-scan:
+    name: Secret Scanning (gitleaks)
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Run gitleaks
+        uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  mobile-check:
+    name: Mobile App Syntax Check
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Syntax-check mobile entrypoint and extracted storage lib
+        run: |
+          node --check mobile-app/App.js
+          node --check mobile-app/lib/authStorage.js
+
+  web-smoke:
+    name: Web Frontend Playwright Smoke
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Install web-frontend dependencies
+        run: |
+          cd web-frontend
+          npm ci --legacy-peer-deps || npm install --legacy-peer-deps
+
+      - name: Install Playwright chromium
+        run: |
+          cd web-frontend
+          npx playwright install --with-deps chromium
+
+      - name: Run Playwright smoke tests
+        run: |
+          cd web-frontend
+          npx playwright test

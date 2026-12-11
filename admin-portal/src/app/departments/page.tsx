@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useSyncExternalStore } from 'react';
 import { createPortal } from 'react-dom';
 import Link from 'next/link';
 import {
@@ -27,12 +27,14 @@ import {
   BookOpen,
   Calendar,
   Layers,
-  Award
+  Award,
+  RotateCcw
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { API_BASE_URL, authFetch, getHodPortalUrl } from '@/lib/api';
 import { useLiveSyncRefresh } from '@/lib/liveSync';
 import AppleDeluxeShell from '@/components/AppleDeluxeShell';
+import UndoToast, { UndoToastItem } from '@/components/UndoToast';
 
 const ICON_MAP: Record<string, any> = {
   CSE: Laptop,
@@ -101,11 +103,10 @@ export default function AllDepartmentsPage() {
   const [deleteLoading, setDeleteLoading] = useState(false);
   const [deleteForce, setDeleteForce] = useState(false);
   const [deleteError, setDeleteError] = useState<string | null>(null);
+  const [undoItem, setUndoItem] = useState<UndoToastItem | null>(null);
+  const [deptNotice, setDeptNotice] = useState<string | null>(null);
 
-  const [mounted, setMounted] = useState(false);
-  useEffect(() => {
-    setMounted(true);
-  }, []);
+  const mounted = useSyncExternalStore(() => () => {}, () => true, () => false);
 
   useEffect(() => {
     if (isModalOpen || deleteTarget) {
@@ -144,6 +145,7 @@ export default function AllDepartmentsPage() {
   };
 
   useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- mount data fetch; state updates after await
     fetchDepartmentsSummary();
   }, []);
 
@@ -252,14 +254,14 @@ export default function AllDepartmentsPage() {
 
       setModalSuccess(isEditMode ? 'Department updated successfully!' : 'Department created successfully!');
       if (typeof window !== 'undefined') {
-        window.dispatchEvent(new Event('campus-live-update'));
+        window.dispatchEvent(new CustomEvent('campus-live-update', { detail: { domains: ['directory', 'departments', 'students', 'faculty'] } }));
       }
       setTimeout(() => {
         setIsModalOpen(false);
         fetchDepartmentsSummary();
       }, 700);
-    } catch (err: any) {
-      setModalError(err.message || 'Operation failed. Please try again.');
+    } catch (err) {
+      setModalError((err as Error).message || 'Operation failed. Please try again.');
     } finally {
       setModalLoading(false);
     }
@@ -279,14 +281,22 @@ export default function AllDepartmentsPage() {
         throw new Error(result.detail || 'Failed to delete department.');
       }
 
+      const deletedName = deleteTarget.name || deleteTarget.code || 'Department';
       setDeleteTarget(null);
       setDeleteForce(false);
+      if (result.trash_id) {
+        setUndoItem({
+          trashId: result.trash_id,
+          label: `Deleted ${deletedName}`,
+          sublabel: 'Undo within 7 days to restore department',
+        });
+      }
       if (typeof window !== 'undefined') {
-        window.dispatchEvent(new Event('campus-live-update'));
+        window.dispatchEvent(new CustomEvent('campus-live-update', { detail: { domains: ['directory', 'departments', 'students', 'faculty'] } }));
       }
       fetchDepartmentsSummary();
-    } catch (err: any) {
-      setDeleteError(err.message || 'Could not delete department.');
+    } catch (err) {
+      setDeleteError((err as Error).message || 'Could not delete department.');
     } finally {
       setDeleteLoading(false);
     }
@@ -345,7 +355,14 @@ export default function AllDepartmentsPage() {
             <span>Back to College Overview</span>
           </Link>
 
-          <div className="flex items-center gap-2.5">
+          <div className="flex flex-wrap items-center gap-2.5">
+            <Link
+              href="/recovery?category=department"
+              className="inline-flex items-center space-x-1.5 text-xs font-bold text-stone-700 hover:text-stone-900 px-3.5 py-2 rounded-2xl bg-white/80 border border-stone-200/80 shadow-xs transition hover:bg-stone-50"
+            >
+              <RotateCcw className="h-3.5 w-3.5 text-amber-600" />
+              <span>7-Day Recovery Bin</span>
+            </Link>
             <button
               onClick={fetchDepartmentsSummary}
               disabled={loading}
@@ -364,6 +381,15 @@ export default function AllDepartmentsPage() {
             </button>
           </div>
         </div>
+
+        {deptNotice && (
+          <div className="rounded-2xl bg-emerald-50 border border-emerald-200 px-4 py-3 text-xs font-semibold text-emerald-800 flex items-center justify-between">
+            <span>{deptNotice}</span>
+            <button onClick={() => setDeptNotice(null)} className="text-emerald-700 hover:text-emerald-900">
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        )}
 
         {/* Hero Title Section */}
         <header className="rounded-3xl bg-white/80 border border-stone-200/80 p-5 sm:p-8 backdrop-blur-xl shadow-sm flex flex-col md:flex-row md:items-center justify-between gap-4 sm:gap-6">
@@ -944,6 +970,17 @@ export default function AllDepartmentsPage() {
           document.body
         )}
       </div>
+      <UndoToast
+        item={undoItem}
+        onDismiss={() => setUndoItem(null)}
+        onRestored={(msg) => {
+          setDeptNotice(msg);
+          setTimeout(() => setDeptNotice(null), 4500);
+          fetchDepartmentsSummary();
+        }}
+        onError={(msg) => setDeleteError(msg)}
+        recoveryHref="/recovery?category=department"
+      />
     </AppleDeluxeShell>
   );
 }

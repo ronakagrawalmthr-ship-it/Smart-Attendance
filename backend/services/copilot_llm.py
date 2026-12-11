@@ -42,6 +42,50 @@ def mask_secret(val: Optional[str]) -> str:
     return f"{clean[:4]}••••{clean[-4:]}"
 
 
+def _is_safe_llm_url(url: str, allow_local: bool = False) -> bool:
+    """Validate LLM endpoint URL scheme and reject cloud metadata / SSRF targets."""
+    try:
+        import ipaddress
+        parsed = urllib.parse.urlparse(url)
+        if parsed.scheme not in ("https", "http"):
+            return False
+        host = (parsed.hostname or "").lower()
+        if not host:
+            return False
+        if host in ("127.0.0.1", "localhost", "::1"):
+            return allow_local
+        try:
+            ip = ipaddress.ip_address(host)
+            if ip.is_link_local or ip.is_multicast or ip.is_reserved or ip.is_loopback or ip.is_unspecified:
+                return allow_local and ip.is_loopback
+            if ip.is_private and not allow_local:
+                return False
+        except ValueError:
+            pass
+        if not allow_local and parsed.scheme != "https":
+            return False
+        return True
+    except Exception:
+        return False
+
+
+def _decrypt_ai_secret(val: str) -> str:
+    clean = (val or "").strip()
+    if not clean.startswith("enc:"):
+        return clean
+    try:
+        try:
+            from ..security import _get_cipher
+        except (ImportError, ValueError):
+            from security import _get_cipher
+        cipher = _get_cipher()
+        if cipher:
+            return cipher.decrypt(clean[4:].encode("utf-8")).decode("utf-8")
+    except Exception:
+        pass
+    return ""
+
+
 def _load_db_ai_config(db: Any = None) -> Dict[str, str]:
     if not db:
         return {}
@@ -54,7 +98,7 @@ def _load_db_ai_config(db: Any = None) -> Dict[str, str]:
         if row and row.value:
             data = json.loads(row.value)
             if isinstance(data, dict):
-                return {str(k): str(v).strip() for k, v in data.items() if v is not None}
+                return {str(k): _decrypt_ai_secret(str(v)) for k, v in data.items() if v is not None}
     except Exception as exc:
         logger.debug("Could not read helpify_ai_config from DB: %s", exc)
     return {}
@@ -108,6 +152,9 @@ def _post_json(
     provider_label: str,
 ) -> Tuple[Optional[Dict[str, Any]], Optional[int]]:
     """Send an HTTP POST JSON request with Helpify headers (avoids Cloudflare Python-urllib blocks)."""
+    if urllib.parse.urlparse(url).scheme not in ("http", "https"):
+        logger.warning("%s refused non-http(s) URL scheme", provider_label)
+        return None, None
     req_headers = dict(DEFAULT_HTTP_HEADERS)
     if headers:
         req_headers.update(headers)
@@ -174,6 +221,9 @@ def _call_gemini(
         if status_code in (401, 403):
             _GEMINI_KEY_COOLDOWN_UNTIL[api_key] = time.time() + 600.0
             return None
+        if status_code == 429:
+            _GEMINI_KEY_COOLDOWN_UNTIL[api_key] = time.time() + 60.0
+            return None
         if res_data is None and status_code is None:
             return None
         if status_code == 404:
@@ -236,7 +286,8 @@ def _call_openai_compatible(
 
     choices = res_data.get("choices") or []
     if choices and isinstance(choices[0], dict) and "message" in choices[0]:
-        text = str(choices[0]["message"].get("content", "")).strip()
+        raw_content = choices[0]["message"].get("content")
+        text = (raw_content if isinstance(raw_content, str) else "").strip()
         if text:
             return text, f"{provider_label} ({model})"
     for direct_key in ("response", "reply", "text", "output"):
@@ -269,6 +320,8 @@ def get_helpify_provider_status(db: Any = None) -> Dict[str, Any]:
         "any_llm_configured": any([gemini_key, groq_key, omni_active, freellm_active, openrouter_key, openai_key]),
         "gemini_preview": mask_secret(gemini_key),
         "groq_preview": mask_secret(groq_key),
+        "openrouter_preview": mask_secret(openrouter_key),
+        "openai_preview": mask_secret(openai_key),
         "omniroute_url": _resolve_setting(db_cfg, "OMNIROUTE_URL", "omniroute_url"),
         "omniroute_model": _resolve_setting(db_cfg, "OMNIROUTE_MODEL", "omniroute_model", "deepseek-ai/DeepSeek-V3"),
         "omniroute_key_preview": mask_secret(omni_key),
@@ -386,8 +439,8 @@ def _sanitize_chat_markdown(text: str) -> str:
     if stripped.startswith("{") and stripped.endswith("}"):
         return text
 
-    # Normalize <br> inside markdown table cells or prose without breaking raw URLs/code
-    cleaned = re.sub(r"<br\s*/?>", ", ", text, flags=re.IGNORECASE)
+    cleaned = text.replace("\u202f", " ").replace("\u00a0", " ")
+    cleaned = re.sub(r"<br\s*/?>", ", ", cleaned, flags=re.IGNORECASE)
     latex_markers = (
         "\\(", "\\)", "\\[", "\\]", "\\frac", "\\dfrac", "\\sqrt",
         "\\times", "\\pm", "\\lim", "\\to", "\\Delta", "\\pi", "\\int",
@@ -444,16 +497,18 @@ def _dispatch_chat_llm(
 ) -> Optional[Tuple[str, str]]:
 
     primary_gemini = _resolve_setting(db_cfg, "GEMINI_API_KEY", "gemini_api_key") or _resolve_setting(db_cfg, "GOOGLE_API_KEY", "gemini_api_key")
-    gemini_candidates = [
-        k.strip()
-        for k in (
-            primary_gemini,
-            os.getenv("GEMINI_API_KEY_BACKUP", ""),
-            os.getenv("GEMINI_API_KEY_BACKUP_2", ""),
-            os.getenv("GEMINI_API_KEY_BACKUP_3", ""),
-        )
-        if k and k.strip()
+    gemini_raw_pool = [
+        primary_gemini,
+        os.getenv("GEMINI_API_KEY_BACKUP", ""),
+        os.getenv("GEMINI_API_KEY_BACKUP_2", ""),
+        os.getenv("GEMINI_API_KEY_BACKUP_3", ""),
     ]
+    gemini_candidates = []
+    for raw_entry in gemini_raw_pool:
+        for part in (raw_entry or "").split(","):
+            clean_part = part.strip()
+            if clean_part:
+                gemini_candidates.append(clean_part)
     for g_key in dict.fromkeys(gemini_candidates):
         result = _call_gemini(
             g_key, system_prompt, history_items, message, temperature, max_tokens, timeout
@@ -559,7 +614,7 @@ def _dispatch_chat_llm(
             return result
 
     custom_url = _resolve_setting(db_cfg, "LLM_API_URL", "llm_api_url")
-    if custom_url:
+    if custom_url and _is_safe_llm_url(custom_url, allow_local=False):
         custom_key = _resolve_setting(db_cfg, "LLM_API_KEY", "llm_api_key")
         custom_model = _resolve_setting(db_cfg, "LLM_MODEL", "llm_model", "default")
         result = _call_openai_compatible(
@@ -586,7 +641,7 @@ def invoke_chat_llm(
     message: str,
     temperature: float = 0.4,
     max_tokens: int = 800,
-    timeout: float = 6.0,
+    timeout: float = 8.0,
     db: Any = None,
 ) -> Optional[Tuple[str, str]]:
     """
@@ -603,8 +658,9 @@ def invoke_chat_llm(
     db_cfg = _load_db_ai_config(db)
     history_items = _extract_history_messages(history)
     grounded_prompt = _ground_system_prompt(system_prompt, message)
+    capped_timeout = min(max(float(timeout), 2.0), 8.0)
     result = _dispatch_chat_llm(
-        grounded_prompt, history_items, message, temperature, max_tokens, timeout, db_cfg
+        grounded_prompt, history_items, message[:4000], temperature, max_tokens, capped_timeout, db_cfg
     )
     if not result:
         return None

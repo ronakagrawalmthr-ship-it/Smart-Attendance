@@ -147,7 +147,8 @@ def run_stress_audit():
             "semester": 4,
             "section": "A"
         }
-        from jose import jwt, JWTError
+        import jwt
+        from jwt import InvalidTokenError as JWTError
         token = jwt.encode(qr_payload, security.SECRET_KEY, algorithm=security.ALGORITHM)
         check(f"QR Token generated as JWT (Run {iteration})", token is not None and token.count(".") == 2)
         
@@ -319,7 +320,7 @@ def run_stress_audit():
         admin_rec = db.query(models.User).filter(models.User.email == "spideronak@gmail.com").first()
         check(f"Master admin spideronak@gmail.com exists (Run {iteration})", admin_rec is not None)
         check(f"Master admin role is admin (Run {iteration})", admin_rec.role == models.RoleEnum.admin)
-        check(f"Master admin is_verified is True (Run {iteration})", admin_rec.is_verified == True)
+        check(f"Master admin is_verified is True (Run {iteration})", admin_rec.is_verified == True)  # noqa: E712
         
         # Verify zero fake students
         fake_students = db.query(models.StudentProfile).filter(models.StudentProfile.roll_number.ilike("%fake%")).count()

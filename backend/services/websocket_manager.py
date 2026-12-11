@@ -3,7 +3,7 @@ Smart Attendance - Real-Time WebSocket Connection Manager
 Provides live roster streaming, broadcast alerts, and session synchronization.
 """
 
-from fastapi import WebSocket, WebSocketDisconnect
+from fastapi import WebSocket
 from typing import Dict, List, Any, Optional
 import json
 import asyncio
@@ -24,12 +24,12 @@ class ConnectionManager:
         if loop is not None:
             self.loop = loop
 
-    async def connect_session(self, session_id: int, websocket: WebSocket):
+    async def connect_session(self, session_id: int, websocket: WebSocket, subprotocol: Optional[str] = None):
         try:
             self.set_event_loop(asyncio.get_running_loop())
         except RuntimeError:
             pass
-        await websocket.accept()
+        await websocket.accept(subprotocol=subprotocol)
         if session_id not in self.active_session_connections:
             self.active_session_connections[session_id] = []
         self.active_session_connections[session_id].append(websocket)
@@ -41,12 +41,12 @@ class ConnectionManager:
             if not self.active_session_connections[session_id]:
                 del self.active_session_connections[session_id]
 
-    async def connect_global(self, websocket: WebSocket):
+    async def connect_global(self, websocket: WebSocket, subprotocol: Optional[str] = None):
         try:
             self.set_event_loop(asyncio.get_running_loop())
         except RuntimeError:
             pass
-        await websocket.accept()
+        await websocket.accept(subprotocol=subprotocol)
         if websocket not in self.global_connections:
             self.global_connections.append(websocket)
 

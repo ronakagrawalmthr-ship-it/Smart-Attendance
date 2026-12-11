@@ -1,4 +1,3 @@
-import re
 from pathlib import Path
 
 backend_dir = Path("backend")

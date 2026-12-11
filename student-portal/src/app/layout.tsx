@@ -2,12 +2,16 @@ import type { Metadata, Viewport } from "next";
 import LiveSyncBootstrap from "@/components/LiveSyncBootstrap";
 import "./globals.css";
 
+// Nonce-based CSP (see src/proxy.ts) requires per-request rendering.
+export const dynamic = "force-dynamic";
+
 export const viewport: Viewport = {
   width: "device-width",
   initialScale: 1,
   viewportFit: "cover",
   interactiveWidget: "resizes-content",
   themeColor: "#FAF7F2",
+  colorScheme: "light",
 };
 
 export const metadata: Metadata = {

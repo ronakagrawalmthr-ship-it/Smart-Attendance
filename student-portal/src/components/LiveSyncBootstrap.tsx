@@ -86,7 +86,7 @@ export default function LiveSyncBootstrap() {
       const wsBase = httpBase.replace(/^https:\/\//i, 'wss://').replace(/^http:\/\//i, 'ws://');
 
       try {
-        ws = new WebSocket(`${wsBase}/ws/live?token=${encodeURIComponent(token)}`);
+        ws = new WebSocket(`${wsBase}/ws/live`, ['bearer', token]);
       } catch {
         return;
       }

@@ -32,12 +32,15 @@ import {
   Camera,
   Bot,
   MapPin,
-  Zap
+  Zap,
+  LayoutGrid,
+  List
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { API_BASE_URL, authFetch, authFetchWithRetry, isNetworkError } from '@/lib/api';
 import { useLiveSyncRefresh } from '@/lib/liveSync';
 import AppleDeluxeShell from '@/components/AppleDeluxeShell';
+import TimetableVisualGrid from '@/components/TimetableVisualGrid';
 
 interface DaySession {
   log_id: number;
@@ -82,7 +85,7 @@ export default function StudentDashboard() {
   const [loading, setLoading] = useState(true);
   const [fetchError, setFetchError] = useState<string | null>(null);
   const [retryingMetrics, setRetryingMetrics] = useState(false);
-  const [activeTab, setActiveTab] = useState<'subject' | 'day' | 'recent'>('subject');
+  const [activeTab, setActiveTab] = useState<'all' | 'subject' | 'day' | 'recent'>('all');
   const [simulatorDelta, setSimulatorDelta] = useState<number>(0);
 
   const [studentData, setStudentData] = useState({
@@ -205,6 +208,9 @@ export default function StudentDashboard() {
   const [todayHoliday, setTodayHoliday] = useState<any>(null);
   const [loadingSchedule, setLoadingSchedule] = useState(false);
   const [scheduleError, setScheduleError] = useState<string | null>(null);
+  const [scheduleView, setScheduleView] = useState<'today' | 'week'>('today');
+  const [weeklySchedule, setWeeklySchedule] = useState<Record<string, any[]>>({});
+  const [loadingWeekly, setLoadingWeekly] = useState(false);
 
   const [aiAdvisor, setAiAdvisor] = useState<any>(null);
   const [loadingAi, setLoadingAi] = useState(false);
@@ -265,6 +271,26 @@ export default function StudentDashboard() {
         isUpcoming: Boolean(slot.is_upcoming),
         label: slot.is_ongoing ? 'Live Now' : (slot.is_past ? 'Concluded' : 'Upcoming')
       };
+    }
+  };
+
+  const fetchWeeklySchedule = async () => {
+    try {
+      setLoadingWeekly(true);
+      const b = studentData.branch || (typeof window !== 'undefined' ? localStorage.getItem('student_branch') : '') || '';
+      const sem = studentData.semester || (typeof window !== 'undefined' ? Number(localStorage.getItem('student_semester') || 1) : 1);
+      const sec = studentData.section || (typeof window !== 'undefined' ? localStorage.getItem('student_section') : '') || 'A';
+      if (!b) return;
+      const params = new URLSearchParams({ branch: b, semester: String(sem), section: sec });
+      const res = await authFetchWithRetry(`${API_BASE_URL}/timetable/weekly?${params.toString()}`, {}, { retries: 2, backoffMs: 300 });
+      if (res && res.ok) {
+        const data = await res.json();
+        setWeeklySchedule(data.schedule || {});
+      }
+    } catch {
+      console.warn('Error fetching weekly schedule.');
+    } finally {
+      setLoadingWeekly(false);
     }
   };
 
@@ -341,11 +367,15 @@ export default function StudentDashboard() {
     fetchTodaySchedule();
     fetchAiAdvisor();
 
-    // 📡 Live Sync Heartbeat: Polls SQLite DB every 3s to update student attendance live
+    // 📡 Live Sync Heartbeat: Polls backend DB every 5s to update student attendance live
     const liveInterval = setInterval(async () => {
       if (typeof document !== 'undefined' && document.hidden) return;
       try {
         const res = await authFetch(`${API_BASE_URL}/portal/metrics`);
+        if (res.status === 401) {
+          clearInterval(liveInterval);
+          return;
+        }
         if (res.ok) {
           const data = await res.json();
           setStudentData(prev => ({
@@ -358,6 +388,13 @@ export default function StudentDashboard() {
             academicYearLabel: data.profile?.academic_year_label || prev.academicYearLabel,
             stage: data.profile?.stage || prev.stage,
             branch: data.profile?.branch || prev.branch,
+            subBatch: data.profile?.sub_batch ?? prev.subBatch,
+            parentContact: data.profile?.parent_contact ?? prev.parentContact,
+            iaMarks: data.metrics?.ia_marks ?? prev.iaMarks,
+            iaMax: data.metrics?.ia_max ?? prev.iaMax,
+            standing: data.metrics?.standing || prev.standing,
+            eligibility: data.metrics?.eligibility_status || data.metrics?.eligibility || prev.eligibility,
+            eligibility: data.metrics?.eligibility_status || data.metrics?.eligibility || prev.eligibility,
             photoThumbnail: data.profile?.photo_thumbnail || prev.photoThumbnail,
             requiredThreshold: Number(data.metrics?.required_threshold ?? prev.requiredThreshold) || 75,
             overallAttendance: data.metrics?.overall_percentage ?? prev.overallAttendance,
@@ -365,13 +402,15 @@ export default function StudentDashboard() {
             attendedClasses: data.metrics?.attended_classes ?? prev.attendedClasses,
             absentClasses: data.metrics?.absent_classes ?? prev.absentClasses,
             subjects: (data.subjects && data.subjects.length > 0) ? data.subjects : ((data.subject_wise && data.subject_wise.length > 0) ? data.subject_wise : prev.subjects),
+            dayWise: (data.day_wise && data.day_wise.length > 0) ? data.day_wise : prev.dayWise,
+            guestLectures: data.guest_lectures ?? prev.guestLectures,
             recentLogs: (data.recent_logs && data.recent_logs.length > 0) ? data.recent_logs : ((data.recent_attendance && data.recent_attendance.length > 0) ? data.recent_attendance : prev.recentLogs)
           }));
         }
-      } catch (e) {
+      } catch {
         // Silent background heartbeat catch
       }
-    }, 3000);
+    }, 5000);
 
     return () => clearInterval(liveInterval);
   }, []);
@@ -385,9 +424,11 @@ export default function StudentDashboard() {
   const neededClasses = (total > 0 && !isAboveThreshold && thresholdRatio < 1) ? Math.ceil((thresholdRatio * total - attended) / (1 - thresholdRatio)) : 0;
   const absentRate = total > 0 ? ((studentData.absentClasses / total) * 100).toFixed(1) : '0.0';
   const attendanceQuality = studentData.overallAttendance >= 85 ? 'Excellent' : studentData.overallAttendance >= requiredThreshold ? 'Good' : 'Needs Attention';
-  const nextSubjectText = studentData.subjects && studentData.subjects.length > 0
-    ? `Next Class: ${studentData.subjects[0].name}`
-    : 'Academic Schedule Active';
+  const nextSubjectText = (todaySchedule && todaySchedule.length > 0)
+    ? `Next Class: ${todaySchedule[0].subject_name || todaySchedule[0].subject || 'Lecture'}${todaySchedule[0].start_time ? ` (${todaySchedule[0].start_time})` : ''}`
+    : (studentData.subjects && studentData.subjects.length > 0
+      ? `Primary Course: ${studentData.subjects[0].name}`
+      : 'Academic Schedule Active');
 
   // 🧮 What-If Simulator Predictive Calculations:
   // If delta < 0: Student misses |delta| upcoming classes (taking rest)
@@ -487,16 +528,16 @@ export default function StudentDashboard() {
 
             {/* 📅 Today's Live Academic Schedule Widget */}
             <div className="rounded-[28px] bg-white border border-stone-200/80 p-5 sm:p-6 shadow-[0_4px_20px_rgba(0,0,0,0.03)] space-y-4">
-              <div className="flex items-center justify-between">
+              <div className="flex flex-wrap items-center justify-between gap-3">
                 <div className="flex items-center space-x-2.5">
                   <div className="h-9 w-9 rounded-xl bg-blue-50 text-blue-700 flex items-center justify-center border border-blue-200/60 font-bold">
                     <Calendar className="h-4 w-4" />
                   </div>
                   <div>
                     <h3 className="text-sm font-extrabold text-stone-900 tracking-tight flex flex-wrap items-center gap-2">
-                      <span>Today's Academic Schedule</span>
+                      <span>{scheduleView === 'week' ? 'Weekly Academic Timetable' : "Today's Academic Schedule"}</span>
                       <span className="text-[11px] font-bold text-stone-600 bg-stone-100 border border-stone-200/80 px-2.5 py-0.5 rounded-full">
-                        {currentDateStr || scheduleDay}
+                        {scheduleView === 'week' ? `Sem ${studentData.semester} • Sec ${studentData.section}` : (currentDateStr || scheduleDay)}
                       </span>
                     </h3>
                     <p className="text-[11px] text-stone-400 font-medium">
@@ -505,17 +546,49 @@ export default function StudentDashboard() {
                   </div>
                 </div>
 
-                <button
-                  onClick={fetchTodaySchedule}
-                  disabled={loadingSchedule}
-                  className="p-2 rounded-xl text-stone-400 hover:text-stone-700 hover:bg-stone-100 transition"
-                  title="Refresh Timetable"
-                >
-                  <RefreshCw className={`h-4 w-4 ${loadingSchedule ? 'animate-spin text-blue-600' : ''}`} />
-                </button>
+                <div className="flex items-center gap-2">
+                  <div className="inline-flex items-center p-1 rounded-xl bg-stone-100 border border-stone-200/80">
+                    <button
+                      type="button"
+                      onClick={() => setScheduleView('today')}
+                      className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-bold transition ${scheduleView === 'today' ? 'bg-white text-stone-900 shadow-xs' : 'text-stone-500 hover:text-stone-800'}`}
+                    >
+                      <List className="h-3 w-3" />
+                      <span>Today</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setScheduleView('week');
+                        if (Object.keys(weeklySchedule).length === 0) fetchWeeklySchedule();
+                      }}
+                      className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-bold transition ${scheduleView === 'week' ? 'bg-white text-stone-900 shadow-xs' : 'text-stone-500 hover:text-stone-800'}`}
+                    >
+                      <LayoutGrid className="h-3 w-3" />
+                      <span>Full Week</span>
+                    </button>
+                  </div>
+                  <button
+                    onClick={() => (scheduleView === 'week' ? fetchWeeklySchedule() : fetchTodaySchedule())}
+                    disabled={scheduleView === 'week' ? loadingWeekly : loadingSchedule}
+                    className="p-2 rounded-xl text-stone-400 hover:text-stone-700 hover:bg-stone-100 transition"
+                    title="Refresh Timetable"
+                  >
+                    <RefreshCw className={`h-4 w-4 ${(scheduleView === 'week' ? loadingWeekly : loadingSchedule) ? 'animate-spin text-blue-600' : ''}`} />
+                  </button>
+                </div>
               </div>
 
-              {todayHoliday ? (
+              {scheduleView === 'week' ? (
+                loadingWeekly ? (
+                  <div className="py-8 text-center text-xs text-stone-400 flex items-center justify-center space-x-2">
+                    <RefreshCw className="h-4 w-4 animate-spin text-stone-500" />
+                    <span>Loading full weekly timetable...</span>
+                  </div>
+                ) : (
+                  <TimetableVisualGrid schedule={weeklySchedule} readOnly />
+                )
+              ) : todayHoliday ? (
                 <div className="py-6 px-5 rounded-2xl bg-gradient-to-r from-amber-50 via-orange-50 to-amber-50 border border-amber-200/90 flex flex-col sm:flex-row items-center gap-4 text-center sm:text-left shadow-2xs">
                   <div className="h-12 w-12 rounded-2xl bg-amber-100 text-amber-700 flex items-center justify-center shrink-0 border border-amber-200 shadow-sm">
                     <Sparkles className="h-6 w-6 text-amber-600 animate-pulse" />
@@ -1185,85 +1258,109 @@ export default function StudentDashboard() {
               </div>
             </div>
 
-            {/* 📚 Subject-Wise Attendance Overview Cards */}
-            <div id="subjects-section" className="scroll-mt-16 rounded-[28px] bg-white p-4 sm:p-7 border border-stone-200/80 shadow-[0_4px_20px_rgba(0,0,0,0.03)] space-y-5">
-              <div className="flex items-center justify-between border-b border-stone-100 pb-4">
-                <div>
-                  <h2 className="text-base font-extrabold text-stone-900 tracking-tight flex items-center space-x-2">
-                    <BookOpen className="h-4 w-4 text-blue-600" />
-                    <span>Subject-Wise Attendance & Conductor Roster</span>
-                  </h2>
-                  <p className="text-xs text-stone-500 mt-0.5">
-                    Current turnout breakdown across enrolled subjects for {studentData.academicYearLabel || ('Semester ' + studentData.semester)}.
-                  </p>
-                </div>
-                <span className="text-xs font-bold text-stone-600 bg-stone-100 px-3 py-1 rounded-full border border-stone-200">
-                  {studentData.subjects.length} Subjects Active
-                </span>
-              </div>
-
-              {studentData.subjects.length === 0 ? (
-                <div className="py-10 text-center rounded-2xl bg-stone-50/60 border border-dashed border-stone-200 p-6 space-y-2">
-                  <BookOpen className="h-8 w-8 text-stone-300 mx-auto" />
-                  <p className="text-xs font-semibold text-stone-600">No subject courses enrolled yet for Semester {studentData.semester}</p>
-                  <p className="text-[11px] text-stone-400">Once your faculty or HOD assigns subjects to your batch, live course turnouts will appear here.</p>
-                </div>
-              ) : (
-                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
-                  {studentData.subjects.map((sub) => {
-                    const subSafe = sub.pct >= requiredThreshold;
-                    const subSafeRest = sub.total > 0 && subSafe && thresholdRatio > 0 ? Math.max(0, Math.floor(sub.attended / thresholdRatio - sub.total)) : 0;
-                    const subNeeded = sub.total > 0 && !subSafe && thresholdRatio < 1 ? Math.ceil((thresholdRatio * sub.total - sub.attended) / (1 - thresholdRatio)) : 0;
-                    return (
-                      <div key={sub.code} className="p-4 rounded-2xl bg-stone-50/70 border border-stone-200/70 space-y-3 hover:shadow-xs transition">
-                        <div className="flex items-center justify-between">
-                          <span className="font-mono text-[11px] font-bold text-blue-800 bg-blue-100/70 px-2 py-0.5 rounded-md border border-blue-200">
-                            {sub.code}
-                          </span>
-                          <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full border ${subSafe
-                            ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
-                            : 'bg-rose-50 text-rose-700 border-rose-200'
-                            }`}>
-                            {subSafe ? 'Safe' : 'Warning'}
-                          </span>
-                        </div>
-
-                        <div>
-                          <h4 className="text-xs font-bold text-stone-900 line-clamp-1">{sub.name}</h4>
-                          <p className="text-[11px] text-stone-500 truncate">{sub.teachers?.[0] || 'Faculty Member'}</p>
-                        </div>
-
-                        <div>
-                          <div className="flex items-center justify-between text-xs mb-1">
-                            <span className="font-extrabold text-stone-900">{sub.pct.toFixed(1)}%</span>
-                            <span className="text-stone-500 text-[11px] font-mono">{sub.attended}/{sub.total} held</span>
-                          </div>
-                          <div className="w-full h-2 rounded-full bg-stone-200/80 overflow-hidden">
-                            <div
-                              className={`h-full rounded-full transition-all duration-500 ${subSafe ? 'bg-blue-600' : 'bg-rose-500'}`}
-                              style={{ width: `${Math.min(sub.pct, 100)}%` }}
-                            />
-                          </div>
-                        </div>
-
-                        {/* Granular Rest Allowance per subject */}
-                        <div className="pt-2 border-t border-stone-200/60 text-[11px] flex items-center justify-between">
-                          <span className="text-stone-500">Rest Allowance:</span>
-                          <span className={`font-semibold ${subSafe ? (subSafeRest > 0 ? 'text-emerald-700' : 'text-amber-700') : 'text-rose-700'}`}>
-                            {subSafe
-                              ? (subSafeRest > 0 ? `Can miss ${subSafeRest} cls` : '0 safe misses')
-                              : `Need +${subNeeded} cls`}
-                          </span>
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
-              )}
+            {/* 🔖 Breakdown View Filter Pills */}
+            <div className="flex flex-wrap items-center gap-1.5 bg-stone-100/80 p-1.5 rounded-2xl border border-stone-200/70 w-fit">
+              {[
+                { key: 'all', label: 'All Sections' },
+                { key: 'subject', label: `Subjects (${studentData.subjects.length})` },
+                { key: 'day', label: `Day-Wise (${studentData.dayWise?.length || 0})` },
+                { key: 'recent', label: `Recent Logs (${studentData.recentLogs.length})` }
+              ].map((t) => (
+                <button
+                  key={t.key}
+                  type="button"
+                  onClick={() => setActiveTab(t.key as any)}
+                  className={`px-3 py-1.5 rounded-xl text-xs font-bold transition cursor-pointer ${activeTab === t.key
+                    ? 'bg-white text-stone-900 shadow-2xs border border-stone-200/80'
+                    : 'text-stone-500 hover:text-stone-800'
+                    }`}
+                >
+                  {t.label}
+                </button>
+              ))}
             </div>
 
+            {/* 📚 Subject-Wise Attendance Overview Cards */}
+            {(activeTab === 'all' || activeTab === 'subject') && (
+              <div id="subjects-section" className="scroll-mt-16 rounded-[28px] bg-white p-4 sm:p-7 border border-stone-200/80 shadow-[0_4px_20px_rgba(0,0,0,0.03)] space-y-5">
+                <div className="flex items-center justify-between border-b border-stone-100 pb-4">
+                  <div>
+                    <h2 className="text-base font-extrabold text-stone-900 tracking-tight flex items-center space-x-2">
+                      <BookOpen className="h-4 w-4 text-blue-600" />
+                      <span>Subject-Wise Attendance & Conductor Roster</span>
+                    </h2>
+                    <p className="text-xs text-stone-500 mt-0.5">
+                      Current turnout breakdown across enrolled subjects for {studentData.academicYearLabel || ('Semester ' + studentData.semester)}.
+                    </p>
+                  </div>
+                  <span className="text-xs font-bold text-stone-600 bg-stone-100 px-3 py-1 rounded-full border border-stone-200">
+                    {studentData.subjects.length} Subjects Active
+                  </span>
+                </div>
+
+                {studentData.subjects.length === 0 ? (
+                  <div className="py-10 text-center rounded-2xl bg-stone-50/60 border border-dashed border-stone-200 p-6 space-y-2">
+                    <BookOpen className="h-8 w-8 text-stone-300 mx-auto" />
+                    <p className="text-xs font-semibold text-stone-600">No subject courses enrolled yet for Semester {studentData.semester}</p>
+                    <p className="text-[11px] text-stone-400">Once your faculty or HOD assigns subjects to your batch, live course turnouts will appear here.</p>
+                  </div>
+                ) : (
+                  <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
+                    {studentData.subjects.map((sub) => {
+                      const subSafe = sub.pct >= requiredThreshold;
+                      const subSafeRest = sub.total > 0 && subSafe && thresholdRatio > 0 ? Math.max(0, Math.floor(sub.attended / thresholdRatio - sub.total)) : 0;
+                      const subNeeded = sub.total > 0 && !subSafe && thresholdRatio < 1 ? Math.ceil((thresholdRatio * sub.total - sub.attended) / (1 - thresholdRatio)) : 0;
+                      return (
+                        <div key={sub.code} className="p-4 rounded-2xl bg-stone-50/70 border border-stone-200/70 space-y-3 hover:shadow-xs transition">
+                          <div className="flex items-center justify-between">
+                            <span className="font-mono text-[11px] font-bold text-blue-800 bg-blue-100/70 px-2 py-0.5 rounded-md border border-blue-200">
+                              {sub.code}
+                            </span>
+                            <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full border ${subSafe
+                              ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                              : 'bg-rose-50 text-rose-700 border-rose-200'
+                              }`}>
+                              {subSafe ? 'Safe' : 'Warning'}
+                            </span>
+                          </div>
+
+                          <div>
+                            <h4 className="text-xs font-bold text-stone-900 line-clamp-1">{sub.name}</h4>
+                            <p className="text-[11px] text-stone-500 truncate">{sub.teachers?.[0] || 'Faculty Member'}</p>
+                          </div>
+
+                          <div>
+                            <div className="flex items-center justify-between text-xs mb-1">
+                              <span className="font-extrabold text-stone-900">{sub.pct.toFixed(1)}%</span>
+                              <span className="text-stone-500 text-[11px] font-mono">{sub.attended}/{sub.total} held</span>
+                            </div>
+                            <div className="w-full h-2 rounded-full bg-stone-200/80 overflow-hidden">
+                              <div
+                                className={`h-full rounded-full transition-all duration-500 ${subSafe ? 'bg-blue-600' : 'bg-rose-500'}`}
+                                style={{ width: `${Math.min(sub.pct, 100)}%` }}
+                              />
+                            </div>
+                          </div>
+
+                          {/* Granular Rest Allowance per subject */}
+                          <div className="pt-2 border-t border-stone-200/60 text-[11px] flex items-center justify-between">
+                            <span className="text-stone-500">Rest Allowance:</span>
+                            <span className={`font-semibold ${subSafe ? (subSafeRest > 0 ? 'text-emerald-700' : 'text-amber-700') : 'text-rose-700'}`}>
+                              {subSafe
+                                ? (subSafeRest > 0 ? `Can miss ${subSafeRest} cls` : '0 safe misses')
+                                : `Need +${subNeeded} cls`}
+                            </span>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            )}
+
             {/* 📅 Day-Wise Attendance History */}
-            {studentData.dayWise && studentData.dayWise.length > 0 && (
+            {(activeTab === 'all' || activeTab === 'day') && studentData.dayWise && studentData.dayWise.length > 0 && (
               <div className="rounded-[28px] bg-white p-6 sm:p-7 border border-stone-200/80 shadow-[0_4px_20px_rgba(0,0,0,0.03)] space-y-4">
                 <div className="flex items-center justify-between">
                   <div>
@@ -1298,7 +1395,7 @@ export default function StudentDashboard() {
             )}
 
             {/* 🌟 Special Guest Lectures & Industry Seminars */}
-            {studentData.guestLectures && studentData.guestLectures.total > 0 && (
+            {(activeTab === 'all' || activeTab === 'recent') && studentData.guestLectures && studentData.guestLectures.total > 0 && (
               <div className="rounded-[28px] bg-white p-6 sm:p-7 border border-stone-200/80 shadow-[0_4px_20px_rgba(0,0,0,0.03)] space-y-4">
                 <div className="flex items-center justify-between">
                   <div>
@@ -1473,10 +1570,10 @@ export default function StudentDashboard() {
 
       </div>
 
-      {/* 🤖 Floating Helpify AI Assistant Button (Desktop/Tablet — on Mobile Helpify sits in bottom dock) */}
+      {/* 🤖 Floating Helpify AI Assistant Button (Hidden on compact/landscape dock heights to avoid overlap) */}
       <Link
         href="/copilot"
-        className="hidden md:flex fixed bottom-6 right-6 z-40 items-center gap-2 bg-stone-900/95 hover:bg-stone-900 text-white px-4 py-2.5 rounded-full shadow-2xl border border-white/20 transition-all hover:scale-105 group backdrop-blur-xl"
+        className="hidden md:flex landscape-compact-hide fixed bottom-6 right-6 z-40 items-center gap-2 bg-stone-900/95 hover:bg-stone-900 text-white px-4 py-2.5 rounded-full shadow-2xl border border-white/20 transition-all hover:scale-105 group backdrop-blur-xl"
         title="Open Helpify AI Assistant"
       >
         <div className="h-6 w-6 rounded-full bg-gradient-to-tr from-purple-500 via-indigo-500 to-cyan-400 text-white flex items-center justify-center">

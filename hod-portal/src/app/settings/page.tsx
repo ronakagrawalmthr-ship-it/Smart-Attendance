@@ -81,13 +81,14 @@ export default function HODSettingsPage() {
         setEmailAlertsEnabled(data.email_alerts_enabled !== undefined ? data.email_alerts_enabled : true);
       }
     } catch (err) {
-      console.log('Using local/cached HOD settings.');
+      console.warn('Using local/cached HOD settings.');
     } finally {
       setLoading(false);
     }
   };
 
   useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- mount data fetch; state updates after await
     fetchProfile();
   }, []);
 
@@ -114,11 +115,6 @@ export default function HODSettingsPage() {
 
     try {
       setSaving(true);
-      let token = typeof window !== 'undefined' ? localStorage.getItem('hod_token') : null;
-      if (!token) {
-        token = '';
-        if (typeof window !== 'undefined') localStorage.setItem('hod_token', token);
-      }
 
       const payload: any = {
         full_name: fullName,
@@ -149,37 +145,29 @@ export default function HODSettingsPage() {
         payload.new_password = newPassword;
       }
 
-      // Guarantee local persistence immediately
-      if (typeof window !== 'undefined') {
-        localStorage.setItem('hod_custom_settings', JSON.stringify(payload));
-        localStorage.setItem('hod_name', fullName);
-        window.dispatchEvent(new Event('campus-profile-updated'));
+      const res = await authFetch(`${API_BASE_URL}/management/hod/profile`, {
+        method: 'PUT',
+        headers: {
+          'Content-Type': 'application/json'
+        },
+        body: JSON.stringify(payload)
+      });
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        throw new Error(err?.detail || `Failed to save settings (HTTP ${res.status}).`);
       }
 
-      try {
-        const res = await authFetch(`${API_BASE_URL}/management/hod/profile`, {
-          method: 'PUT',
-          headers: {
-            'Content-Type': 'application/json'
-          },
-          body: JSON.stringify(payload)
-        });
-        if (!res.ok) {
-          const err = await res.json().catch(() => ({}));
-          throw new Error(err?.detail || 'Failed to save');
-        }
-        if (typeof window !== 'undefined') {
-          window.dispatchEvent(
-            new CustomEvent('campus-live-update', {
-              detail: { domains: ['settings', 'directory', 'faculty'] },
-            })
-          );
-        }
-      } catch (e: any) {
-        if (e?.message && e.message !== 'Failed to save' && !e.message.startsWith('Failed to fetch')) {
-          throw e;
-        }
-        console.log('Backend profile sync offline, saved to local cache.');
+      // Persist non-secret preferences locally only after server confirms save
+      if (typeof window !== 'undefined') {
+        const { current_password: _cp, new_password: _np, ...safeLocalSettings } = payload;
+        localStorage.setItem('hod_custom_settings', JSON.stringify(safeLocalSettings));
+        localStorage.setItem('hod_name', fullName);
+        window.dispatchEvent(new Event('campus-profile-updated'));
+        window.dispatchEvent(
+          new CustomEvent('campus-live-update', {
+            detail: { domains: ['settings', 'directory', 'faculty'] },
+          })
+        );
       }
 
       setSuccessMessage('Department configuration & HOD profile updated successfully!');
@@ -188,9 +176,9 @@ export default function HODSettingsPage() {
       setConfirmPassword('');
 
       setTimeout(() => setSuccessMessage(null), 4000);
-    } catch (err: any) {
-      setErrorMessage(err?.message || 'Failed to update department profile.');
-      setTimeout(() => setErrorMessage(null), 4000);
+    } catch (err) {
+      setErrorMessage((err as Error)?.message || 'Failed to update department profile.');
+      setTimeout(() => setErrorMessage(null), 5000);
     } finally {
       setSaving(false);
     }
@@ -459,7 +447,7 @@ export default function HODSettingsPage() {
                     value={newPassword}
                     onChange={(e) => setNewPassword(e.target.value)}
                     className="w-full rounded-2xl border border-stone-200 bg-stone-50/80 py-2.5 px-3 text-sm text-stone-900 placeholder-stone-400 focus:bg-white focus:border-emerald-500 focus:outline-none transition"
-                    placeholder="New password (min 6 chars)"
+                    placeholder="New password (min 8 chars)"
                   />
                 </div>
 

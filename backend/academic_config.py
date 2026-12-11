@@ -9,7 +9,10 @@ Dynamic multi-degree institutional structure supporting variable duration progra
 """
 
 import json
+import os
 import re
+import time
+from types import SimpleNamespace
 from typing import Dict, Any, List, Optional
 from sqlalchemy import func, or_
 
@@ -170,11 +173,35 @@ DEFAULT_PROGRAM = {
 
 SETTING_KEY_CUSTOM_PROGRAMS = "academic_program_overrides"
 
+# Short-lived process caches: department rows / program overrides change
+# rarely, but branch_filter_clause() sits on many hot request paths and used
+# to run a full Department SELECT on every call. Snapshots (name+code only)
+# avoid returning session-bound ORM objects to other requests.
+_CACHE_TTL_SECONDS = 60
+_department_rows_cache: Dict[str, Any] = {"expiry": 0.0, "rows": None}
+_custom_overrides_cache: Dict[str, Any] = {"expiry": 0.0, "value": None}
+
+
+def _cache_enabled() -> bool:
+    # Disabled under pytest: each test gets a fresh database behind the same
+    # process-global cache, which would leak rows across tests.
+    return os.getenv("ENVIRONMENT", "production").lower() not in ("test", "testing")
+
+
+def invalidate_department_cache() -> None:
+    _department_rows_cache["expiry"] = 0.0
+    _department_rows_cache["rows"] = None
+    _custom_overrides_cache["expiry"] = 0.0
+    _custom_overrides_cache["value"] = None
+
 
 def get_custom_overrides(db=None) -> Dict[str, Any]:
     """Fetch custom program configuration overrides from database if available."""
     if not db:
         return {}
+    if _cache_enabled() and _custom_overrides_cache["value"] is not None and _custom_overrides_cache["expiry"] > time.time():
+        return dict(_custom_overrides_cache["value"])
+    result: Dict[str, Any] = {}
     try:
         try:
             from .models import SystemSetting
@@ -182,10 +209,12 @@ def get_custom_overrides(db=None) -> Dict[str, Any]:
             from models import SystemSetting
         setting = db.query(SystemSetting).filter(SystemSetting.key == SETTING_KEY_CUSTOM_PROGRAMS).first()
         if setting and setting.value:
-            return json.loads(setting.value)
+            result = json.loads(setting.value)
     except Exception:
-        pass
-    return {}
+        result = {}
+    _custom_overrides_cache["value"] = result
+    _custom_overrides_cache["expiry"] = time.time() + _CACHE_TTL_SECONDS if _cache_enabled() else 0.0
+    return dict(result)
 
 
 def _format_program_meta(prog_info: Dict[str, Any], branch_name: str = "") -> Dict[str, Any]:
@@ -362,14 +391,22 @@ def _load_dept_rows(db=None, dept_rows: Optional[List[Any]] = None) -> List[Any]
         return list(dept_rows)
     if not db:
         return []
+    if _cache_enabled() and _department_rows_cache["rows"] is not None and _department_rows_cache["expiry"] > time.time():
+        return _department_rows_cache["rows"]
     try:
         try:
             from .models import Department
         except (ImportError, ValueError):
             from models import Department
-        return db.query(Department).all()
+        rows = [
+            SimpleNamespace(name=d.name, code=d.code)
+            for d in db.query(Department).all()
+        ]
     except Exception:
         return []
+    _department_rows_cache["rows"] = rows
+    _department_rows_cache["expiry"] = time.time() + _CACHE_TTL_SECONDS if _cache_enabled() else 0.0
+    return rows
 
 
 def get_department_aliases(

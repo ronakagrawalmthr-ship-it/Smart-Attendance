@@ -25,17 +25,21 @@ DEFAULT_DB_FILE = BASE_DIR / "sql_app.db"
 # - Local/Edge Dev & Pilot: SQLite with WAL mode & busy_timeout
 # - Production Campus Rollout: PostgreSQL with robust connection pooling
 DEFAULT_SQLITE_URL = f"sqlite:///{DEFAULT_DB_FILE.as_posix()}"
-raw_db_url = os.getenv("DATABASE_URL", DEFAULT_SQLITE_URL)
-if "supabase.com" in raw_db_url and not os.getenv("FORCE_REMOTE_DB"):
-    SQLALCHEMY_DATABASE_URL = DEFAULT_SQLITE_URL
-else:
-    SQLALCHEMY_DATABASE_URL = raw_db_url
+raw_db_url = (os.getenv("DATABASE_URL") or "").strip()
+SQLALCHEMY_DATABASE_URL = raw_db_url if raw_db_url else DEFAULT_SQLITE_URL
 
 if SQLALCHEMY_DATABASE_URL.startswith("sqlite:///./"):
     SQLALCHEMY_DATABASE_URL = DEFAULT_SQLITE_URL
 
-
 is_sqlite = "sqlite" in SQLALCHEMY_DATABASE_URL
+
+if is_sqlite and os.getenv("ENVIRONMENT", "development").lower() in ("production", "prod", "staging"):
+    if os.getenv("ALLOW_SQLITE_IN_PRODUCTION", "").strip().lower() not in ("true", "1", "yes"):
+        logger.critical(
+            "DATABASE_URL is not configured in '%s' environment — local SQLite is ephemeral on cloud platforms! "
+            "Set DATABASE_URL to your PostgreSQL connection string.",
+            os.getenv("ENVIRONMENT", "production"),
+        )
 
 if is_sqlite:
     engine = create_engine(
@@ -54,17 +58,29 @@ if is_sqlite:
         cursor.close()
 else:
     # Production PostgreSQL connection configured for Supabase Pooled IPv4
-    # (Supabase session-pooler limit is 15 clients, keep pool bounded to avoid EMAXCONNSESSION)
+    # (Supabase session-pooler limit is 15 clients, keep pool bounded to avoid EMAXCONNSESSION).
+    # Transaction-mode poolers (Supabase port 6543 / pgbouncer=true) cannot hold
+    # session state, so they must use NullPool instead of a client-side pool.
+    _is_txn_pooler = ":6543" in SQLALCHEMY_DATABASE_URL or "pgbouncer=true" in SQLALCHEMY_DATABASE_URL.lower()
     try:
-        engine = create_engine(
-            SQLALCHEMY_DATABASE_URL,
-            pool_size=10,
-            max_overflow=4,
-            pool_pre_ping=True,
-            pool_recycle=300,
-            pool_timeout=10,
-            connect_args={"connect_timeout": 5}
-        )
+        if _is_txn_pooler:
+            from sqlalchemy.pool import NullPool
+            engine = create_engine(
+                SQLALCHEMY_DATABASE_URL,
+                poolclass=NullPool,
+                pool_pre_ping=True,
+                connect_args={"connect_timeout": 5}
+            )
+        else:
+            engine = create_engine(
+                SQLALCHEMY_DATABASE_URL,
+                pool_size=10,
+                max_overflow=4,
+                pool_pre_ping=True,
+                pool_recycle=300,
+                pool_timeout=10,
+                connect_args={"connect_timeout": 5}
+            )
         with engine.connect() as probe_conn:
             pass
     except Exception as db_err:
@@ -194,6 +210,10 @@ def ensure_sqlite_columns():
                             cur.execute("ALTER TABLE users ADD COLUMN is_verified BOOLEAN DEFAULT 1")
                         if "is_active" not in u_cols:
                             cur.execute("ALTER TABLE users ADD COLUMN is_active BOOLEAN DEFAULT 1")
+                        if "failed_login_attempts" not in u_cols:
+                            cur.execute("ALTER TABLE users ADD COLUMN failed_login_attempts INTEGER DEFAULT 0")
+                        if "locked_until" not in u_cols:
+                            cur.execute("ALTER TABLE users ADD COLUMN locked_until TIMESTAMP")
 
                     # Check teacher_profiles
                     cur.execute("PRAGMA table_info(teacher_profiles)")
@@ -334,6 +354,8 @@ def ensure_sqlite_columns():
             from sqlalchemy import text
             with engine.begin() as conn:
                 pg_alters = [
+                    "ALTER TABLE users ADD COLUMN IF NOT EXISTS failed_login_attempts INTEGER DEFAULT 0;",
+                    "ALTER TABLE users ADD COLUMN IF NOT EXISTS locked_until TIMESTAMP;",
                     "ALTER TABLE teacher_profiles ADD COLUMN IF NOT EXISTS phone_number TEXT;",
                     "ALTER TABLE student_profiles ADD COLUMN IF NOT EXISTS photo_thumbnail TEXT;",
                     "ALTER TABLE student_profiles ADD COLUMN IF NOT EXISTS parent_email TEXT;",
@@ -383,6 +405,12 @@ _PERF_INDEXES = [
     "CREATE INDEX IF NOT EXISTS ix_att_session_id ON attendance_logs (session_id)",
     "CREATE INDEX IF NOT EXISTS ix_att_student_id ON attendance_logs (student_id)",
     "CREATE INDEX IF NOT EXISTS ix_session_branch_sem_sec ON academic_sessions (branch, semester, section)",
+    "CREATE INDEX IF NOT EXISTS ix_timetable_branch_sem_sec_day ON timetable_slots (branch, semester, section, day_of_week)",
+    "CREATE INDEX IF NOT EXISTS ix_session_teacher_start ON academic_sessions (teacher_id, start_time)",
+    "CREATE INDEX IF NOT EXISTS ix_grievance_status_created ON grievances (status, created_at)",
+    "CREATE INDEX IF NOT EXISTS ix_audit_user_ts ON audit_logs (user_id, timestamp)",
+    "CREATE INDEX IF NOT EXISTS ix_parentlog_student_ts ON parent_notification_logs (student_id, timestamp)",
+    "CREATE INDEX IF NOT EXISTS ix_proxy_date_status ON proxy_assignments (date, status)",
 ]
 
 def ensure_perf_indexes():

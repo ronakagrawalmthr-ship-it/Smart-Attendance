@@ -1,4 +1,3 @@
-import os
 import sys
 from pathlib import Path
 
@@ -49,7 +48,7 @@ deleted_users = db.query(models.User).filter(models.User.id.in_(dummy_user_ids))
 
 db.commit()
 
-print(f"\n[CLEANUP SUCCESSFUL]:")
+print("\n[CLEANUP SUCCESSFUL]:")
 print(f"  - Deleted {deleted_logs} Attendance Logs")
 print(f"  - Deleted {deleted_sessions} Academic Sessions")
 print(f"  - Deleted {deleted_tt} Timetable Slots")

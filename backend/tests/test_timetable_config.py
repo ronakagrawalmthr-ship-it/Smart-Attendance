@@ -152,3 +152,46 @@ def test_bulk_csv_computes_duration_from_times(client: TestClient, db_session: S
     assert len(tuesday) == 2
     assert tuesday[0]["duration_minutes"] == 50
     assert tuesday[1]["duration_minutes"] == 40
+
+
+def test_timetable_slot_overlap_conflict_returns_409(client: TestClient, db_session: Session):
+    headers = _create_hod_headers(db_session, email="clash.hod@test.edu", branch="ECE")
+
+    base = client.post(
+        "/timetable/slot",
+        json={
+            "branch": "ECE",
+            "semester": 2,
+            "section": "A",
+            "day_of_week": "Wednesday",
+            "slot_index": 1,
+            "start_time": "10:00 AM",
+            "duration_minutes": 60,
+            "custom_subject_name": "Signals",
+            "custom_teacher_name": "Prof. K",
+            "room_number": "EC-101",
+            "session_type": "lecture",
+        },
+        headers=headers,
+    )
+    assert base.status_code == 200, base.text
+
+    # Overlapping batch interval at 10:30 AM - 11:30 AM must return 409
+    clash = client.post(
+        "/timetable/slot",
+        json={
+            "branch": "ECE",
+            "semester": 2,
+            "section": "A",
+            "day_of_week": "Wednesday",
+            "slot_index": 2,
+            "start_time": "10:30 AM",
+            "duration_minutes": 60,
+            "custom_subject_name": "Digital Logic",
+            "custom_teacher_name": "Prof. M",
+            "room_number": "EC-102",
+            "session_type": "lecture",
+        },
+        headers=headers,
+    )
+    assert clash.status_code == 409

@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useEffect, useMemo, Suspense } from 'react';
+import React, { useState, useEffect, useMemo, Suspense, useSyncExternalStore } from 'react';
 import { createPortal } from 'react-dom';
 import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
@@ -27,13 +27,15 @@ import {
   FileText,
   Download,
   Upload,
-  FileSpreadsheet
+  FileSpreadsheet,
+  RotateCcw
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { API_BASE_URL, authFetch, authFetchWithRetry } from '@/lib/api';
 import { useLiveSyncRefresh } from '@/lib/liveSync';
 import AppleDeluxeShell from '@/components/AppleDeluxeShell';
 import AppleSelect from '@/components/AppleSelect';
+import UndoToast, { UndoToastItem } from '@/components/UndoToast';
 
 type TabType = 'hods' | 'teachers' | 'students' | 'subjects';
 
@@ -51,13 +53,14 @@ function DirectoryManagementContent() {
   const searchParams = useSearchParams();
   const urlTab = searchParams?.get('tab') || null;
   const [activeTab, setActiveTab] = useState<TabType>(() => normalizeDirTab(urlTab) || 'students');
-
-  useEffect(() => {
+  const [prevUrlTab, setPrevUrlTab] = useState(urlTab);
+  if (urlTab !== prevUrlTab) {
+    setPrevUrlTab(urlTab);
     const mapped = normalizeDirTab(urlTab);
     if (mapped) {
       setActiveTab(mapped);
     }
-  }, [urlTab]);
+  }
 
   const handleSelectTab = (tab: TabType) => {
     setActiveTab(tab);
@@ -68,6 +71,7 @@ function DirectoryManagementContent() {
   const [fetchError, setFetchError] = useState<string | null>(null);
   const [retrying, setRetrying] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
+  const [undoItem, setUndoItem] = useState<UndoToastItem | null>(null);
 
   // Student Category Filters (Department, Semester, Section)
   const [studentDeptFilter, setStudentDeptFilter] = useState<string>('all');
@@ -217,11 +221,7 @@ function DirectoryManagementContent() {
 
   // Form inputs
   const [formData, setFormData] = useState<any>({});
-  const [mounted, setMounted] = useState(false);
-
-  useEffect(() => {
-    setMounted(true);
-  }, []);
+  const mounted = useSyncExternalStore(() => () => {}, () => true, () => false);
 
   useEffect(() => {
     if (modalMode || showPromoteModal || showTransferModal || showCsvModal) {
@@ -394,7 +394,8 @@ function DirectoryManagementContent() {
         setShowTransferModal(false);
         fetchAllData();
       } else {
-        showToast("Class transfer failed. Please check faculty records.");
+        const err = await res.json().catch(() => ({}));
+        showToast(err?.detail || 'Class transfer failed. Please check faculty records.');
       }
     } catch {
       showToast("Network error during class transfer.");
@@ -421,7 +422,8 @@ function DirectoryManagementContent() {
         setShowPromoteModal(false);
         fetchAllData();
       } else {
-        showToast("Batch promotion failed. Please verify records.");
+        const err = await res.json().catch(() => ({}));
+        showToast(err?.detail || 'Batch promotion failed. Please verify records.');
       }
     } catch {
       showToast("Network error during batch promotion.");
@@ -471,8 +473,8 @@ function DirectoryManagementContent() {
       if (!resHods.ok && !resTeachers.ok && !resStudents.ok) {
         setFetchError("Directory service responded with an error. Please retry.");
       }
-    } catch (err: any) {
-      console.log("Error fetching directory records:", err);
+    } catch (err) {
+      console.warn("Error fetching directory records:", err);
       setFetchError("Unable to load directory records from institutional database. Please check connection and retry.");
     } finally {
       setLoading(false);
@@ -561,7 +563,7 @@ function DirectoryManagementContent() {
         const err = await res.json().catch(() => ({ detail: "Operation failed." }));
         showToast(err.detail || "Operation failed. Please verify form details.");
       }
-    } catch (err: any) {
+    } catch (err) {
       showToast("Error contacting management API.");
     } finally {
       setIsSubmitting(false);
@@ -569,19 +571,23 @@ function DirectoryManagementContent() {
   };
 
   const handleDelete = async (id: number, name: string) => {
-    if (!confirm(`Are you sure you want to delete "${name}" from ${activeTab.toUpperCase()}? This action is immediate.`)) {
-      return;
-    }
     try {
       const res = await authFetch(`${API_BASE_URL}/management/crud/${activeTab}/${id}`, {
         method: 'DELETE'
       });
+      const data = await res.json().catch(() => ({}));
       if (res.ok) {
-        showToast(`Deleted ${name} successfully.`);
+        showToast(`Moved ${name} to 7-day Recovery Bin.`);
+        if (data.trash_id) {
+          setUndoItem({
+            trashId: data.trash_id,
+            label: `Removed ${name}`,
+            sublabel: `${activeTab.toUpperCase()} • Undo within 7 days to restore cleanly`,
+          });
+        }
         fetchAllData();
       } else {
-        const err = await res.json().catch(() => ({ detail: "Failed to delete." }));
-        showToast(err.detail || "Failed to delete record.");
+        showToast(data.detail || "Failed to delete record.");
       }
     } catch {
       showToast("Error deleting record from database.");
@@ -656,6 +662,14 @@ function DirectoryManagementContent() {
           </div>
 
           <div className="flex flex-wrap items-center gap-2.5 w-full lg:w-auto">
+            <Link
+              href="/recovery"
+              className="py-2.5 px-3.5 rounded-2xl bg-white hover:bg-stone-50 text-stone-700 border border-stone-200 text-xs font-bold transition flex items-center space-x-1.5 shadow-2xs"
+              title="Open 7-Day Recovery Bin"
+            >
+              <RotateCcw className="h-3.5 w-3.5 text-amber-600" />
+              <span>Recovery Bin</span>
+            </Link>
             <button
               onClick={() => fetchAllData()}
               className="p-3 rounded-2xl bg-stone-100/80 hover:bg-stone-200/80 text-stone-600 transition"
@@ -925,7 +939,7 @@ function DirectoryManagementContent() {
               <div className="py-16 text-center text-slate-500 text-sm space-y-2">
                 <AlertCircle className="h-8 w-8 text-slate-600 mx-auto" />
                 <p className="text-slate-700 font-semibold">No records found for this query.</p>
-                <p className="text-xs text-slate-500">Click the "+ Add New" button to create one.</p>
+                <p className="text-xs text-slate-500">Click the &quot;+ Add New&quot; button to create one.</p>
               </div>
               ) : (
               <>
@@ -1628,7 +1642,7 @@ function DirectoryManagementContent() {
                         <div className="space-y-3 text-xs text-stone-700 bg-amber-50/50 p-4 rounded-2xl border border-amber-200/60">
                           <p className="font-semibold text-amber-900">How Academic Progression Works:</p>
                           <ul className="space-y-1.5 list-disc list-inside text-stone-600">
-                            <li><strong className="text-stone-900">Course-Aware Progression:</strong> Respects each program's exact duration (2-Yr Master's, 3-Yr UG/Diploma, 4-Yr B.Tech, 5-Yr MBBS/Law).</li>
+                            <li><strong className="text-stone-900">Course-Aware Progression:</strong> Respects each program&apos;s exact duration (2-Yr Master's, 3-Yr UG/Diploma, 4-Yr B.Tech, 5-Yr MBBS/Law).</li>
                             <li><strong className="text-stone-900">2-Year Programs (MBA / M.Tech):</strong> Sem 1/2 &rarr; Sem 3/4; Final Year &rarr; Archived as Graduated Alumni</li>
                             <li><strong className="text-stone-900">3-Year Programs (BBA / BCA / B.Sc):</strong> Sem 1/2 &rarr; 3/4 &rarr; 5/6; Final Year &rarr; Archived as Graduated Alumni</li>
                             <li><strong className="text-stone-900">4-Year Programs (B.Tech / B.Pharm):</strong> Sem 1/2 &rarr; 3/4 &rarr; 5/6 &rarr; 7/8; Final Year &rarr; Archived as Graduated Alumni</li>
@@ -1802,7 +1816,7 @@ function DirectoryManagementContent() {
             {mounted && createPortal(
               <AnimatePresence>
                 {showCsvModal && (
-                  <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-stone-900/40 backdrop-blur-sm">
+                  <div className="fixed inset-0 z-[9999] flex items-center justify-center p-4 bg-stone-900/40 backdrop-blur-sm">
                     <motion.div
                       initial={{ opacity: 0, scale: 0.95 }}
                       animate={{ opacity: 1, scale: 1 }}
@@ -1929,6 +1943,16 @@ function DirectoryManagementContent() {
               document.body
             )}
           </div>
+          <UndoToast
+            item={undoItem}
+            onDismiss={() => setUndoItem(null)}
+            onRestored={(msg) => {
+              showToast(msg);
+              fetchAllData();
+            }}
+            onError={(msg) => showToast(`Error: ${msg}`)}
+            recoveryHref="/recovery"
+          />
         </AppleDeluxeShell>
         );
 }

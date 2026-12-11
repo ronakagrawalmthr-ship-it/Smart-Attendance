@@ -115,13 +115,17 @@ export default function HODLogin() {
 
       if (typeof window !== 'undefined') {
         localStorage.setItem('hod_token', data.access_token);
+        if (data.refresh_token) {
+          localStorage.setItem('hod_refresh_token', data.refresh_token);
+          localStorage.setItem('refresh_token', data.refresh_token);
+        }
         localStorage.setItem('hod_department', data.user?.department || department);
         if (data.user?.full_name) {
           localStorage.setItem('hod_name', data.user.full_name);
         }
       }
       router.push('/dashboard');
-    } catch (err: any) {
+    } catch (err) {
       setErrorMessage(formatApiError(err));
     } finally {
       setIsLoading(false);

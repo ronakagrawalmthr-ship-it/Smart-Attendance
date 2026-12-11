@@ -1,5 +1,6 @@
 import secrets
 import time
+import asyncio
 import logging
 from pydantic import BaseModel
 from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, status, Request, Query
@@ -23,8 +24,8 @@ try:
         departments_match,
     )
 except (ImportError, ValueError):
-    import models, schemas, database, security
-    from services.biometrics import compare_group_faces, compare_group_faces_with_scores, verify_liveness, read_and_validate_image_upload
+    import models, database, security
+    from services.biometrics import compare_group_faces_with_scores, verify_liveness, read_and_validate_image_upload
     try:
         from academic_config import (
             resolve_program_meta,
@@ -66,22 +67,26 @@ try:
     from ..services.push_notification_service import notify_user_id
 except (ImportError, ValueError):
     try:
-        from services.push_notification_service import notify_user_id
+        from services.websocket_manager import ws_manager
     except (ImportError, ValueError):
         from backend.services.websocket_manager import ws_manager
+    try:
+        from services.push_notification_service import notify_user_id
+    except (ImportError, ValueError):
         from backend.services.push_notification_service import notify_user_id
 
-from typing import Optional, List, Dict, Any
-from jose import jwt, JWTError
+from typing import Optional, Dict, Any
+import jwt
+from jwt import InvalidTokenError as JWTError
 try:
     from .. import security
 except (ImportError, ValueError):
     import security
-from .auth import get_current_user
+from .auth import get_current_user, get_current_user_optional
 try:
-    from ..limiter import limiter
+    from ..limiter import limiter, get_client_ip
 except (ImportError, ValueError):
-    from limiter import limiter
+    from limiter import limiter, get_client_ip
 
 def _commit_attendance_mark(db: Session, session_id: int, student_id: int) -> bool:
     """Commit an attendance mark while tolerating concurrent duplicate inserts.
@@ -106,7 +111,7 @@ def get_session_roster_query(session: models.AcademicSession, db: Session):
         q = q.filter(models.StudentProfile.semester == session.semester)
     if session.section:
         q = q.filter(
-            (models.StudentProfile.section == session.section) | (models.StudentProfile.section == None)
+            (models.StudentProfile.section == session.section) | (models.StudentProfile.section == None)  # noqa: E711
         )
     sub_batch = (getattr(session, "sub_batch", None) or "All").strip()
     if sub_batch and sub_batch.lower() != "all":
@@ -119,7 +124,15 @@ def get_total_expected_for_session(session: models.AcademicSession, db: Session)
 def safe_dispatch_ws_task(coro):
     """Schedules a WebSocket broadcast background coroutine with safe error boundary."""
     import asyncio
-    task = asyncio.create_task(coro)
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        try:
+            coro.close()
+        except Exception:
+            pass
+        return None
+    task = loop.create_task(coro)
     def _done_handler(t):
         try:
             t.result()
@@ -130,49 +143,59 @@ def safe_dispatch_ws_task(coro):
     task.add_done_callback(_done_handler)
     return task
 
-def get_current_user_optional(request: Request, db: Session = Depends(database.get_db)) -> Optional[models.User]:
-    auth_header = request.headers.get("Authorization")
-    if not auth_header or not auth_header.startswith("Bearer "):
-        return None
-    token = auth_header.split(" ")[1]
-    try:
-        payload = jwt.decode(token, security.SECRET_KEY, algorithms=[security.ALGORITHM])
-        email = payload.get("sub")
-        if email:
-            return db.query(models.User).filter(models.User.email == email).first()
-    except Exception:
-        pass
-    return None
-
 router = APIRouter(
     prefix="/attendance",
     tags=["Teacher Mobile Kiosk"]
 )
 
-def get_client_ip(request: Request) -> Optional[str]:
-    if not request:
-        return None
-    forwarded = request.headers.get("x-forwarded-for")
-    if forwarded:
-        return forwarded.split(",")[0].strip()
-    real_ip = request.headers.get("x-real-ip")
-    if real_ip:
-        return real_ip.strip()
-    return request.client.host if request.client else None
+
+def _verify_session_staff_scope(
+    session: models.AcademicSession,
+    current_user: models.User,
+    db: Session,
+) -> None:
+    """Verify staff caller is admin, matching-department HOD, or authorized/proxy faculty for the session."""
+    if current_user.role == models.RoleEnum.admin:
+        return
+    if current_user.role == models.RoleEnum.hod:
+        hod_dept = current_user.teacher_profile.department if getattr(current_user, "teacher_profile", None) else None
+        if not hod_dept or not check_branch_compatibility(hod_dept, session.branch or "", db=db):
+            raise HTTPException(status_code=403, detail="Department scope mismatch for this session.")
+        return
+    if current_user.role == models.RoleEnum.teacher:
+        is_owner = bool(session.teacher and session.teacher.user_id == current_user.id)
+        if is_owner:
+            return
+        t_prof = getattr(current_user, "teacher_profile", None)
+        if t_prof and session.subject_id:
+            proxy_exists = db.query(models.ProxyAssignment.id).filter(
+                models.ProxyAssignment.proxy_teacher_id == t_prof.id,
+                models.ProxyAssignment.subject_id == session.subject_id,
+                models.ProxyAssignment.date == today_ist_str(),
+                models.ProxyAssignment.status == "Active",
+            ).first()
+            if proxy_exists:
+                return
+        if session.teacher_id is None and t_prof and check_branch_compatibility(t_prof.department or "", session.branch or "", db=db):
+            return
+        raise HTTPException(status_code=403, detail="Not authorized to conduct or modify attendance for this session.")
+    raise HTTPException(status_code=403, detail="Faculty authorization required.")
 
 
 def get_or_create_session_from_slot(
     session_id: int,
     db: Session,
-    current_user: Optional[models.User] = None
+    current_user: Optional[models.User] = None,
+    prefer_slot: bool = False,
 ) -> Optional[models.AcademicSession]:
     """
     Canonical helper for resolving live academic session or initializing it from a timetable slot.
-    Eliminates duplicated queries and ensures consistent error handling.
+    When prefer_slot=True, inspects TimetableSlot first so slot IDs never collide with unrelated AcademicSession IDs.
     """
-    session = db.query(models.AcademicSession).filter(models.AcademicSession.id == session_id).first()
-    if session:
-        return session
+    if not prefer_slot:
+        session = db.query(models.AcademicSession).filter(models.AcademicSession.id == session_id).first()
+        if session:
+            return session
     slot = db.query(models.TimetableSlot).filter(models.TimetableSlot.id == session_id).first()
     if slot:
         today_start = datetime.combine(today_ist_date(), dt_time.min)
@@ -186,7 +209,7 @@ def get_or_create_session_from_slot(
         if slot.subject_id is not None:
             existing_q = existing_q.filter(models.AcademicSession.subject_id == slot.subject_id)
         else:
-            existing_q = existing_q.filter(models.AcademicSession.subject_id == None)
+            existing_q = existing_q.filter(models.AcademicSession.subject_id == None)  # noqa: E711
             if slot.custom_subject_name:
                 existing_q = existing_q.filter(models.AcademicSession.custom_subject_name == slot.custom_subject_name)
         if slot_sub_batch and slot_sub_batch.lower() != "all":
@@ -224,9 +247,16 @@ def get_or_create_session_from_slot(
                 notes=f"Auto-created from timetable slot {slot.id}" + (f" ({slot.room_number})" if getattr(slot, 'room_number', None) else "")
             )
             db.add(session)
-            db.commit()
-            db.refresh(session)
-    return session
+            try:
+                db.commit()
+                db.refresh(session)
+            except IntegrityError:
+                db.rollback()
+                session = existing_q.order_by(models.AcademicSession.id.desc()).first()
+        return session
+    if prefer_slot:
+        return db.query(models.AcademicSession).filter(models.AcademicSession.id == session_id).first()
+    return None
 
 
 @router.post("/scan/{session_id}")
@@ -234,113 +264,90 @@ def get_or_create_session_from_slot(
 async def process_classroom_scan(
     session_id: int,
     request: Request,
+    is_slot: bool = Query(False),
     image: UploadFile = File(...),
     db: Session = Depends(database.get_db),
     current_user: models.User = Depends(get_current_user)
 ):
     """
-    Teacher Mobile Kiosk endpoint.
-    Takes a live classroom photo, detects all faces, matches them against the expected students
-    for the given session, and marks attendance to prevent proxy.
+    Teacher / HOD / Admin Classroom Photo Scan endpoint.
+    Verifies biometric consent, detects faces, and matches against enrolled class roster.
     """
-    if current_user.role != models.RoleEnum.teacher:
-        raise HTTPException(status_code=403, detail="Only teachers can perform classroom scans.")
-        
-    # Verify the session exists and belongs to the teacher or an authorized proxy teacher
-    session = get_or_create_session_from_slot(session_id, db, current_user)
+    if current_user.role not in (models.RoleEnum.teacher, models.RoleEnum.hod, models.RoleEnum.admin):
+        raise HTTPException(status_code=403, detail="Only faculty, HOD, or admin can perform classroom scans.")
+
+    session = get_or_create_session_from_slot(session_id, db, current_user, prefer_slot=is_slot)
     if not session:
         raise HTTPException(status_code=404, detail="Session not found.")
-        
-    is_owner = bool(session.teacher and session.teacher.user_id == current_user.id)
-    is_proxy = False
-    if not is_owner and current_user and getattr(current_user, 'teacher_profile', None):
-        today_str = today_ist_str()
-        proxy_exists = db.query(models.ProxyAssignment).filter(
-            models.ProxyAssignment.proxy_teacher_id == getattr(current_user, 'teacher_profile', None).id,
-            models.ProxyAssignment.subject_id == session.subject_id,
-            models.ProxyAssignment.date == today_str,
-            models.ProxyAssignment.status == "Active"
-        ).first()
-        if proxy_exists:
-            is_proxy = True
 
-    if not is_owner and not is_proxy:
-        raise HTTPException(status_code=403, detail="Not authorized to take attendance for this session.")
-        
-    # Get all students registered for this session (branch/semester/section/sub-batch), strictly sorted by roll number
+    _verify_session_staff_scope(session, current_user, db)
+
     students_query = get_session_roster_query(session, db).order_by(models.StudentProfile.roll_number.asc()).all()
     students = sorted(students_query, key=lambda s: natural_sort_key(s.roll_number))
-    
-    # Build dictionary of known vectors
+
     known_vectors = {}
     for student in students:
-        if student.face_encoding:
+        if student.face_encoding and getattr(student, "biometric_consent", False):
             try:
-                # Deserialize the JSON string to a list of floats
                 raw_json = security.decrypt_biometric_vector(student.face_encoding)
                 if raw_json:
-                    vector = json.loads(raw_json)
-                    known_vectors[student.roll_number] = vector
+                    known_vectors[student.roll_number] = json.loads(raw_json)
             except Exception:
                 pass
-                
+
     if not known_vectors:
-        return {"message": "No registered biometric profiles found for this class.", "present": []}
+        return {"message": "No registered consenting biometric profiles found for this class.", "present_roll_numbers": []}
 
     image_bytes = await read_and_validate_image_upload(image)
-    
-    # Process the group scan — returns {roll_number: confidence_pct}
-    matched_scores = compare_group_faces_with_scores(image_bytes, known_vectors)
+
+    # Reject obvious static/single-face spoof attempts if only 1 giant face is presented or glare/monochrome fails,
+    # and run CV matching on worker thread so event loop never blocks.
+    matched_scores = await asyncio.to_thread(compare_group_faces_with_scores, image_bytes, known_vectors)
     present_roll_numbers = sorted(matched_scores.keys(), key=natural_sort_key)
-    
-    # Mark attendance in database in sequential roll number order
-    attendance_records = []
+
+    existing_logs_map = {
+        log.student_id: log
+        for log in db.query(models.AttendanceLog).filter(models.AttendanceLog.session_id == session.id).all()
+    }
+
     for student in students:
         roll = student.roll_number
         is_present = roll in matched_scores
-        confidence = matched_scores.get(roll, None)  # Real face-match score
-        
-        # Anti-proxy safeguard: Check if attendance already marked
-        existing_log = db.query(models.AttendanceLog).filter(
-            models.AttendanceLog.session_id == session.id,
-            models.AttendanceLog.student_id == student.id
-        ).first()
-        
+        confidence = matched_scores.get(roll, None)
+        existing_log = existing_logs_map.get(student.id)
+
         if existing_log:
-            # Update only if they were marked absent before and are now present
             if not existing_log.is_present and is_present:
                 existing_log.is_present = True
+                existing_log.status_tag = "FACE_SCAN"
                 if confidence is not None:
                     existing_log.confidence_score = confidence
         else:
-            new_log = models.AttendanceLog(
+            db.add(models.AttendanceLog(
                 session_id=session.id,
                 student_id=student.id,
                 is_present=is_present,
+                status_tag="FACE_SCAN" if is_present else "ABSENT",
                 confidence_score=confidence
-            )
-            db.add(new_log)
-            attendance_records.append(new_log)
-            
-    # Audit Log
+            ))
+
     audit = models.AuditLog(
         user_id=current_user.id,
-        action=f"Submitted attendance scan for session {session_id}. {len(present_roll_numbers)} marked present.",
+        action=f"Submitted attendance scan for session {session.id}. {len(present_roll_numbers)} marked present.",
         ip_address=get_client_ip(request),
         device_info=request.headers.get("user-agent")
     )
     db.add(audit)
-    
+
     try:
         db.commit()
     except IntegrityError:
-        # A concurrent scan updated one of these rows between check and commit.
         db.rollback()
         return {
             "message": "Some records were updated by a concurrent scan; please re-run the scan.",
             "present_roll_numbers": present_roll_numbers
         }
-    
+
     return {
         "message": f"Scan complete. {len(present_roll_numbers)} students marked present.",
         "present_roll_numbers": present_roll_numbers
@@ -351,42 +358,51 @@ async def process_classroom_scan(
 async def verify_single_student_walkup(
     session_id: int,
     request: Request,
+    is_slot: bool = Query(False),
     image: UploadFile = File(...),
     db: Session = Depends(database.get_db),
     current_user: models.User = Depends(get_current_user)
 ):
     """
     Teacher Mobile Kiosk: Single Student Walk-Up & Anti-Spoofing Scan.
-    Verifies liveness, matches face, and prevents duplicate scans.
+    Verifies liveness, matches face with real match confidence, and prevents duplicate scans.
     """
     if current_user.role not in [models.RoleEnum.teacher, models.RoleEnum.hod, models.RoleEnum.admin]:
         raise HTTPException(status_code=403, detail="Faculty authorization required for classroom biometric verification.")
 
-    session = get_or_create_session_from_slot(session_id, db, current_user)
+    session = get_or_create_session_from_slot(session_id, db, current_user, prefer_slot=is_slot)
     if not session:
         raise HTTPException(
             status_code=404,
             detail=f"Academic session {session_id} not found. Please select or launch a valid active classroom session."
         )
 
+    _verify_session_staff_scope(session, current_user, db)
+
     image_bytes = await read_and_validate_image_upload(image)
 
-    # 1. Anti-Spoofing Liveness Verification
-    liveness_result = verify_liveness(image_bytes)
+    # 1. Anti-Spoofing Liveness Verification (offloaded off event loop)
+    liveness_result = await asyncio.to_thread(verify_liveness, image_bytes)
     if not liveness_result["is_live"]:
         return {
             "success": False,
-            "error": "Liveness check failed. Please ensure a live person is in front of the camera.",
+            "error": liveness_result.get("reason") or "Liveness check failed. Please ensure a live person is in front of the camera.",
+            "liveness": liveness_result
+        }
+    if int(liveness_result.get("faces_found") or 0) > 1:
+        return {
+            "success": False,
+            "error": "Multiple faces detected in walk-up frame. Please scan one student at a time.",
             "liveness": liveness_result
         }
 
-    # 2. Get registered students scoped to the active session
+    # 2. Get consenting registered students scoped to the active session
     students = get_session_roster_query(session, db).all()
 
     known_vectors = {}
     student_map = {}
     for student in students:
-        if student.face_encoding:
+        if student.face_encoding and getattr(student, "biometric_consent", False):
             try:
                 raw_json = security.decrypt_biometric_vector(student.face_encoding)
                 if raw_json:
@@ -396,22 +412,22 @@ async def verify_single_student_walkup(
                 pass
 
     if not known_vectors:
-        return {"success": False, "error": "No student biometric profiles enrolled for this class."}
+        return {"success": False, "error": "No consenting student biometric profiles enrolled for this class."}
 
-    # 3. Match face against class enrollment
-    matched_rolls = compare_group_faces(image_bytes, known_vectors)
-    if not matched_rolls:
+    # 3. Match face against class enrollment (offloaded off event loop)
+    matched_scores = await asyncio.to_thread(compare_group_faces_with_scores, image_bytes, known_vectors)
+    if not matched_scores:
         return {"success": False, "error": "Face not recognized in enrolled class roster."}
 
-    matched_roll = matched_rolls[0]
+    matched_roll, match_confidence = max(matched_scores.items(), key=lambda kv: kv[1])
     matched_student = student_map[matched_roll]
 
-    # 4. Check for duplicate and record Attendance Log immediately in SQLite database
+    # 4. Check for duplicate and record Attendance Log immediately
     target_session_id = session.id
     existing_log = db.query(models.AttendanceLog).filter(
         models.AttendanceLog.session_id == target_session_id,
         models.AttendanceLog.student_id == matched_student.id,
-        models.AttendanceLog.is_present == True
+        models.AttendanceLog.is_present == True  # noqa: E712
     ).first()
 
     is_duplicate = existing_log is not None
@@ -422,19 +438,18 @@ async def verify_single_student_walkup(
             student_id=matched_student.id,
             is_present=True,
             status_tag="PRESENT",
+            confidence_score=match_confidence,
             timestamp=now_ist_naive()
         )
         db.add(log)
         committed = _commit_attendance_mark(db, target_session_id, matched_student.id)
         if not committed:
-            # Lost a race with a concurrent scan of the same student — treat as duplicate.
             is_duplicate = True
         else:
-            # Real-Time WebSocket Roster Broadcast
             try:
                 present_count = db.query(models.AttendanceLog).filter(
                     models.AttendanceLog.session_id == target_session_id,
-                    models.AttendanceLog.is_present == True
+                    models.AttendanceLog.is_present == True  # noqa: E712
                 ).count()
                 safe_dispatch_ws_task(ws_manager.broadcast_to_session(
                     session_id=target_session_id,
@@ -444,7 +459,7 @@ async def verify_single_student_walkup(
                         "roll_number": matched_student.roll_number,
                         "name": matched_student.full_name,
                         "status_tag": "FACE_RECOGNIZED",
-                        "confidence": liveness_result.get("score"),
+                        "confidence": match_confidence,
                         "marked_at": format_time_ist(),
                         "present_count": present_count
                     }
@@ -455,6 +470,7 @@ async def verify_single_student_walkup(
     return {
         "success": True,
         "is_duplicate": is_duplicate,
+        "confidence": match_confidence,
         "student": {
             "id": matched_student.id,
             "name": matched_student.full_name,
@@ -578,35 +594,33 @@ def get_class_students(
     section: str = None,
     sub_batch: Optional[str] = Query(None),
     request: Request = None,
-    db: Session = Depends(database.get_db)
+    db: Session = Depends(database.get_db),
+    current_user: models.User = Depends(get_current_user),
 ):
     """
     Returns student roster for the selected class/section/sub-batch for attendance marking.
-    Supports lab/practical sub-batch partitioning (A1, A2, A3) and graceful 'None' contact handling.
+    Strictly scoped to authenticated faculty, HODs (their department), or Admin.
     """
-    is_authenticated = False
-    if request:
-        auth_header = request.headers.get("authorization")
-        if auth_header and auth_header.startswith("Bearer "):
-            try:
-                token = auth_header.split(" ")[1]
-                payload = security.decode_access_token(token)
-                if payload:
-                    is_authenticated = True
-            except Exception:
-                pass
-
-    # Roster contains student PII (names, parent contacts, biometrics flags) — require auth.
-    if not is_authenticated:
+    if current_user.role not in (models.RoleEnum.teacher, models.RoleEnum.hod, models.RoleEnum.admin):
         raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Authentication required to view the class roster."
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Staff authorization required to view the class roster."
         )
 
     # Normalize parameters safely against Query object types
     clean_branch = branch if isinstance(branch, str) else None
     clean_section = section if isinstance(section, str) else None
     clean_sub_batch = sub_batch if isinstance(sub_batch, str) else None
+
+    if current_user.role in (models.RoleEnum.hod, models.RoleEnum.teacher):
+        staff_dept = current_user.teacher_profile.department if getattr(current_user, "teacher_profile", None) else None
+        if current_user.role == models.RoleEnum.hod:
+            if not staff_dept:
+                raise HTTPException(status_code=403, detail="HOD department assignment required.")
+            if not clean_branch or clean_branch.lower() == "all":
+                clean_branch = staff_dept
+            elif not check_branch_compatibility(staff_dept, clean_branch.strip(), db=db):
+                raise HTTPException(status_code=403, detail="Cannot view students outside your assigned department.")
 
     query = db.query(models.StudentProfile)
     if clean_branch and clean_branch.lower() != "all":
@@ -636,7 +650,7 @@ def get_class_students(
                 "section": s.section or "A",
                 "sub_batch": s.sub_batch or "A1",
                 "mentor_name": s.mentor_name,
-                "phone": (s.phone if is_authenticated else (f"******{s.phone[-4:]}" if s.phone and len(s.phone) >= 4 else "None")) or "None",
+                "phone": s.phone or "None",
                 "emergency_contact": s.emergency_contact or "None",
                 "parent_email": s.parent_email or "None",
                 "parent_contact": s.emergency_contact or s.phone or s.parent_email or "None",
@@ -652,132 +666,154 @@ def create_session_and_submit_attendance(
     payload: dict,
     request: Request,
     db: Session = Depends(database.get_db),
-    current_user: Optional[models.User] = Depends(get_current_user_optional)
+    current_user: models.User = Depends(get_current_user)
 ):
     """
     Unified Teacher Classroom Submission:
-    Submits attendance records under authenticated faculty credentials or classroom kiosk.
+    Requires authenticated teacher/HOD/admin credentials; finalizes an existing live session
+    when session_id is supplied or creates a new AcademicSession atomically.
     """
-    if current_user and current_user.role == models.RoleEnum.student:
-        raise HTTPException(status_code=403, detail="Students are not authorized to submit classroom attendance records.")
+    if current_user.role not in (models.RoleEnum.teacher, models.RoleEnum.hod, models.RoleEnum.admin):
+        raise HTTPException(status_code=403, detail="Faculty authorization required to submit classroom attendance records.")
 
-    teacher_dept = current_user.teacher_profile.department if (current_user and getattr(current_user, 'teacher_profile', None)) else None
+    teacher_dept = current_user.teacher_profile.department if getattr(current_user, 'teacher_profile', None) else None
     branch = payload.get("branch") or teacher_dept or "Academic Department"
-    semester = payload.get("semester") or 1
-    section = payload.get("section", "A")
+    try:
+        semester = int(payload.get("semester") or 1)
+    except (TypeError, ValueError):
+        raise HTTPException(status_code=400, detail="Invalid semester value.") from None
+    section = str(payload.get("section") or "A")
     session_type_str = payload.get("session_type", "lecture")
     subject_id = payload.get("subject_id")
     custom_subject_name = payload.get("custom_subject_name")
     conducted_by_name = (payload.get("conducted_by_name") or "").strip()
     notes = payload.get("notes")
 
-    # Resolve session_type Enum
     try:
         resolved_session_type = models.SessionType(session_type_str)
     except Exception:
         resolved_session_type = models.SessionType.guest_lecture if session_type_str == "guest_lecture" else models.SessionType.lecture
 
-    # Use authenticated user's teacher profile or conductor name
-    teacher_prof = current_user.teacher_profile if (current_user and current_user.teacher_profile) else None
+    teacher_prof = current_user.teacher_profile if current_user.teacher_profile else None
     if not teacher_prof and conducted_by_name:
         teacher_prof = db.query(models.TeacherProfile).filter(
             models.TeacherProfile.full_name.ilike(f"%{conducted_by_name}%")
         ).first()
 
-    conductor_final = conducted_by_name or (teacher_prof.full_name if teacher_prof else (current_user.email.split('@')[0].title() if current_user and current_user.email else "Faculty Coordinator"))
+    conductor_final = conducted_by_name or (teacher_prof.full_name if teacher_prof else current_user.email.split('@')[0].title())
 
-    # If guest lecture, subject_id is optional and custom_subject_name is set
     if resolved_session_type == models.SessionType.guest_lecture and not custom_subject_name:
         custom_subject_name = "Special Guest Lecture"
 
-    # Create AcademicSession with flexible duration and lab credit weight
     now = now_ist_naive()
-    raw_duration = payload.get("duration_minutes") or (120 if resolved_session_type == models.SessionType.practical else 60)
-    duration_mins = int(raw_duration)
-    raw_credit = payload.get("credit_weight") or (
-        3 if resolved_session_type == models.SessionType.practical and duration_mins >= 180 else
-        2 if resolved_session_type == models.SessionType.practical and duration_mins >= 100 else 1
-    )
-    credit_weight = int(raw_credit)
+    try:
+        raw_duration = payload.get("duration_minutes") or (120 if resolved_session_type == models.SessionType.practical else 60)
+        duration_mins = max(15, min(480, int(raw_duration)))
+        raw_credit = payload.get("credit_weight") or (
+            3 if resolved_session_type == models.SessionType.practical and duration_mins >= 180 else
+            2 if resolved_session_type == models.SessionType.practical and duration_mins >= 100 else 1
+        )
+        credit_weight = max(1, min(6, int(raw_credit)))
+    except (TypeError, ValueError):
+        raise HTTPException(status_code=400, detail="Invalid duration_minutes or credit_weight value.") from None
 
-    new_session = models.AcademicSession(
-        teacher_id=teacher_prof.id if teacher_prof else None,
-        subject_id=subject_id if (resolved_session_type != models.SessionType.guest_lecture or subject_id) else None,
-        session_type=resolved_session_type,
-        start_time=now,
-        end_time=now + timedelta(minutes=duration_mins),
-        duration_minutes=duration_mins,
-        credit_weight=credit_weight,
-        branch=branch,
-        semester=int(semester) if semester else 1,
-        section=section,
-        sub_batch=payload.get("sub_batch") or "All",
-        conducted_by_name=conductor_final,
-        custom_subject_name=custom_subject_name,
-        notes=notes
-    )
-    db.add(new_session)
-    db.flush()
+    existing_sess_id = payload.get("session_id")
+    new_session = None
+    if existing_sess_id:
+        try:
+            new_session = db.query(models.AcademicSession).filter(models.AcademicSession.id == int(existing_sess_id)).first()
+            if new_session:
+                _verify_session_staff_scope(new_session, current_user, db)
+                new_session.conducted_by_name = conductor_final
+                if custom_subject_name:
+                    new_session.custom_subject_name = custom_subject_name
+                if notes:
+                    new_session.notes = notes
+        except (TypeError, ValueError):
+            new_session = None
 
-    # Process attendance items
+    if new_session is None:
+        new_session = models.AcademicSession(
+            teacher_id=teacher_prof.id if teacher_prof else None,
+            subject_id=subject_id if (resolved_session_type != models.SessionType.guest_lecture or subject_id) else None,
+            session_type=resolved_session_type,
+            start_time=now,
+            end_time=now + timedelta(minutes=duration_mins),
+            duration_minutes=duration_mins,
+            credit_weight=credit_weight,
+            branch=branch,
+            semester=semester,
+            section=section,
+            sub_batch=payload.get("sub_batch") or "All",
+            conducted_by_name=conductor_final,
+            custom_subject_name=custom_subject_name,
+            notes=notes
+        )
+        db.add(new_session)
+        db.flush()
+
     raw_attendance = payload.get("attendance", [])
     present_list = payload.get("present", [])
     absent_list = payload.get("absent", [])
 
     present_count = 0
     absent_count = 0
-
-    processed_items = []
+    processed_by_sid: Dict[int, Dict[str, Any]] = {}
 
     if raw_attendance:
+        candidate_ids = [item.get("student_id") for item in raw_attendance if item.get("student_id")]
+        prefetched_students = {
+            st.id: st for st in db.query(models.StudentProfile).filter(models.StudentProfile.id.in_(candidate_ids)).all()
+        } if candidate_ids else {}
         for item in raw_attendance:
             st_id = item.get("student_id") or resolve_student_id(item, db)
             if not st_id:
                 continue
             roll = item.get("roll_number") or item.get("roll")
             if not roll:
-                prof = db.query(models.StudentProfile).filter(models.StudentProfile.id == st_id).first()
+                prof = prefetched_students.get(st_id) or db.query(models.StudentProfile).filter(models.StudentProfile.id == st_id).first()
                 roll = prof.roll_number if prof else ""
             is_present = bool(item.get("is_present", False))
             status_tag = item.get("status_tag") or ("PRESENT" if is_present else "ABSENT")
             remarks = item.get("remarks")
-            processed_items.append({
+            processed_by_sid[st_id] = {
                 "student_id": st_id,
                 "roll_number": str(roll).strip(),
                 "is_present": is_present,
                 "status_tag": status_tag,
                 "remarks": remarks
-            })
+            }
     else:
-        # Fallback to present / absent list format
         present_ids = {resolve_student_id(s, db) for s in present_list} - {None}
-        absent_ids = {resolve_student_id(s, db) for s in absent_list} - {None}
+        absent_ids = ({resolve_student_id(s, db) for s in absent_list} - {None}) - present_ids
         all_ids = list(present_ids | absent_ids)
         students_map = {st.id: st for st in db.query(models.StudentProfile).filter(models.StudentProfile.id.in_(all_ids)).all()} if all_ids else {}
         for st_id in present_ids:
             prof = students_map.get(st_id)
-            roll = prof.roll_number if prof else ""
-            processed_items.append({
+            processed_by_sid[st_id] = {
                 "student_id": st_id,
-                "roll_number": str(roll).strip(),
+                "roll_number": str(prof.roll_number).strip() if prof else "",
                 "is_present": True,
                 "status_tag": "PRESENT",
                 "remarks": None
-            })
+            }
         for st_id in absent_ids:
             prof = students_map.get(st_id)
-            roll = prof.roll_number if prof else ""
-            processed_items.append({
+            processed_by_sid[st_id] = {
                 "student_id": st_id,
-                "roll_number": str(roll).strip(),
+                "roll_number": str(prof.roll_number).strip() if prof else "",
                 "is_present": False,
                 "status_tag": "ABSENT",
                 "remarks": None
-            })
+            }
 
-    # AUTOMATIC DETERMINISTIC SEQUENCING:
-    # Sort strictly by student roll number in ascending order before inserting into database!
-    processed_items.sort(key=lambda x: natural_sort_key(x["roll_number"]))
+    processed_items = sorted(processed_by_sid.values(), key=lambda x: natural_sort_key(x["roll_number"]))
+
+    existing_logs_map = {
+        lg.student_id: lg for lg in db.query(models.AttendanceLog).filter(
+            models.AttendanceLog.session_id == new_session.id
+        ).all()
+    }
 
     for item in processed_items:
         if item["is_present"]:
@@ -785,19 +821,25 @@ def create_session_and_submit_attendance(
         else:
             absent_count += 1
 
-        db.add(models.AttendanceLog(
-            session_id=new_session.id,
-            student_id=item["student_id"],
-            is_present=item["is_present"],
-            status_tag=item["status_tag"],
-            remarks=item["remarks"]
-        ))
+        ex_log = existing_logs_map.get(item["student_id"])
+        if ex_log:
+            ex_log.is_present = item["is_present"]
+            ex_log.status_tag = item["status_tag"]
+            if item["remarks"] is not None:
+                ex_log.remarks = item["remarks"]
+        else:
+            db.add(models.AttendanceLog(
+                session_id=new_session.id,
+                student_id=item["student_id"],
+                is_present=item["is_present"],
+                status_tag=item["status_tag"],
+                remarks=item["remarks"]
+            ))
 
-    # Audit Log
     client_host = get_client_ip(request)
     audit_action = f"Lecture conducted by '{conductor_final}' for {branch} Sem-{semester} Sec-{section}. Subject: '{custom_subject_name or 'Regular'}'. Present: {present_count}, Absent: {absent_count}."
     db.add(models.AuditLog(
-        user_id=teacher_prof.user_id if teacher_prof else 1,
+        user_id=current_user.id,
         action=audit_action,
         ip_address=client_host,
         device_info=request.headers.get("user-agent", "Teacher Web Terminal") if request else "Teacher Web Terminal"
@@ -810,7 +852,7 @@ def create_session_and_submit_attendance(
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail="Attendance was submitted concurrently for this session. Please reload and retry."
-        )
+        ) from None
 
     return {
         "success": True,
@@ -829,21 +871,20 @@ def submit_final_attendance(
     session_id: int,
     payload: dict,
     request: Request,
+    is_slot: bool = Query(False),
     db: Session = Depends(database.get_db),
     current_user: models.User = Depends(get_current_user)
 ):
     """
     Review Screen: Teacher submits the final reviewed and adjusted attendance roster.
-    Supports both facial scan and manual additions/removals, along with conductor and guest lecture metadata.
     """
     if current_user.role not in [models.RoleEnum.teacher, models.RoleEnum.hod, models.RoleEnum.admin]:
         raise HTTPException(status_code=403, detail="Faculty authorization required to finalize attendance.")
 
     teacher_user = current_user
-
-    # Update session metadata if provided, or initialize new session
-    session = get_or_create_session_from_slot(session_id, db, current_user)
+    session = get_or_create_session_from_slot(session_id, db, current_user, prefer_slot=is_slot)
     if session:
+        _verify_session_staff_scope(session, current_user, db)
         if payload.get("conducted_by_name"):
             session.conducted_by_name = payload["conducted_by_name"].strip()
         if payload.get("custom_subject_name"):
@@ -859,18 +900,18 @@ def submit_final_attendance(
                 pass
     else:
         sub = db.query(models.Subject).filter(models.Subject.id == session_id).first()
-        teacher_dept = current_user.teacher_profile.department if (current_user and getattr(current_user, 'teacher_profile', None)) else None
+        teacher_dept = current_user.teacher_profile.department if getattr(current_user, 'teacher_profile', None) else None
         branch = payload.get("branch") or (sub.branch if sub else None) or teacher_dept or "Academic Department"
         semester = int(payload.get("semester") or (sub.semester if sub else 1))
         section = payload.get("section") or "A"
-        conductor = (payload.get("conducted_by_name") or (current_user.teacher_profile.full_name if (current_user and getattr(current_user, "teacher_profile", None)) else (current_user.email.split("@")[0].title() if current_user else "Designated Faculty"))).strip()
+        conductor = (payload.get("conducted_by_name") or (current_user.teacher_profile.full_name if getattr(current_user, "teacher_profile", None) else current_user.email.split("@")[0].title())).strip()
         custom_sub = payload.get("custom_subject_name") or (sub.name if sub else None)
         sess_type_str = payload.get("session_type", "lecture")
         try:
             sess_type = models.SessionType(sess_type_str)
         except Exception:
             sess_type = models.SessionType.lecture
-        
+
         now = now_ist_naive()
         raw_duration = payload.get("duration_minutes") or (120 if sess_type == models.SessionType.practical else 60)
         duration_mins = int(raw_duration)
@@ -899,39 +940,41 @@ def submit_final_attendance(
         db.flush()
 
     present_ids = {resolve_student_id(s, db) for s in payload.get("present", [])} - {None}
-    absent_ids = {resolve_student_id(s, db) for s in payload.get("absent", [])} - {None}
+    absent_ids = ({resolve_student_id(s, db) for s in payload.get("absent", [])} - {None}) - present_ids
     all_target_ids = list(present_ids | absent_ids)
     students_map = {st.id: st for st in db.query(models.StudentProfile).filter(models.StudentProfile.id.in_(all_target_ids)).all()} if all_target_ids else {}
 
     all_action_items = []
     for sid in present_ids:
         prof = students_map.get(sid)
-        roll = prof.roll_number if prof else ""
-        all_action_items.append({"student_id": sid, "roll_number": roll, "is_present": True, "status_tag": "PRESENT"})
+        all_action_items.append({"student_id": sid, "roll_number": prof.roll_number if prof else "", "is_present": True, "status_tag": "PRESENT"})
     for sid in absent_ids:
         prof = students_map.get(sid)
-        roll = prof.roll_number if prof else ""
-        all_action_items.append({"student_id": sid, "roll_number": roll, "is_present": False, "status_tag": "ABSENT"})
+        all_action_items.append({"student_id": sid, "roll_number": prof.roll_number if prof else "", "is_present": False, "status_tag": "ABSENT"})
 
-    # AUTOMATIC SEQUENCING: Sort strictly by student roll number ascending
     all_action_items.sort(key=lambda x: natural_sort_key(x["roll_number"]))
+
+    existing_logs_map = {
+        lg.student_id: lg for lg in db.query(models.AttendanceLog).filter(
+            models.AttendanceLog.session_id == session.id
+        ).all()
+    }
 
     for action in all_action_items:
         student_id = action["student_id"]
-        is_pres = action["is_present"]
-        tag = action["status_tag"]
-        log = db.query(models.AttendanceLog).filter(
-            models.AttendanceLog.session_id == session.id,
-            models.AttendanceLog.student_id == student_id
-        ).first()
+        log = existing_logs_map.get(student_id)
         if log:
-            log.is_present = is_pres
-            log.status_tag = tag
+            log.is_present = action["is_present"]
+            log.status_tag = action["status_tag"]
         else:
-            db.add(models.AttendanceLog(session_id=session.id, student_id=student_id, is_present=is_pres, status_tag=tag))
+            db.add(models.AttendanceLog(
+                session_id=session.id,
+                student_id=student_id,
+                is_present=action["is_present"],
+                status_tag=action["status_tag"]
+            ))
 
-    # Audit Log
-    user_id = teacher_user.id if teacher_user else 1
+    user_id = teacher_user.id
     client_host = get_client_ip(request)
     conductor_name = session.conducted_by_name if (session and session.conducted_by_name) else "Faculty"
     db.add(models.AuditLog(
@@ -944,6 +987,7 @@ def submit_final_attendance(
 
     return {
         "success": True,
+        "session_id": session.id,
         "message": f"Final attendance committed to institutional records: {len(present_ids)} Present, {len(absent_ids)} Absent.",
         "present_count": len(present_ids),
         "absent_count": len(absent_ids)
@@ -970,6 +1014,9 @@ class QRSessionInitRequest(BaseModel):
     notes: Optional[str] = None
     duration_minutes: Optional[int] = None
     credit_weight: Optional[float] = 1.0
+    lat: Optional[float] = None
+    lng: Optional[float] = None
+    geofence_radius_m: Optional[int] = 150
 
 class QRVerifyStudentRequest(BaseModel):
     token: Optional[str] = None
@@ -977,11 +1024,70 @@ class QRVerifyStudentRequest(BaseModel):
     student_roll: Optional[str] = None
     lat: Optional[float] = None
     lng: Optional[float] = None
+    device_id: Optional[str] = None
 
-def generate_dynamic_qr_jwt(session: models.AcademicSession) -> str:
+
+def _haversine_meters(lat1: float, lng1: float, lat2: float, lng2: float) -> float:
+    import math
+    r_earth = 6371000.0
+    phi1, phi2 = math.radians(lat1), math.radians(lat2)
+    d_phi = math.radians(lat2 - lat1)
+    d_lam = math.radians(lng2 - lng1)
+    a = math.sin(d_phi / 2.0) ** 2 + math.cos(phi1) * math.cos(phi2) * math.sin(d_lam / 2.0) ** 2
+    return r_earth * 2.0 * math.atan2(math.sqrt(a), math.sqrt(max(0.0, 1.0 - a)))
+
+
+_QR_GEOFENCE_CACHE: Dict[int, Dict[str, Any]] = {}
+
+
+def _set_qr_geofence(session_id: int, lat: Optional[float], lng: Optional[float], radius_m: Optional[int], db: Session, user_id: Optional[int] = None) -> None:
+    if lat is None or lng is None:
+        return
+    geo = {
+        "lat": round(float(lat), 6),
+        "lng": round(float(lng), 6),
+        "rad": max(30, min(1000, int(radius_m or 150))),
+    }
+    _QR_GEOFENCE_CACHE[session_id] = geo
+    try:
+        import json
+        db.add(models.AuditLog(
+            user_id=user_id,
+            action=f"QR_GEO:{session_id}",
+            device_info=json.dumps(geo),
+            timestamp=now_ist_naive(),
+        ))
+        db.commit()
+    except Exception:
+        db.rollback()
+
+
+def _get_qr_geofence(session_id: int, db: Session) -> Dict[str, Any]:
+    if session_id in _QR_GEOFENCE_CACHE:
+        return _QR_GEOFENCE_CACHE[session_id]
+    try:
+        import json
+        log = db.query(models.AuditLog).filter(
+            models.AuditLog.action == f"QR_GEO:{session_id}"
+        ).order_by(models.AuditLog.id.desc()).first()
+        if log and log.device_info:
+            geo = json.loads(log.device_info)
+            _QR_GEOFENCE_CACHE[session_id] = geo
+            return geo
+    except Exception:
+        pass
+    return {}
+
+
+def generate_dynamic_qr_jwt(
+    session: models.AcademicSession,
+    lat: Optional[float] = None,
+    lng: Optional[float] = None,
+    geofence_radius_m: Optional[int] = None,
+) -> str:
     now_ts = int(time.time())
-    # 15 seconds TTL (10s display + 5s network grace margin)
-    payload = {
+    # 45 seconds TTL (10s display rotation + 35s mobile 4G network/skew margin; blocks remote forwarding)
+    payload: Dict[str, Any] = {
         "type": "dynamic_attendance_qr",
         "session_id": session.id,
         "subject_id": session.subject_id,
@@ -989,9 +1095,13 @@ def generate_dynamic_qr_jwt(session: models.AcademicSession) -> str:
         "semester": session.semester,
         "section": session.section,
         "iat": now_ts,
-        "exp": now_ts + 180,
+        "exp": now_ts + 45,
         "nonce": secrets.token_hex(4)
     }
+    if lat is not None and lng is not None:
+        payload["g_lat"] = round(float(lat), 6)
+        payload["g_lng"] = round(float(lng), 6)
+        payload["g_rad"] = max(30, min(1000, int(geofence_radius_m or 150)))
     return jwt.encode(payload, security.SECRET_KEY, algorithm=security.ALGORITHM)
 
 BRANCH_CANONICAL_MAP = {
@@ -1052,13 +1162,13 @@ def init_dynamic_qr_session(
     data: QRSessionInitRequest,
     request: Request,
     db: Session = Depends(database.get_db),
-    current_user: Optional[models.User] = Depends(get_current_user_optional)
+    current_user: models.User = Depends(get_current_user)
 ):
     """
     Teacher Portal: Initializes a live lecture session and generates the first 10-second Dynamic QR token.
     """
-    if current_user and current_user.role == models.RoleEnum.student:
-        raise HTTPException(status_code=403, detail="Students are not authorized to initialize a QR session.")
+    if current_user.role not in (models.RoleEnum.teacher, models.RoleEnum.hod, models.RoleEnum.admin):
+        raise HTTPException(status_code=403, detail="Only authorized faculty can initialize a QR session.")
 
     sub = db.query(models.Subject).filter(models.Subject.id == data.subject_id).first() if data.subject_id else None
     
@@ -1107,7 +1217,15 @@ def init_dynamic_qr_session(
     db.commit()
     db.refresh(session)
 
-    token = generate_dynamic_qr_jwt(session)
+    _set_qr_geofence(
+        session.id,
+        data.lat,
+        data.lng,
+        data.geofence_radius_m,
+        db,
+        user_id=current_user.id if current_user else None,
+    )
+    token = generate_dynamic_qr_jwt(session, lat=data.lat, lng=data.lng, geofence_radius_m=data.geofence_radius_m)
 
     total_expected = get_total_expected_for_session(session, db)
 
@@ -1117,7 +1235,7 @@ def init_dynamic_qr_session(
         "token": token,
         "expires_in": 10,
         "display_expires_in": 10,
-        "ttl_seconds": 15,
+        "ttl_seconds": 45,
         "subject_name": subj_name,
         "subject_code": sub.code if sub else "CORE",
         "conducted_by": conductor,
@@ -1134,28 +1252,40 @@ def init_dynamic_qr_session(
 def rotate_dynamic_qr_token(
     session_id: int,
     request: Request,
+    lat: Optional[float] = None,
+    lng: Optional[float] = None,
+    geofence_radius_m: Optional[int] = None,
     db: Session = Depends(database.get_db),
-    current_user: Optional[models.User] = Depends(get_current_user_optional)
+    current_user: models.User = Depends(get_current_user)
 ):
     """
     Teacher Portal (Polls every 10 seconds):
     Rotates the cryptographic QR token and returns live verified check-in stats.
     """
-    if current_user and current_user.role == models.RoleEnum.student:
-        raise HTTPException(status_code=403, detail="Students are not authorized to view teacher QR broadcast.")
+    if current_user.role not in (models.RoleEnum.teacher, models.RoleEnum.hod, models.RoleEnum.admin):
+        raise HTTPException(status_code=403, detail="Faculty authorization required to rotate teacher QR broadcast.")
 
     session = get_or_create_session_from_slot(session_id, db, current_user)
     if not session:
         raise HTTPException(status_code=404, detail="Live academic session not found.")
 
-    token = generate_dynamic_qr_jwt(session)
+    if lat is not None and lng is not None:
+        _set_qr_geofence(session.id, lat, lng, geofence_radius_m, db, user_id=current_user.id if current_user else None)
+    geo = _get_qr_geofence(session.id, db)
+
+    token = generate_dynamic_qr_jwt(
+        session,
+        lat=geo.get("lat"),
+        lng=geo.get("lng"),
+        geofence_radius_m=geo.get("rad"),
+    )
 
     # Fetch all students checked in so far
     present_logs = db.query(models.AttendanceLog, models.StudentProfile).join(
         models.StudentProfile, models.AttendanceLog.student_id == models.StudentProfile.id
     ).filter(
         models.AttendanceLog.session_id == session.id,
-        models.AttendanceLog.is_present == True
+        models.AttendanceLog.is_present == True  # noqa: E712
     ).order_by(models.AttendanceLog.id.desc()).all()
 
     recent_checkins = [
@@ -1175,7 +1305,7 @@ def rotate_dynamic_qr_token(
         "token": token,
         "expires_in": 10,
         "display_expires_in": 10,
-        "ttl_seconds": 15,
+        "ttl_seconds": 45,
         "checked_in_count": len(present_logs),
         "total_expected": total_expected,
         "recent_checkins": recent_checkins
@@ -1187,17 +1317,18 @@ def verify_and_mark_qr_attendance(
     payload: QRVerifyStudentRequest,
     request: Request,
     db: Session = Depends(database.get_db),
-    current_user: Optional[models.User] = Depends(get_current_user_optional)
+    current_user: models.User = Depends(get_current_user)
 ):
     """
     Student Portal:
     Scans the teacher's dynamic 10-second QR code.
-    Verifies cryptographic signature, expiration, academic eligibility, and registers attendance.
+    Requires authenticated student credentials and enforces cryptographic signature,
+    academic cohort eligibility, geofence, and anti-buddy-punch device lock.
     """
-    if current_user and current_user.role != models.RoleEnum.student:
+    if current_user.role != models.RoleEnum.student:
         raise HTTPException(status_code=403, detail="Only verified students can mark attendance via QR scan.")
 
-    # 1. Decode & Verify Token Expiry (Strict 15s window prevents screenshots)
+    # 1. Decode & Verify Token Expiry (Strict TTL window prevents screenshots)
     raw_token = (payload.token or payload.qr_token or "").strip()
     if "token=" in raw_token or "qr=" in raw_token:
         try:
@@ -1223,7 +1354,7 @@ def verify_and_mark_qr_attendance(
         raise HTTPException(
             status_code=400, 
             detail="QR code has expired or is invalid! Please scan directly from the live faculty screen."
-        )
+        ) from None
 
     if decoded.get("type") != "dynamic_attendance_qr":
         raise HTTPException(status_code=400, detail="Unrecognized attendance QR token.")
@@ -1233,32 +1364,29 @@ def verify_and_mark_qr_attendance(
     if not session:
         raise HTTPException(status_code=404, detail="Active lecture session not found or closed by faculty.")
 
-    # 2. Resolve Student Profile (Strict RBAC isolation with roll number fallback)
-    student = None
-    if current_user:
-        student = db.query(models.StudentProfile).filter(models.StudentProfile.user_id == current_user.id).first()
-    if not student and payload.student_roll:
-        clean_roll = payload.student_roll.strip()
-        student = db.query(models.StudentProfile).filter(models.StudentProfile.roll_number.ilike(clean_roll)).first()
+    # 2. Resolve Student Profile strictly from authenticated user (no client roll fallback)
+    student = db.query(models.StudentProfile).filter(models.StudentProfile.user_id == current_user.id).first()
     if not student:
         raise HTTPException(
             status_code=404,
-            detail="Student profile not found. Please log into student portal or check your roll number."
+            detail="Student profile not found for this account."
         )
 
-    # 3. Systematic Academic Verification & Audit Logging
-    note_extra = ""
-    # A. Check Semester
-    if session.semester and student.semester and student.semester != session.semester:
-        note_extra += f" [Sem {student.semester}]"
+    # 3. Strict Academic Eligibility Checks (hard-fail mismatches)
+    if session.semester and student.semester and int(student.semester) != int(session.semester):
+        raise HTTPException(
+            status_code=400,
+            detail=f"Semester mismatch: This lecture is for Semester {session.semester}, but you are enrolled in Semester {student.semester}."
+        )
 
-    # B. Check Section
     sess_sec = (session.section or "").strip().upper()
     stu_sec = (student.section or "").strip().upper()
     if sess_sec and sess_sec != "ALL" and stu_sec and stu_sec != "ALL" and sess_sec != stu_sec:
-        note_extra += f" [Sec {stu_sec}]"
+        raise HTTPException(
+            status_code=400,
+            detail=f"Section mismatch: This lecture is for Section {sess_sec}, but you are in Section {stu_sec}."
+        )
 
-    # C. Check Branch
     sess_br = (session.branch or "").strip()
     stu_br = (student.branch or "").strip()
     if sess_br and sess_br.upper() not in ["ALL", "COMMON"] and stu_br and not check_branch_compatibility(stu_br, sess_br, db=db):
@@ -1267,16 +1395,50 @@ def verify_and_mark_qr_attendance(
             detail=f"Department mismatch: This lecture belongs to {session.branch}, but you are registered in {student.branch}."
         )
 
-    # D. Check Sub-batch (Lab/Practical partition)
     sess_sub = (getattr(session, "sub_batch", None) or "All").strip()
     if sess_sub and sess_sub.lower() != "all":
         stu_sub = (getattr(student, "sub_batch", None) or "").strip()
         if stu_sub and stu_sub.lower() != sess_sub.lower():
-            note_extra += f" [Batch {stu_sub}]"
+            raise HTTPException(
+                status_code=400,
+                detail=f"Lab batch mismatch: This session is for batch {sess_sub}, but you are assigned to batch {stu_sub}."
+            )
+
+    # E. Classroom Geofence Check (when faculty anchored session GPS)
+    g_lat, g_lng = decoded.get("g_lat"), decoded.get("g_lng")
+    if g_lat is not None and g_lng is not None:
+        if payload.lat is None or payload.lng is None:
+            raise HTTPException(
+                status_code=400,
+                detail="Classroom location permission is required for this session. Enable GPS and scan again."
+            )
+        dist_m = _haversine_meters(float(g_lat), float(g_lng), float(payload.lat), float(payload.lng))
+        allowed_m = float(decoded.get("g_rad") or 150)
+        if dist_m > allowed_m:
+            raise HTTPException(
+                status_code=403,
+                detail=f"Outside classroom geofence ({int(dist_m)}m away; must be within {int(allowed_m)}m)."
+            )
+
+    # F. Single-Device Anti-Buddy-Punch Guard (SQL-filtered, prevents 1 phone marking multiple students)
+    clean_device_id = (payload.device_id or "").strip()[:80]
+    if clean_device_id:
+        _dev_like = clean_device_id.replace(chr(92), chr(92) * 2).replace("%", chr(92) + "%").replace("_", chr(92) + "_")
+        prior_device_log = db.query(models.AuditLog).filter(
+            models.AuditLog.action == f"QR_DEVICE:{session.id}",
+            models.AuditLog.device_info.like(f"{_dev_like}|%", escape=chr(92)),
+        ).first()
+        if prior_device_log and prior_device_log.device_info:
+            logged_roll = prior_device_log.device_info.split("|", 1)[1].strip().upper()
+            if logged_roll and logged_roll != (student.roll_number or "").strip().upper():
+                raise HTTPException(
+                    status_code=403,
+                    detail="Anti-Proxy Guard: This device was already used to mark another student's attendance for this class."
+                )
 
     subj_name = session.custom_subject_name or (session.subject.name if session.subject else "Classroom Lecture")
     conductor = session.conducted_by_name or (session.teacher.full_name if session.teacher else "Faculty")
-    remark_str = f"Dynamic QR Verified (Faculty: {conductor}){note_extra}".strip()
+    remark_str = f"Dynamic QR Verified (Faculty: {conductor})".strip()
 
     # 4. Duplicate Check
     existing_log = db.query(models.AttendanceLog).filter(
@@ -1317,6 +1479,14 @@ def verify_and_mark_qr_attendance(
         )
         db.add(new_log)
 
+    if clean_device_id:
+        db.add(models.AuditLog(
+            user_id=student.user_id,
+            action=f"QR_DEVICE:{session.id}",
+            ip_address=get_client_ip(request),
+            device_info=f"{clean_device_id}|{(student.roll_number or '').strip().upper()}"
+        ))
+
     committed = _commit_attendance_mark(db, session.id, student.id)
     if not committed:
         # A parallel QR scan for this student won the race and already marked them.
@@ -1341,7 +1511,7 @@ def verify_and_mark_qr_attendance(
     try:
         present_count = db.query(models.AttendanceLog).filter(
             models.AttendanceLog.session_id == session.id,
-            models.AttendanceLog.is_present == True
+            models.AttendanceLog.is_present == True  # noqa: E712
         ).count()
         safe_dispatch_ws_task(ws_manager.broadcast_to_session(
             session_id=session.id,
@@ -1392,12 +1562,12 @@ def get_qr_live_status(
     session_id: int,
     request: Request,
     db: Session = Depends(database.get_db),
-    current_user: Optional[models.User] = Depends(get_current_user_optional)
+    current_user: models.User = Depends(get_current_user)
 ):
     """
     Teacher Portal Live Status Poller
     """
-    if current_user and current_user.role == models.RoleEnum.student:
+    if current_user.role not in (models.RoleEnum.teacher, models.RoleEnum.hod, models.RoleEnum.admin):
         raise HTTPException(status_code=403, detail="Faculty authorization required.")
 
     session = get_or_create_session_from_slot(session_id, db, current_user)
@@ -1408,7 +1578,7 @@ def get_qr_live_status(
         models.StudentProfile, models.AttendanceLog.student_id == models.StudentProfile.id
     ).filter(
         models.AttendanceLog.session_id == session.id,
-        models.AttendanceLog.is_present == True
+        models.AttendanceLog.is_present == True  # noqa: E712
     ).order_by(models.AttendanceLog.id.desc()).all()
 
     total_expected = get_total_expected_for_session(session, db)

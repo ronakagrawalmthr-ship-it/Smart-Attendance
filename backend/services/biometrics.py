@@ -2,14 +2,58 @@ import cv2
 import numpy as np
 import json
 import logging
-import os
 import base64
+from io import BytesIO
 from pathlib import Path
 from fastapi import UploadFile, HTTPException
+
+try:
+    from PIL import Image, ImageOps
+except ImportError:  # pragma: no cover
+    Image = None
+    ImageOps = None
 
 logger = logging.getLogger("smart_attendance.biometrics")
 
 _dlib_cache = False  # False = uninitialized, None = unavailable, module = loaded
+
+
+def _decode_image_bytes(image_bytes: bytes, max_edge: int = 1600):
+    """
+    Decodes image bytes into a BGR NumPy array with automatic EXIF orientation
+    correction (prevents rotated mobile gallery photos from failing detection)
+    and memory-safe high-res downscaling.
+    """
+    if not image_bytes:
+        return None
+    if Image is not None and ImageOps is not None:
+        try:
+            with Image.open(BytesIO(image_bytes)) as pil_img:
+                pil_img = ImageOps.exif_transpose(pil_img)
+                if pil_img.mode != "RGB":
+                    pil_img = pil_img.convert("RGB")
+                w, h = pil_img.size
+                if max(w, h) > max_edge:
+                    scale = max_edge / float(max(w, h))
+                    pil_img = pil_img.resize(
+                        (max(1, int(w * scale)), max(1, int(h * scale))),
+                        Image.Resampling.LANCZOS,
+                    )
+                rgb = np.array(pil_img)
+                return cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR)
+        except Exception:
+            pass
+    try:
+        nparr = np.frombuffer(image_bytes, np.uint8)
+        img = cv2.imdecode(nparr, cv2.IMREAD_COLOR)
+        if img is not None:
+            h, w = img.shape[:2]
+            if max(h, w) > max_edge:
+                scale = max_edge / float(max(h, w))
+                img = cv2.resize(img, (max(1, int(w * scale)), max(1, int(h * scale))), interpolation=cv2.INTER_AREA)
+        return img
+    except Exception:
+        return None
 
 def _get_dlib():
     """Lazily imports face_recognition/dlib on demand so API startup remains sub-second."""
@@ -34,6 +78,10 @@ class SmartBiometricEngine:
         self._profile_cascade = None
         self._eye_cascade = None
         self._onnx_net = None
+        self._yunet_checked = False
+        self._yunet_path = None
+        self._sface_checked = False
+        self._sface_recognizer = None
 
     @property
     def frontal_cascade(self):
@@ -68,36 +116,122 @@ class SmartBiometricEngine:
                     logger.warning("Could not load ONNX model: %s", e)
         return self._onnx_net
 
+    @property
+    def yunet_model_path(self):
+        if not self._yunet_checked:
+            self._yunet_checked = True
+            candidate = Path(__file__).resolve().parent.parent / "models" / "face_detection_yunet_2023mar.onnx"
+            if candidate.exists():
+                self._yunet_path = str(candidate)
+        return self._yunet_path
+
+    @property
+    def sface_recognizer(self):
+        """Lazily loads OpenCV SFace deep 128-d recognizer ONNX model when available."""
+        if not self._sface_checked:
+            self._sface_checked = True
+            candidate = Path(__file__).resolve().parent.parent / "models" / "face_recognition_sface_2021dec.onnx"
+            if candidate.exists() and hasattr(cv2, "FaceRecognizerSF"):
+                try:
+                    self._sface_recognizer = cv2.FaceRecognizerSF.create(str(candidate), "")
+                except Exception as exc:
+                    logger.warning("Could not load SFace recognizer: %s", exc)
+        return self._sface_recognizer
+
+    def _detect_yunet_raw(self, rgb_img):
+        """Returns raw YuNet detections (bbox + 5 facial landmarks) for SFace alignment."""
+        model_path = self.yunet_model_path
+        if not model_path or not hasattr(cv2, "FaceDetectorYN"):
+            return []
+        try:
+            h, w = rgb_img.shape[:2]
+            if h < 40 or w < 40:
+                return []
+            bgr = cv2.cvtColor(rgb_img, cv2.COLOR_RGB2BGR)
+            detector = cv2.FaceDetectorYN.create(model_path, "", (w, h), 0.65, 0.3, 5000)
+            _, faces = detector.detect(bgr)
+            if faces is None or len(faces) == 0:
+                return []
+            valid = [det for det in faces if int(det[2]) >= 28 and int(det[3]) >= 28]
+            valid.sort(key=lambda d: int(d[2]) * int(d[3]), reverse=True)
+            return valid
+        except Exception as exc:
+            logger.debug("YuNet raw detection fallback: %s", exc)
+            return []
+
+    def _extract_sface_embeddings(self, rgb_img):
+        """Extracts unit-L2 128-d deep SFace embeddings aligned via YuNet 5-point landmarks."""
+        recognizer = self.sface_recognizer
+        raw_dets = self._detect_yunet_raw(rgb_img)
+        if recognizer is None or not raw_dets:
+            return []
+        bgr = cv2.cvtColor(rgb_img, cv2.COLOR_RGB2BGR)
+        vectors = []
+        for det in raw_dets:
+            try:
+                aligned = recognizer.alignCrop(bgr, det)
+                feat = recognizer.feature(aligned).flatten().astype(np.float32)
+                norm = np.linalg.norm(feat)
+                if norm > 0:
+                    feat = feat / norm
+                if len(feat) == 128:
+                    vectors.append(feat.tolist())
+            except Exception:
+                continue
+        return vectors
+
+    def _detect_with_yunet(self, rgb_img):
+        """Uses OpenCV YuNet ONNX detector when available for accurate angled/low-light face boxes."""
+        raw_dets = self._detect_yunet_raw(rgb_img)
+        if not raw_dets:
+            return []
+        h, w = rgb_img.shape[:2]
+        boxes = []
+        for det in raw_dets:
+            x, y, bw, bh = int(det[0]), int(det[1]), int(det[2]), int(det[3])
+            boxes.append((max(0, y), min(w, x + bw), min(h, y + bh), max(0, x)))
+        return boxes
+
     def detect_face_region(self, rgb_img):
         """
-        Detects human face boundaries using cascade classifiers with skin-tone contour fallback.
+        Detects human face boundaries using YuNet ONNX (when installed) or OpenCV Haar cascades
+        with CLAHE illumination normalization and skin-tone contour fallback.
         Returns list of (top, right, bottom, left) bounding boxes.
         """
         try:
             h, w, _ = rgb_img.shape
+
+            # 0. Primary Deep Detector: YuNet ONNX (handles glasses, soft light, tilt far better than Haar)
+            face_boxes = self._detect_with_yunet(rgb_img)
+
+            # 1. Haar Cascade with CLAHE contrast normalization (gentler than global equalizeHist)
             gray = cv2.cvtColor(rgb_img, cv2.COLOR_RGB2GRAY)
-            gray_eq = cv2.equalizeHist(gray)
+            try:
+                clahe = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8))
+                gray_eq = clahe.apply(gray)
+            except Exception:
+                gray_eq = cv2.equalizeHist(gray)
 
-            # 1. Primary: Frontal Haar Cascade Detection
             min_dim = max(28, int(min(h, w) * 0.05))
-            faces = self.frontal_cascade.detectMultiScale(
-                gray_eq,
-                scaleFactor=1.1,
-                minNeighbors=4,
-                minSize=(min_dim, min_dim)
-            )
-
-            # 2. Secondary: If no frontal faces detected, try Profile Cascade
-            if len(faces) == 0 and not self.profile_cascade.empty():
-                faces = self.profile_cascade.detectMultiScale(
+            faces = ()
+            if not face_boxes:
+                faces = self.frontal_cascade.detectMultiScale(
                     gray_eq,
-                    scaleFactor=1.1,
+                    scaleFactor=1.08,
                     minNeighbors=4,
                     minSize=(min_dim, min_dim)
                 )
 
-            face_boxes = []
-            if len(faces) > 0:
+            # 2. Secondary: If no frontal faces detected, try Profile Cascade
+            if not face_boxes and len(faces) == 0 and not self.profile_cascade.empty():
+                faces = self.profile_cascade.detectMultiScale(
+                    gray_eq,
+                    scaleFactor=1.08,
+                    minNeighbors=4,
+                    minSize=(min_dim, min_dim)
+                )
+
+            if not face_boxes and len(faces) > 0:
                 for (x, y, bw, bh) in faces:
                     top = max(0, int(y))
                     left = max(0, int(x))
@@ -244,15 +378,15 @@ def validate_face_quality(rgb_img, box) -> tuple:
     
     gray_crop = cv2.cvtColor(crop, cv2.COLOR_RGB2GRAY)
     mean_brightness = float(np.mean(gray_crop))
-    if mean_brightness < 30:
-        return False, "Lighting is too dark. Please take photo in a well-lit area."
-    if mean_brightness > 240:
-        return False, "Lighting is too bright or overexposed. Please reduce glare."
-        
+    if mean_brightness < 20:
+        return False, "Lighting is too dark. Please move to a brighter area."
+    if mean_brightness > 245:
+        return False, "Lighting is too bright or overexposed. Please reduce direct glare."
+
     sharpness = float(cv2.Laplacian(gray_crop, cv2.CV_64F).var())
-    if sharpness < 15.0:
-        return False, "Image is blurry. Please hold camera steady and tap to focus."
-        
+    if sharpness < 8.0:
+        return False, "Image appears too blurry. Hold steady for a second or upload a clearer photo."
+
     return True, "Quality verified"
 
 MAX_IMAGE_SIZE_BYTES = 8 * 1024 * 1024  # 8 MB upper limit for classroom / KYC images
@@ -284,37 +418,52 @@ async def process_student_selfie(file: UploadFile) -> str:
     Raises HTTPException if quality check, face count, or detection fails.
     """
     contents = await read_and_validate_image_upload(file)
-    nparr = np.frombuffer(contents, np.uint8)
-    img = cv2.imdecode(nparr, cv2.IMREAD_COLOR)
+    img = _decode_image_bytes(contents)
     if img is None:
         raise HTTPException(status_code=400, detail="Invalid image upload. Could not decode photo.")
 
     rgb_img = cv2.cvtColor(img, cv2.COLOR_BGR2RGB)
     face_locations = face_recognition.face_locations(rgb_img)
 
+    # Filter out tiny background false-positives (<25% of primary face area)
+    if len(face_locations) > 1:
+        primary_area = max(1, (face_locations[0][2] - face_locations[0][0]) * (face_locations[0][1] - face_locations[0][3]))
+        significant = [
+            box for box in face_locations
+            if (box[2] - box[0]) >= 45 and (box[1] - box[3]) >= 45
+            and ((box[2] - box[0]) * (box[1] - box[3])) >= primary_area * 0.25
+        ]
+        if significant:
+            face_locations = significant
+
     if len(face_locations) == 0:
-        raise HTTPException(status_code=400, detail="No human face detected in the photo. Please align your face inside the frame.")
+        raise HTTPException(status_code=400, detail="No human face detected in the photo. Please center your face in good lighting or try another clear selfie.")
     elif len(face_locations) > 1:
-        raise HTTPException(status_code=400, detail="Multiple faces detected. Please ensure only the student is visible in the frame.")
+        raise HTTPException(status_code=400, detail="Multiple faces detected. Please ensure only one student is visible in the frame.")
 
     # Quality Gate
     is_valid, reason = validate_face_quality(rgb_img, face_locations[0])
     if not is_valid:
         raise HTTPException(status_code=400, detail=reason)
 
+    # Prefer deep SFace 128-d aligned neural embedding when ONNX model is installed
+    sface_vecs = face_recognition._extract_sface_embeddings(rgb_img)
+    if sface_vecs:
+        return json.dumps({"v": 2, "model": "sface", "vec": sface_vecs[0]})
+
     encoding = face_recognition.face_encodings(rgb_img, [face_locations[0]])[0]
-    return json.dumps(encoding)
+    active_model = "dlib" if _get_dlib() is not None else ("mobilefacenet" if face_recognition.onnx_net is not None else "sobel")
+    return json.dumps({"v": 2, "model": active_model, "vec": encoding})
 
 def verify_liveness(image_bytes: bytes) -> dict:
     """
     Verifies human liveness & anti-spoofing on the live camera frame:
-    1. Rejects blank/dark images or non-human textures.
-    2. Verifies facial landmarks (e.g. eye pairs in upper half of face).
-    3. Checks Laplacian sharpness and facial structure ratio.
+    1. Rejects blank/dark/monochrome printed photos or non-human textures.
+    2. Strictly requires eye detection in the upper face region.
+    3. Applies Laplacian sharpness, face framing, chroma richness, and screen-glare checks.
     """
     try:
-        nparr = np.frombuffer(image_bytes, np.uint8)
-        img = cv2.imdecode(nparr, cv2.IMREAD_COLOR)
+        img = _decode_image_bytes(image_bytes)
         if img is None:
             return {"is_live": False, "score": 0.0, "reason": "Invalid image payload"}
 
@@ -327,7 +476,7 @@ def verify_liveness(image_bytes: bytes) -> dict:
         if len(faces) == 0:
             return {"is_live": False, "score": 0.1, "reason": "No human face found in camera frame."}
 
-        # Check eye presence in the primary face to verify genuine facial structure
+        # Check eye presence in the primary face to verify genuine live facial structure
         top, right, bottom, left = faces[0]
         face_gray = gray[top:bottom, left:right]
         eyes_detected = False
@@ -337,20 +486,41 @@ def verify_liveness(image_bytes: bytes) -> dict:
             eyes = face_recognition.eye_cascade.detectMultiScale(upper_face, scaleFactor=1.1, minNeighbors=3, minSize=(15, 15))
             eyes_detected = len(eyes) > 0
 
-        # Texture sharpness score (reject blurry prints / screen reflections)
-        sharpness_score = min(laplacian_var / 120.0, 1.0)
-        face_area = (faces[0][2] - faces[0][0]) * (faces[0][1] - faces[0][3])
-        face_size_ratio = min(face_area / (img.shape[0] * img.shape[1] * 0.12), 1.0)
-        
-        # Eye landmark bonus
-        eye_bonus = 0.2 if eyes_detected else 0.0
-        composite_score = (sharpness_score * 0.4) + (face_size_ratio * 0.4) + eye_bonus
+        if not eyes_detected:
+            return {
+                "is_live": False,
+                "score": 0.2,
+                "sharpness": round(laplacian_var, 1),
+                "eyes_detected": False,
+                "faces_found": len(faces),
+                "reason": "Eyes not clearly visible. Look directly at the camera without tinted glasses or obstructions."
+            }
 
-        is_live = composite_score >= 0.35
+        # Texture sharpness, anti-glare & high-frequency screen-replay analysis
+        hsv = cv2.cvtColor(img, cv2.COLOR_BGR2HSV)
+        face_hsv = hsv[top:bottom, left:right]
+        glare_ratio = float(np.mean(face_hsv[:, :, 2] >= 250)) if face_hsv.size > 0 else 0.0
+        chroma_std = float(np.std(face_hsv[:, :, 1])) if face_hsv.size > 0 else 0.0
+
+        sharpness_score = min(laplacian_var / 90.0, 1.0)
+        face_area = (faces[0][2] - faces[0][0]) * (faces[0][1] - faces[0][3])
+        face_size_ratio = min(face_area / (img.shape[0] * img.shape[1] * 0.10), 1.0)
+
+        eye_bonus = 0.25
+        glare_penalty = 0.25 if glare_ratio > 0.18 else 0.0
+        chroma_penalty = 0.20 if chroma_std < 8.0 else 0.0
+        composite_score = max(
+            0.0,
+            (sharpness_score * 0.35) + (face_size_ratio * 0.40) + eye_bonus - glare_penalty - chroma_penalty,
+        )
+
+        is_live = composite_score >= 0.55 and glare_ratio <= 0.25
         return {
             "is_live": is_live,
             "score": round(composite_score, 2),
             "sharpness": round(laplacian_var, 1),
+            "glare_ratio": round(glare_ratio, 3),
+            "chroma_richness": round(chroma_std, 1),
             "eyes_detected": eyes_detected,
             "faces_found": len(faces)
         }
@@ -409,14 +579,28 @@ def match_encodings_bipartite(known_vectors: dict, live_encodings: list, toleran
 
     return matched_with_scores
 
+def _is_deep_embedding(vec) -> bool:
+    """Classical luminance/Sobel vectors are strictly non-negative; SFace/dlib deep vectors include negatives."""
+    try:
+        return any(float(x) < -1e-4 for x in vec)
+    except Exception:
+        return False
+
+
+def _unpack_known_entry(raw_val):
+    """Extract (model_family_or_none, float_vector) from versioned dict or legacy list."""
+    if isinstance(raw_val, dict):
+        return (str(raw_val.get("model") or "").lower() or None), raw_val.get("vec")
+    return None, raw_val
+
+
 def compare_group_faces_with_scores(live_image_file: bytes, known_vectors: dict, tolerance: float = 0.48) -> dict:
     """
     Takes a live camera image and matches against registered student 128-d vectors.
-    Returns dict of {roll_number: confidence_pct} where confidence_pct is 0.0–100.0.
-    Lower Euclidean distance = higher confidence. Tolerance: 0.48 max distance default.
+    Enforces model-space isolation: SFace, dlib, and classical Sobel vectors are only
+    compared within their respective compatible mathematical spaces.
     """
-    nparr = np.frombuffer(live_image_file, np.uint8)
-    img = cv2.imdecode(nparr, cv2.IMREAD_COLOR)
+    img = _decode_image_bytes(live_image_file)
     if img is None:
         return {}
 
@@ -425,8 +609,47 @@ def compare_group_faces_with_scores(live_image_file: bytes, known_vectors: dict,
     if not face_locations:
         return {}
 
-    live_encodings = face_recognition.face_encodings(rgb_img, face_locations)
-    return match_encodings_bipartite(known_vectors, live_encodings, tolerance=tolerance)
+    sface_known: dict = {}
+    dlib_known: dict = {}
+    legacy_known: dict = {}
+
+    for roll, raw_val in known_vectors.items():
+        model_tag, vec = _unpack_known_entry(raw_val)
+        if not isinstance(vec, (list, tuple, np.ndarray)) or len(vec) != 128:
+            continue
+        if model_tag == "sface":
+            sface_known[roll] = vec
+        elif model_tag in ("dlib", "mobilefacenet"):
+            dlib_known[roll] = vec
+        elif model_tag == "sobel":
+            legacy_known[roll] = vec
+        else:
+            # Untagged legacy vector heuristic: deep vs classical non-negative Sobel
+            if _is_deep_embedding(vec):
+                if face_recognition.sface_recognizer is not None and _get_dlib() is None:
+                    sface_known[roll] = vec
+                else:
+                    dlib_known[roll] = vec
+            else:
+                legacy_known[roll] = vec
+
+    matched: dict = {}
+
+    if sface_known and face_recognition.sface_recognizer is not None:
+        sface_live = face_recognition._extract_sface_embeddings(rgb_img)
+        if sface_live:
+            # Rescale L2 confidence sensibly (L2 <= 1.128 maps 0..100%)
+            matched.update(match_encodings_bipartite(sface_known, sface_live, tolerance=1.128))
+
+    if dlib_known and _get_dlib() is not None:
+        live_enc = face_recognition.face_encodings(rgb_img, face_locations)
+        matched.update(match_encodings_bipartite(dlib_known, live_enc, tolerance=tolerance))
+
+    if legacy_known and _get_dlib() is None and face_recognition.onnx_net is None:
+        live_enc = face_recognition.face_encodings(rgb_img, face_locations)
+        matched.update(match_encodings_bipartite(legacy_known, live_enc, tolerance=tolerance))
+
+    return matched
 
 def compare_group_faces(live_image_file: bytes, known_vectors: dict) -> list[str]:
     """
@@ -442,9 +665,7 @@ def compress_selfie_thumbnail(image_bytes: bytes, size: int = 80) -> str:
     Returns empty string on failure.
     """
     try:
-        import base64
-        nparr = np.frombuffer(image_bytes, np.uint8)
-        img = cv2.imdecode(nparr, cv2.IMREAD_COLOR)
+        img = _decode_image_bytes(image_bytes, max_edge=640)
         if img is None:
             return ""
 

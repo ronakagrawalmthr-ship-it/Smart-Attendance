@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useSyncExternalStore } from 'react';
 import { createPortal } from 'react-dom';
 import Link from 'next/link';
 import {
@@ -21,10 +21,15 @@ import {
   Sparkles,
   X,
   ArrowLeft,
+  RotateCcw,
+  LayoutGrid,
+  List,
 } from 'lucide-react';
 import { API_BASE_URL, authFetchWithRetry } from '@/lib/api';
 import { useLiveSyncRefresh } from '@/lib/liveSync';
 import AppleDeluxeShell from '@/components/AppleDeluxeShell';
+import TimetableVisualGrid from '@/components/TimetableVisualGrid';
+import UndoToast, { UndoToastItem } from '@/components/UndoToast';
 
 const DAYS_ORDER = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
 const DURATION_PRESETS = [30, 40, 45, 50, 60, 75, 90, 120, 180];
@@ -114,11 +119,10 @@ export default function AdminTimetablePage() {
   const [isCsvModalOpen, setIsCsvModalOpen] = useState<boolean>(false);
   const [csvFile, setCsvFile] = useState<File | null>(null);
   const [uploadingCsv, setUploadingCsv] = useState<boolean>(false);
+  const [viewMode, setViewMode] = useState<'matrix' | 'day'>('matrix');
+  const [undoItem, setUndoItem] = useState<UndoToastItem | null>(null);
 
-  const [mounted, setMounted] = useState<boolean>(false);
-  useEffect(() => {
-    setMounted(true);
-  }, []);
+  const mounted = useSyncExternalStore(() => () => {}, () => true, () => false);
 
   useEffect(() => {
     if (isSlotModalOpen || isCsvModalOpen) {
@@ -164,17 +168,21 @@ export default function AdminTimetablePage() {
     return sections;
   }, [branchPrograms, selectedBranch, sections]);
 
-  useEffect(() => {
+  const [prevAvailableSemesters, setPrevAvailableSemesters] = useState(availableSemesters);
+  if (availableSemesters !== prevAvailableSemesters) {
+    setPrevAvailableSemesters(availableSemesters);
     if (availableSemesters.length > 0 && !availableSemesters.includes(selectedSemester)) {
       setSelectedSemester(availableSemesters[0]);
     }
-  }, [availableSemesters, selectedSemester]);
+  }
 
-  useEffect(() => {
+  const [prevAvailableSections, setPrevAvailableSections] = useState(availableSections);
+  if (availableSections !== prevAvailableSections) {
+    setPrevAvailableSections(availableSections);
     if (availableSections.length > 0 && !availableSections.includes(selectedSection)) {
       setSelectedSection(availableSections[0]);
     }
-  }, [availableSections, selectedSection]);
+  }
 
   const filteredSubjects = useMemo(() => {
     return subjects.filter(
@@ -217,11 +225,15 @@ export default function AdminTimetablePage() {
   };
 
   useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- mount metadata fetch; state updates after await
     loadMetadata();
   }, []);
 
   const fetchConfigAndTimetable = async (branchVal = selectedBranch, semVal = selectedSemester, secVal = selectedSection) => {
-    if (!branchVal) return;
+    if (!branchVal) {
+      setLoadingTt(false);
+      return;
+    }
     setLoadingTt(true);
     try {
       const cfgTarget = applyInstitutionWide ? 'default' : branchVal;
@@ -251,6 +263,7 @@ export default function AdminTimetablePage() {
   };
 
   useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- timetable reload on filter change; state updates after await
     fetchConfigAndTimetable();
   }, [selectedBranch, selectedSemester, selectedSection, applyInstitutionWide]);
 
@@ -405,14 +418,21 @@ export default function AdminTimetablePage() {
   };
 
   const handleDeleteSlot = async (slotId: number) => {
-    if (!confirm('Remove this class slot from the timetable?')) return;
     try {
       const res = await authFetchWithRetry(`${API_BASE_URL}/timetable/slot/${slotId}`, { method: 'DELETE' });
+      const data = await res.json().catch(() => ({}));
       if (res.ok) {
-        showNotice('success', 'Timetable slot deleted.');
+        showNotice('success', 'Slot moved to 7-day Recovery Bin.');
+        if (data.trash_id) {
+          setUndoItem({
+            trashId: data.trash_id,
+            label: 'Timetable slot removed',
+            sublabel: 'Undo within 7 days to restore cleanly',
+          });
+        }
         fetchConfigAndTimetable();
       } else {
-        showNotice('error', 'Failed to delete slot.');
+        showNotice('error', data.detail || 'Failed to delete slot.');
       }
     } catch {
       showNotice('error', 'Network error deleting slot.');
@@ -457,14 +477,23 @@ export default function AdminTimetablePage() {
             <ArrowLeft className="h-4 w-4" />
             <span>Back to Admin Dashboard</span>
           </Link>
-          <button
-            onClick={() => fetchConfigAndTimetable()}
-            disabled={loadingTt}
-            className="inline-flex items-center space-x-1.5 px-3.5 py-1.5 rounded-full border border-stone-200 bg-white text-xs font-bold text-stone-700 shadow-sm hover:bg-stone-50 transition"
-          >
-            <RefreshCw className={`h-3.5 w-3.5 ${loadingTt ? 'animate-spin text-stone-700' : ''}`} />
-            <span>Refresh Timetable</span>
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            <Link
+              href="/recovery?category=timetable_slot"
+              className="inline-flex items-center space-x-1.5 px-3.5 py-1.5 rounded-full border border-stone-200 bg-white text-xs font-bold text-stone-700 shadow-sm hover:bg-stone-50 transition"
+            >
+              <RotateCcw className="h-3.5 w-3.5 text-amber-600" />
+              <span>7-Day Recovery Bin</span>
+            </Link>
+            <button
+              onClick={() => fetchConfigAndTimetable()}
+              disabled={loadingTt}
+              className="inline-flex items-center space-x-1.5 px-3.5 py-1.5 rounded-full border border-stone-200 bg-white text-xs font-bold text-stone-700 shadow-sm hover:bg-stone-50 transition"
+            >
+              <RefreshCw className={`h-3.5 w-3.5 ${loadingTt ? 'animate-spin text-stone-700' : ''}`} />
+              <span>Refresh Timetable</span>
+            </button>
+          </div>
         </div>
 
         {notice && (
@@ -695,32 +724,36 @@ export default function AdminTimetablePage() {
             </div>
           </div>
 
-          <div className="flex items-center gap-2 overflow-x-auto pb-1">
-            {DAYS_ORDER.map((day) => {
-              const count = schedule[day]?.length || 0;
-              const active = selectedDayTab === day;
-              return (
-                <button
-                  key={day}
-                  type="button"
-                  onClick={() => setSelectedDayTab(day)}
-                  className={`flex items-center gap-2 px-4 py-2 rounded-2xl text-xs font-bold transition shrink-0 ${
-                    active
-                      ? 'bg-stone-900 text-white shadow-sm'
-                      : 'bg-stone-50 border border-stone-200 text-stone-600 hover:bg-stone-100'
-                  }`}
-                >
-                  <span>{day}</span>
-                  <span
-                    className={`text-[10px] px-1.5 py-0.5 rounded-full font-mono ${
-                      active ? 'bg-stone-700 text-stone-200' : 'bg-white text-stone-500 border border-stone-200'
-                    }`}
-                  >
-                    {count}
-                  </span>
-                </button>
-              );
-            })}
+          <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+            <div className="inline-flex items-center p-1 rounded-2xl bg-stone-100 border border-stone-200/80">
+              <button
+                type="button"
+                onClick={() => setViewMode('matrix')}
+                className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl text-xs font-bold transition ${
+                  viewMode === 'matrix'
+                    ? 'bg-white text-stone-900 shadow-xs'
+                    : 'text-stone-500 hover:text-stone-800'
+                }`}
+              >
+                <LayoutGrid className="h-3.5 w-3.5" />
+                <span>Weekly Matrix</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setViewMode('day')}
+                className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl text-xs font-bold transition ${
+                  viewMode === 'day'
+                    ? 'bg-white text-stone-900 shadow-xs'
+                    : 'text-stone-500 hover:text-stone-800'
+                }`}
+              >
+                <List className="h-3.5 w-3.5" />
+                <span>Day Cards</span>
+              </button>
+            </div>
+            <span className="text-[11px] font-medium text-stone-500">
+              {selectedBranch} • Sem {selectedSemester} • Sec {selectedSection}
+            </span>
           </div>
 
           {loadingTt ? (
@@ -730,7 +763,44 @@ export default function AdminTimetablePage() {
                 Loading {selectedBranch} Sem {selectedSemester}-{selectedSection} schedule...
               </p>
             </div>
-          ) : !schedule[selectedDayTab] || schedule[selectedDayTab].length === 0 ? (
+          ) : viewMode === 'matrix' ? (
+            <TimetableVisualGrid
+              schedule={schedule}
+              onEditSlot={openEditModal}
+              onDeleteSlot={handleDeleteSlot}
+              onAddForDay={openAddModal}
+            />
+          ) : (
+            <>
+              <div className="flex items-center gap-2 overflow-x-auto pb-1">
+                {DAYS_ORDER.map((day) => {
+                  const count = schedule[day]?.length || 0;
+                  const active = selectedDayTab === day;
+                  return (
+                    <button
+                      key={day}
+                      type="button"
+                      onClick={() => setSelectedDayTab(day)}
+                      className={`flex items-center gap-2 px-4 py-2 rounded-2xl text-xs font-bold transition shrink-0 ${
+                        active
+                          ? 'bg-stone-900 text-white shadow-sm'
+                          : 'bg-stone-50 border border-stone-200 text-stone-600 hover:bg-stone-100'
+                      }`}
+                    >
+                      <span>{day}</span>
+                      <span
+                        className={`text-[10px] px-1.5 py-0.5 rounded-full font-mono ${
+                          active ? 'bg-stone-700 text-stone-200' : 'bg-white text-stone-500 border border-stone-200'
+                        }`}
+                      >
+                        {count}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+
+              {!schedule[selectedDayTab] || schedule[selectedDayTab].length === 0 ? (
             <div className="p-10 text-center rounded-2xl border border-dashed border-stone-300 bg-stone-50/70">
               <Clock className="h-8 w-8 text-stone-300 mx-auto mb-2" />
               <h3 className="text-sm font-bold text-stone-700">No slots configured for {selectedDayTab}</h3>
@@ -810,7 +880,9 @@ export default function AdminTimetablePage() {
                   </div>
                 </div>
               ))}
-            </div>
+                </div>
+              )}
+            </>
           )}
         </div>
       </div>
@@ -1056,6 +1128,16 @@ export default function AdminTimetablePage() {
         ) : null,
         document.body
       )}
+      <UndoToast
+        item={undoItem}
+        onDismiss={() => setUndoItem(null)}
+        onRestored={(msg) => {
+          showNotice('success', msg);
+          fetchConfigAndTimetable();
+        }}
+        onError={(msg) => showNotice('error', msg)}
+        recoveryHref="/recovery?category=timetable_slot"
+      />
     </AppleDeluxeShell>
   );
 }

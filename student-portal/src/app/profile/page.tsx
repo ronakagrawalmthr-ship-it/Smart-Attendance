@@ -194,18 +194,20 @@ export default function StudentProfilePage() {
           recentLogs: data.recent_logs || []
         });
       }
-    } catch (err: any) {
-      console.log('Using local/cached student profile.');
+    } catch (err) {
+      console.warn('Using local/cached student profile.');
     } finally {
       if (!silent) setLoading(false);
     }
   };
 
   useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- mount data fetch; state updates after await
     fetchProfile();
 
-    // 📡 Live Telemetry Heartbeat: Polls database every 3.0s so live attendance updates in real-time
+    // 📡 Live Telemetry Heartbeat: Polls database every 3.0s while tab is visible
     const liveHeartbeat = setInterval(() => {
+      if (typeof document !== 'undefined' && document.hidden) return;
       fetchProfile(true);
     }, 3000);
 
@@ -253,7 +255,8 @@ export default function StudentProfilePage() {
       }
 
       if (typeof window !== 'undefined') {
-        localStorage.setItem('student_custom_settings', JSON.stringify(payload));
+        const { current_password: _cp, new_password: _np, ...safeLocalSettings } = payload;
+        localStorage.setItem('student_custom_settings', JSON.stringify(safeLocalSettings));
       }
 
       const res = await authFetch(`${API_BASE_URL}/portal/profile`, {
@@ -279,8 +282,8 @@ export default function StudentProfilePage() {
       setNewPassword('');
       setConfirmPassword('');
       setTimeout(() => setSaveSuccess(null), 4000);
-    } catch (err: any) {
-      setSaveError(err.message || 'Failed to save changes. Please try again.');
+    } catch (err) {
+      setSaveError((err as Error).message || 'Failed to save changes. Please try again.');
       setTimeout(() => setSaveError(null), 4000);
     } finally {
       setSaving(false);
@@ -792,7 +795,7 @@ export default function StudentProfilePage() {
                   type="password"
                   value={newPassword}
                   onChange={(e) => setNewPassword(e.target.value)}
-                  placeholder="Minimum 6 characters"
+                  placeholder="Minimum 8 characters"
                   className="w-full px-4 py-2.5 rounded-2xl bg-stone-50/80 border border-stone-200/80 text-xs font-medium text-stone-900 placeholder-stone-400 focus:outline-none focus:bg-white focus:border-stone-400 transition"
                 />
               </div>

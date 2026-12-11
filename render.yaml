@@ -15,21 +15,37 @@ services:
     envVars:
       - key: SECRET_KEY
         generateValue: true
+      - key: BIOMETRIC_ENCRYPTION_KEY
+        sync: false
       - key: ALGORITHM
         value: HS256
       - key: ACCESS_TOKEN_EXPIRE_MINUTES
-        value: 1440
+        value: 30
       - key: PORT
         value: 8000
       - key: ENVIRONMENT
         value: production
+      - key: DATABASE_URL
+        sync: false
       - key: ALLOWED_ORIGINS
-        value: https://student-portal-one-ruby.vercel.app,https://admin-portal-eta-lilac.vercel.app,https://web-frontend-five-gray.vercel.app,https://hod-portal.vercel.app,http://localhost:3000,http://localhost:3001,http://localhost:3002,http://localhost:3003
+        value: https://student-portal-one-ruby.vercel.app,https://admin-portal-eta-lilac.vercel.app,https://web-frontend-five-gray.vercel.app,https://hod-portal.vercel.app
+      - key: TRUSTED_HOSTS
+        sync: false
       - key: DEFAULT_ADMIN_PASSWORD
-        value: admin123
+        sync: false
       - key: DEFAULT_HOD_PASSWORD
-        value: admin123
+        sync: false
       - key: DEFAULT_TEACHER_PASSWORD
-        value: teacher123
+        sync: false
       - key: DEFAULT_STUDENT_PASSWORD
-        value: Student@Secure2026!
+        sync: false
+      - key: RESEND_API_KEY
+        sync: false
+      - key: BREVO_API_KEY
+        sync: false
+      - key: GROQ_API_KEY
+        sync: false
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: EXPO_ACCESS_TOKEN
+        sync: false

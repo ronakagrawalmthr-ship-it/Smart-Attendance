@@ -55,6 +55,8 @@ export default function CampusCopilotPage() {
   });
 
   const messagesEndRef = useRef<HTMLDivElement>(null);
+  const msgSeqRef = useRef(0);
+  const nextMsgId = (prefix: string) => `${prefix}-${++msgSeqRef.current}`;
 
   useEffect(() => {
     // Fetch metrics to populate header telemetry dynamically
@@ -89,7 +91,7 @@ export default function CampusCopilotPage() {
           }));
         }
       } catch (err) {
-        console.log('Using local student telemetry');
+        console.warn('Using local student telemetry');
       }
     };
     loadTelemetry();
@@ -104,7 +106,7 @@ export default function CampusCopilotPage() {
     if (!query || loading) return;
 
     const userMsg: ChatMessage = {
-      id: `u-${Date.now()}`,
+      id: nextMsgId('u'),
       role: 'user',
       content: query,
       timestamp: new Date().toLocaleTimeString('en-IN', { timeZone: 'Asia/Kolkata', hour: '2-digit', minute: '2-digit' })
@@ -136,7 +138,7 @@ export default function CampusCopilotPage() {
       if (res.ok) {
         const data = await res.json();
         const botMsg: ChatMessage = {
-          id: `b-${Date.now()}`,
+          id: nextMsgId('b'),
           role: 'model',
           content: data.reply || 'Analysis complete.',
           source: data.source || 'Helpify AI',
@@ -148,7 +150,7 @@ export default function CampusCopilotPage() {
       }
     } catch {
       const fallbackMsg: ChatMessage = {
-        id: `fb-${Date.now()}`,
+        id: nextMsgId('fb'),
         role: 'model',
         content: `Network timeout occurred while querying Helpify.\n\nYour verified attendance is currently **${studentInfo.attendance}%** (Safe Absence Margin: **${studentInfo.safeBunks}** lectures). Please retry your question.`,
         source: 'Helpify AI',
@@ -193,7 +195,7 @@ export default function CampusCopilotPage() {
                   Helpify AI
                 </h1>
               </div>
-              <p className="text-xs text-stone-500 font-medium mt-0.5">
+              <p className="landscape-compact-hide text-xs text-stone-500 font-medium mt-0.5">
                 Universal Study &amp; Chat Assistant • Live Attendance, Bunk Limits &amp; Schedule
               </p>
             </div>
@@ -295,7 +297,7 @@ export default function CampusCopilotPage() {
         </div>
 
         {/* Suggested Quick Prompt Chips */}
-        <div className="flex items-center gap-2 overflow-x-auto pb-1 pt-1">
+        <div className="flex items-center gap-2 overflow-x-auto scrollbar-none pb-1 pt-1">
           {suggestedQuestions.map((q, idx) => (
             <button
               key={idx}

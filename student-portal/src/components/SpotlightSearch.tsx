@@ -52,6 +52,30 @@ export default function SpotlightSearch({ isOpen: propIsOpen, onClose: propOnClo
   const [loading, setLoading] = useState(false);
   const [results, setResults] = useState<SearchItem[]>(DEFAULT_STUDENT_COMMANDS);
   const [selectedIndex, setSelectedIndex] = useState(0);
+const [prevIsOpen, setPrevIsOpen] = useState(isOpen);
+if (isOpen !== prevIsOpen) {
+  setPrevIsOpen(isOpen);
+  if (isOpen) {
+    setSelectedIndex(0);
+  } else {
+    setQuery('');
+    setResults(DEFAULT_STUDENT_COMMANDS);
+  }
+}
+const [prevSpotQuery, setPrevSpotQuery] = useState(query);
+if (query !== prevSpotQuery) {
+  setPrevSpotQuery(query);
+  if (!query.trim()) {
+    setResults(DEFAULT_STUDENT_COMMANDS);
+    setLoading(false);
+  } else {
+    const filtered = DEFAULT_STUDENT_COMMANDS.filter(c =>
+      c.title.toLowerCase().includes(query.toLowerCase()) ||
+      c.subtitle.toLowerCase().includes(query.toLowerCase())
+    );
+    setResults(filtered);
+  }
+}
 
   const inputRef = useRef<HTMLInputElement>(null);
   const router = useRouter();
@@ -106,27 +130,9 @@ export default function SpotlightSearch({ isOpen: propIsOpen, onClose: propOnClo
 
   useEffect(() => {
     if (isOpen) {
-      setSelectedIndex(0);
       setTimeout(() => inputRef.current?.focus(), 60);
-    } else {
-      setQuery('');
-      setResults(DEFAULT_STUDENT_COMMANDS);
     }
   }, [isOpen]);
-
-  useEffect(() => {
-    if (!query.trim()) {
-      setResults(DEFAULT_STUDENT_COMMANDS);
-      setLoading(false);
-      return;
-    }
-
-    const filtered = DEFAULT_STUDENT_COMMANDS.filter(c =>
-      c.title.toLowerCase().includes(query.toLowerCase()) ||
-      c.subtitle.toLowerCase().includes(query.toLowerCase())
-    );
-    setResults(filtered);
-  }, [query]);
 
   const handleSelect = (item: SearchItem) => {
     onClose();
@@ -152,11 +158,11 @@ export default function SpotlightSearch({ isOpen: propIsOpen, onClose: propOnClo
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-start justify-center pt-24 px-4 bg-stone-900/40 backdrop-blur-md animate-in fade-in duration-150"
+      className="fixed inset-0 z-50 flex items-start justify-center pt-[max(2.75rem,env(safe-area-inset-top))] sm:pt-20 px-3 sm:px-4 bg-stone-900/40 backdrop-blur-md animate-in fade-in duration-150"
       onClick={onClose}
     >
       <div
-        className="w-full max-w-xl bg-white/95 rounded-[28px] shadow-2xl border border-stone-200/90 overflow-hidden backdrop-blur-2xl flex flex-col max-h-[80vh]"
+        className="w-full max-w-xl bg-white/95 rounded-[28px] shadow-2xl border border-stone-200/90 overflow-hidden backdrop-blur-2xl flex flex-col max-h-[calc(100dvh-3.75rem)]"
         onClick={e => e.stopPropagation()}
       >
         {/* Search Input Bar */}
@@ -189,7 +195,7 @@ export default function SpotlightSearch({ isOpen: propIsOpen, onClose: propOnClo
         </div>
 
         {/* Results Roster */}
-        <div className="overflow-y-auto p-3 space-y-1 divide-y divide-stone-100 max-h-[420px]">
+        <div className="overflow-y-auto p-3 space-y-1 divide-y divide-stone-100 flex-1 min-h-0 max-h-[min(60dvh,420px)]">
           {results.length === 0 ? (
             <div className="py-10 text-center text-xs text-stone-400 font-medium">
               No matches found for &quot;{query}&quot;

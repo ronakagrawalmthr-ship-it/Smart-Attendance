@@ -1,0 +1,11 @@
+[run]
+source = .
+omit =
+    tests/*
+    venv/*
+    alembic/*
+    .coverage
+
+[report]
+show_missing = False
+skip_covered = False

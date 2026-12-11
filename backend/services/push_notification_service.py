@@ -3,9 +3,7 @@ Smart Attendance - Push Notification Service
 Integrates Expo HTTP/2 Push API to deliver real-time notifications to faculty and student devices.
 """
 
-import json
 from typing import List, Dict, Any, Optional
-from datetime import datetime
 from sqlalchemy.orm import Session
 import httpx
 
@@ -115,7 +113,7 @@ def notify_role(
     """
     Broadcasts a push notification to all users belonging to a specific role (e.g. all teachers or all HODs).
     """
-    users = db.query(models.User).filter(models.User.role == role, models.User.is_active == True).all()
+    users = db.query(models.User).filter(models.User.role == role, models.User.is_active == True).all()  # noqa: E712
     user_ids = [u.id for u in users]
     if not user_ids:
         return 0
@@ -134,6 +132,8 @@ def notify_role(
     ]
 
     if messages:
-        send_expo_push_batch(messages)
-        return len(messages)
+        res = send_expo_push_batch(messages)
+        if not isinstance(res, dict) or not res.get("success", False):
+            return 0
+        return int(res.get("sent_count", 0) or 0)
     return 0

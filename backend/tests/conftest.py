@@ -59,3 +59,23 @@ def client(db_session):
     with TestClient(app) as test_client:
         yield test_client
     app.dependency_overrides.clear()
+
+
+@pytest.fixture(autouse=True)
+def isolate_external_llm_keys(monkeypatch):
+    """Keep tests hermetic & offline unless a specific test explicitly sets an LLM key."""
+    for env_key in (
+        "GEMINI_API_KEY",
+        "GEMINI_API_KEY_BACKUP_1",
+        "GEMINI_API_KEY_BACKUP_2",
+        "GEMINI_API_KEY_BACKUP_3",
+        "GOOGLE_API_KEY",
+        "GROQ_API_KEY",
+        "OPENROUTER_API_KEY",
+        "OPENAI_API_KEY",
+        "LLM_API_KEY",
+        "LLM_API_URL",
+        "OMNIROUTE_API_KEY",
+        "FREELLM_API_KEY",
+    ):
+        monkeypatch.delenv(env_key, raising=False)

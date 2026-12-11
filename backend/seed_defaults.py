@@ -1,5 +1,6 @@
 import os
 import sys
+import secrets
 from pathlib import Path
 from datetime import datetime, timedelta
 
@@ -12,7 +13,24 @@ import models
 import database
 import security
 
+
+def _resolve_bootstrap_password(env_name: str, dev_fallback: str) -> str:
+    """Resolve account password from env; never use hardcoded predictable defaults in production."""
+    configured = (os.getenv(env_name) or "").strip()
+    if configured:
+        if len(configured) < 8:
+            raise ValueError(f"{env_name} must be at least 8 characters long.")
+        return configured
+    env_mode = os.getenv("ENVIRONMENT", "development").strip().lower()
+    if env_mode in ("production", "prod", "staging") and os.getenv("ENABLE_DEMO_SEED", "").strip().lower() not in ("true", "1", "yes"):
+        return secrets.token_urlsafe(14)
+    return dev_fallback
+
 def seed_database_defaults():
+    env_mode = os.getenv("ENVIRONMENT", "development").strip().lower()
+    if env_mode in ("production", "prod", "staging") and os.getenv("ENABLE_DEMO_SEED", "").strip().lower() not in ("true", "1", "yes"):
+        print(" [SEED] Refusing to inject demo students/attendance in production. Set ENABLE_DEMO_SEED=true to override.")
+        return
     db = next(database.get_db())
     try:
         # 1. System Settings & Day-0 Initialization
@@ -36,7 +54,7 @@ def seed_database_defaults():
         db.commit()
 
         # 2. Master Admin Account
-        admin_pwd = os.getenv("DEFAULT_ADMIN_PASSWORD", "admin1845")
+        admin_pwd = _resolve_bootstrap_password("DEFAULT_ADMIN_PASSWORD", "Admin@2026!#")
         admin = db.query(models.User).filter(models.User.email == "spideronak@gmail.com").first()
         if not admin:
             admin = models.User(
@@ -49,12 +67,12 @@ def seed_database_defaults():
             db.commit()
             print(" [SEED] Master Admin created: spideronak@gmail.com")
 
-        # 3. HOD (Head of Department) Account
-        hod_pwd = os.getenv("DEFAULT_HOD_PASSWORD", "hod1845")
-        hod = db.query(models.User).filter(models.User.email == "hod.cse@college.edu").first()
+        # 3. HOD (Head of Department) Account (canonical email unified with bootstrap)
+        hod_pwd = _resolve_bootstrap_password("DEFAULT_HOD_PASSWORD", "Hod@2026!#")
+        hod = db.query(models.User).filter(models.User.email == "hodcse@gmail.com").first()
         if not hod:
             hod = models.User(
-                email="hod.cse@college.edu",
+                email="hodcse@gmail.com",
                 hashed_password=security.get_password_hash(hod_pwd),
                 role=models.RoleEnum.hod,
                 is_active=True
@@ -62,7 +80,7 @@ def seed_database_defaults():
             db.add(hod)
             db.commit()
             db.refresh(hod)
-            print(" [SEED] HOD Account created: hod.cse@college.edu")
+            print(" [SEED] HOD Account created: hodcse@gmail.com")
 
         # Link HOD TeacherProfile
         hod_prof = db.query(models.TeacherProfile).filter(models.TeacherProfile.user_id == hod.id).first()
@@ -83,11 +101,11 @@ def seed_database_defaults():
             db.commit()
 
         # 4. Faculty / Teacher Account
-        fac_pwd = os.getenv("DEFAULT_TEACHER_PASSWORD", "teacher1845")
-        faculty = db.query(models.User).filter(models.User.email == "faculty@college.edu").first()
+        fac_pwd = _resolve_bootstrap_password("DEFAULT_TEACHER_PASSWORD", "Teacher@2026!")
+        faculty = db.query(models.User).filter(models.User.email == "teacher@gmail.com").first()
         if not faculty:
             faculty = models.User(
-                email="faculty@college.edu",
+                email="teacher@gmail.com",
                 hashed_password=security.get_password_hash(fac_pwd),
                 role=models.RoleEnum.teacher,
                 is_active=True
@@ -95,7 +113,7 @@ def seed_database_defaults():
             db.add(faculty)
             db.commit()
             db.refresh(faculty)
-            print(" [SEED] Faculty Account created: faculty@college.edu")
+            print(" [SEED] Faculty Account created: teacher@gmail.com")
 
         # Link TeacherProfile
         teacher_prof = db.query(models.TeacherProfile).filter(models.TeacherProfile.user_id == faculty.id).first()
@@ -116,11 +134,11 @@ def seed_database_defaults():
             db.commit()
 
         # 5. Primary Demo Student Account
-        student_pwd = os.getenv("DEFAULT_STUDENT_PASSWORD", "student1845")
-        student1 = db.query(models.User).filter(models.User.email == "student1@college.edu").first()
+        student_pwd = _resolve_bootstrap_password("DEFAULT_STUDENT_PASSWORD", "Student@2026!")
+        student1 = db.query(models.User).filter(models.User.email == "ronakagrawalmthr@gmail.com").first()
         if not student1:
             student1 = models.User(
-                email="student1@college.edu",
+                email="ronakagrawalmthr@gmail.com",
                 hashed_password=security.get_password_hash(student_pwd),
                 role=models.RoleEnum.student,
                 is_active=True
@@ -129,22 +147,24 @@ def seed_database_defaults():
             db.commit()
             db.refresh(student1)
 
-        sp1 = db.query(models.StudentProfile).filter(models.StudentProfile.roll_number == "CS2023001").first()
+        sp1 = db.query(models.StudentProfile).filter(models.StudentProfile.roll_number == "2500650100111").first()
         if not sp1:
             sp1 = models.StudentProfile(
                 user_id=student1.id,
-                full_name="Aditya Verma",
-                roll_number="CS2023001",
-                branch="Computer Science & Engineering",
+                full_name="Ronak Agrawal",
+                roll_number="2500650100111",
+                branch="Computer Science",
                 semester=3,
                 section="C",
+                sub_batch="C1",
+                biometric_consent=True,
                 phone="+91 94123 45678",
                 emergency_contact="+91 94123 45679",
                 parent_email="parents.aditya@college.edu"
             )
             db.add(sp1)
             db.commit()
-            print(" [SEED] Student Profile (Aditya Verma) initialized")
+            print(" [SEED] Student Profile (Ronak Agrawal) initialized")
         else:
             if not sp1.user_id:
                 sp1.user_id = student1.id
@@ -273,7 +293,7 @@ def seed_database_defaults():
                 db.commit()
                 db.refresh(sess)
 
-                # Primary Student (Ronak Agrawal / Aditya Verma): 90% Attendance (Safe Standing)
+                # Primary Student (Ronak Agrawal): 90% Attendance (Safe Standing)
                 r_present = (i != 4) # Absent only on Nov 20
                 log1 = models.AttendanceLog(
                     session_id=sess.id,
@@ -321,10 +341,10 @@ def bootstrap_cloud_core_accounts():
         if db.query(models.User).count() > 0:
             return
 
-        admin_pwd = os.getenv("DEFAULT_ADMIN_PASSWORD", "admin1845")
-        hod_pwd = os.getenv("DEFAULT_HOD_PASSWORD", "hod1845")
-        teacher_pwd = os.getenv("DEFAULT_TEACHER_PASSWORD", "teacher1845")
-        student_pwd = os.getenv("DEFAULT_STUDENT_PASSWORD", "student1845")
+        admin_pwd = _resolve_bootstrap_password("DEFAULT_ADMIN_PASSWORD", "Admin@2026!#")
+        hod_pwd = _resolve_bootstrap_password("DEFAULT_HOD_PASSWORD", "Hod@2026!#")
+        teacher_pwd = _resolve_bootstrap_password("DEFAULT_TEACHER_PASSWORD", "Teacher@2026!")
+        student_pwd = _resolve_bootstrap_password("DEFAULT_STUDENT_PASSWORD", "Student@2026!")
 
         settings_map = {
             "is_setup_completed": "true",

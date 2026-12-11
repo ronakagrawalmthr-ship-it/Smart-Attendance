@@ -5,7 +5,6 @@ fetched live from the internet (plus the college's own declared holidays).
 """
 
 from datetime import timedelta
-from typing import Optional
 
 from fastapi import APIRouter, Depends, Query
 from sqlalchemy.orm import Session

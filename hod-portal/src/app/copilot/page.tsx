@@ -33,6 +33,7 @@ interface ChatMessage {
   source?: string;
   timestamp: string;
   isError?: boolean;
+  failedQuery?: string;
 }
 
 export default function HODCopilotPage() {
@@ -47,6 +48,7 @@ export default function HODCopilotPage() {
   ]);
   const [input, setInput] = useState('');
   const [loading, setLoading] = useState(false);
+  const [universalActive, setUniversalActive] = useState<boolean | null>(null);
   const [deptInfo, setDeptInfo] = useState({
     hodName: typeof window !== 'undefined' ? (localStorage.getItem('hod_name') || 'Head of Department') : 'Head of Department',
     department: typeof window !== 'undefined' ? (localStorage.getItem('hod_department') || 'Academic Department') : 'Academic Department',
@@ -56,13 +58,24 @@ export default function HODCopilotPage() {
   });
 
   const messagesEndRef = useRef<HTMLDivElement>(null);
+  const msgSeqRef = useRef(0);
+  const nextMsgId = (prefix: string) => `${prefix}-${++msgSeqRef.current}`;
 
   useEffect(() => {
     const loadDeptOverview = async () => {
       try {
         const storedDept = typeof window !== 'undefined' ? localStorage.getItem('hod_department') : '';
         const deptParam = storedDept ? `?branch=${encodeURIComponent(storedDept)}` : '';
-        const res = await authFetchWithRetry(`${API_BASE_URL}/management/department/overview${deptParam}`, {}, { maxRetries: 2, delayMs: 600 });
+        const [res, aiRes] = await Promise.all([
+          authFetchWithRetry(`${API_BASE_URL}/management/department/overview${deptParam}`, {}, { maxRetries: 2, delayMs: 600 }),
+          authFetch(`${API_BASE_URL}/timetable/ai-status`).catch(() => null),
+        ]);
+        if (aiRes && aiRes.ok) {
+          const aiData = await aiRes.json();
+          if (typeof aiData.universal_ai_active === 'boolean') {
+            setUniversalActive(aiData.universal_ai_active);
+          }
+        }
         if (res.ok) {
           const data = await res.json();
           setDeptInfo(prev => ({
@@ -75,7 +88,7 @@ export default function HODCopilotPage() {
           }));
         }
       } catch (err) {
-        console.log('Using cached department telemetry');
+        console.warn('Using cached department telemetry');
       }
     };
     loadDeptOverview();
@@ -90,7 +103,7 @@ export default function HODCopilotPage() {
     if (!query || loading) return;
 
     const userMsg: ChatMessage = {
-      id: `u-${Date.now()}`,
+      id: nextMsgId('u'),
       role: 'user',
       content: query,
       timestamp: new Date().toLocaleTimeString('en-IN', { timeZone: 'Asia/Kolkata', hour: '2-digit', minute: '2-digit' })
@@ -118,7 +131,7 @@ export default function HODCopilotPage() {
       if (res.ok) {
         const data = await res.json();
         const botMsg: ChatMessage = {
-          id: `b-${Date.now()}`,
+          id: nextMsgId('b'),
           role: 'model',
           content: data.reply || 'Data retrieved successfully.',
           source: data.source || 'Helpify AI',
@@ -130,12 +143,13 @@ export default function HODCopilotPage() {
       }
     } catch {
       const fallbackMsg: ChatMessage = {
-        id: `fb-${Date.now()}`,
+        id: nextMsgId('fb'),
         role: 'model',
         content: `Could not retrieve live response. Please ensure you are connected to the network.\n\nYour department **${deptInfo.department}** currently has **${deptInfo.enrolled}** students enrolled with a verified turnout of **${deptInfo.turnout}**.`,
         source: 'Helpify AI',
         timestamp: new Date().toLocaleTimeString('en-IN', { timeZone: 'Asia/Kolkata', hour: '2-digit', minute: '2-digit' }),
-        isError: true
+        isError: true,
+        failedQuery: query
       };
       setMessages(prev => [...prev, fallbackMsg]);
     } finally {
@@ -173,23 +187,28 @@ export default function HODCopilotPage() {
         </div>
 
         {/* Hero Card */}
-        <div className="rounded-3xl border border-stone-200/80 bg-white/90 p-6 sm:p-7 backdrop-blur-xl shadow-xs space-y-4">
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+        <div className="rounded-3xl border border-stone-200/80 bg-white/90 p-4 sm:p-6 backdrop-blur-xl shadow-xs space-y-3 sm:space-y-4">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 sm:gap-4">
             <div className="flex items-center space-x-3.5">
-              <div className="h-12 w-12 rounded-2xl bg-stone-950 flex items-center justify-center text-teal-400 shadow-md">
-                <Bot className="h-6 w-6" />
+              <div className="h-10 w-10 sm:h-12 sm:w-12 rounded-2xl bg-stone-950 flex items-center justify-center text-teal-400 shadow-md shrink-0">
+                <Bot className="h-5 w-5 sm:h-6 sm:w-6" />
               </div>
               <div>
-                <h1 className="text-xl sm:text-2xl font-black text-stone-900 tracking-tight">
+                <h1 className="text-lg sm:text-2xl font-black text-stone-900 tracking-tight">
                   Helpify AI
                 </h1>
-                <p className="text-xs text-stone-500 font-medium mt-0.5">
+                <p className="landscape-compact-hide text-xs text-stone-500 font-medium mt-0.5">
                   Universal Chat Assistant &amp; Department Database for {deptInfo.department} • {deptInfo.hodName}
                 </p>
               </div>
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
+              {universalActive !== null && (
+                <div className="px-3 py-1 rounded-full bg-stone-100 border border-stone-200 text-stone-700 text-xs font-bold">
+                  {universalActive ? 'Universal + DB' : 'Live DB Engine'}
+                </div>
+              )}
               <div className="px-3 py-1 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-bold flex items-center space-x-1.5">
                 <span className="h-1.5 w-1.5 rounded-full bg-emerald-500 animate-pulse"></span>
                 <span>Turnout: {deptInfo.turnout}</span>
@@ -246,6 +265,19 @@ export default function HODCopilotPage() {
                   </div>
                 ) : (
                   <MarkdownText content={m.content} />
+                )}
+                {m.isError && m.failedQuery && (
+                  <div className="pt-1.5">
+                    <button
+                      type="button"
+                      onClick={() => handleSend(m.failedQuery)}
+                      disabled={loading}
+                      className="px-3 py-1.5 rounded-xl bg-stone-900 hover:bg-stone-800 text-white text-xs font-bold transition inline-flex items-center space-x-1.5 shadow-2xs disabled:opacity-50 cursor-pointer"
+                    >
+                      <RefreshCw className={`h-3 w-3 ${loading ? 'animate-spin' : ''}`} />
+                      <span>Retry Question</span>
+                    </button>
+                  </div>
                 )}
               </div>
             </div>

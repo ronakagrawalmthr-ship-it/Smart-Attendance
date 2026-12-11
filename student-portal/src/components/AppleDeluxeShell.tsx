@@ -137,10 +137,30 @@ export default function AppleDeluxeShell({
   section = ''
 }: AppleDeluxeShellProps) {
   const pathname = usePathname();
-  const [displayName, setDisplayName] = useState(studentName || '');
-  const [displayRoll, setDisplayRoll] = useState(rollNumber || '');
-  const [displaySemester, setDisplaySemester] = useState(semester || 'Student Console');
-  const [displayAvatar, setDisplayAvatar] = useState(studentAvatar);
+const [displayName, setDisplayName] = useState(() => (typeof window !== 'undefined' && (localStorage.getItem('student_name') || localStorage.getItem('user_name'))) || studentName || '');
+const [displayRoll, setDisplayRoll] = useState(() => (typeof window !== 'undefined' && (localStorage.getItem('student_roll') || localStorage.getItem('roll_number'))) || rollNumber || '');
+const [displaySemester, setDisplaySemester] = useState(() => (typeof window !== 'undefined' && localStorage.getItem('student_semester_label')) || semester || 'Student Console');
+const [displayAvatar, setDisplayAvatar] = useState(() => (typeof window !== 'undefined' && localStorage.getItem('student_avatar')) || studentAvatar);
+const [prevStudentName, setPrevStudentName] = useState(studentName);
+const [prevRollNumber, setPrevRollNumber] = useState(rollNumber);
+const [prevSemesterProp, setPrevSemesterProp] = useState(semester);
+const [prevAvatarProp, setPrevAvatarProp] = useState(studentAvatar);
+if (studentName !== prevStudentName) {
+  setPrevStudentName(studentName);
+  if (studentName) setDisplayName(studentName);
+}
+if (rollNumber !== prevRollNumber) {
+  setPrevRollNumber(rollNumber);
+  if (rollNumber) setDisplayRoll(rollNumber);
+}
+if (semester !== prevSemesterProp) {
+  setPrevSemesterProp(semester);
+  if (semester) setDisplaySemester(semester);
+}
+if (studentAvatar !== prevAvatarProp) {
+  setPrevAvatarProp(studentAvatar);
+  if (studentAvatar && studentAvatar.startsWith('data:')) setDisplayAvatar(studentAvatar);
+}
   const [isSidebarCollapsed, setIsSidebarCollapsed] = useState(false);
   const [isCompactMode, setIsCompactMode] = useState(false);
   const [showSignOutConfirm, setShowSignOutConfirm] = useState(false);
@@ -158,10 +178,31 @@ export default function AppleDeluxeShell({
 
   const handleSignOut = () => {
     if (typeof window !== 'undefined') {
+      const tok = localStorage.getItem('student_token') || localStorage.getItem('token');
+      const rt = localStorage.getItem('student_refresh_token') || localStorage.getItem('refresh_token');
+      fetch(`${API_BASE_URL}/auth/logout`, {
+        method: 'POST',
+        credentials: 'include',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Requested-With': 'XMLHttpRequest',
+          ...(tok ? { Authorization: `Bearer ${tok}` } : {}),
+        },
+        body: JSON.stringify({ refresh_token: rt || undefined }),
+        keepalive: true,
+      }).catch(() => {});
       localStorage.removeItem('student_token');
+      localStorage.removeItem('student_refresh_token');
+      localStorage.removeItem('refresh_token');
       localStorage.removeItem('token');
       localStorage.removeItem('student_name');
       localStorage.removeItem('student_roll');
+      localStorage.removeItem('student_email');
+      localStorage.removeItem('student_branch');
+      localStorage.removeItem('student_semester');
+      localStorage.removeItem('student_semester_label');
+      localStorage.removeItem('student_section');
+      localStorage.removeItem('student_avatar');
       window.location.href = '/';
     }
   };
@@ -248,24 +289,7 @@ export default function AppleDeluxeShell({
   }, []);
 
   useEffect(() => {
-    if (studentName) setDisplayName(studentName);
-    if (rollNumber) setDisplayRoll(rollNumber);
-    if (semester) setDisplaySemester(semester);
-    if (studentAvatar && studentAvatar.startsWith('data:')) setDisplayAvatar(studentAvatar);
-  }, [studentName, rollNumber, semester, studentAvatar]);
-
-  useEffect(() => {
-    if (typeof window !== 'undefined') {
-      const storedName = localStorage.getItem('student_name') || localStorage.getItem('user_name');
-      const storedRoll = localStorage.getItem('student_roll') || localStorage.getItem('roll_number');
-      const storedSemester = localStorage.getItem('student_semester_label');
-      const storedAvatar = localStorage.getItem('student_avatar');
-      if (storedName) setDisplayName(storedName);
-      if (storedRoll) setDisplayRoll(storedRoll);
-      if (storedSemester) setDisplaySemester(storedSemester);
-      if (storedAvatar) setDisplayAvatar(storedAvatar);
-
-      const token = localStorage.getItem('student_token');
+    const token = typeof window !== 'undefined' ? localStorage.getItem('student_token') : null;
       if (token) {
         authFetch(`${API_BASE_URL}/portal/profile`)
           .then(res => res.ok ? res.json() : null)
@@ -293,7 +317,6 @@ export default function AppleDeluxeShell({
           })
           .catch(() => { });
       }
-    }
 
     // STRICT PRIVACY & ROLE ISOLATION:
     // Poll only genuine notifications belonging to THIS student (Attendance marks, personal grievance decisions, holidays)
@@ -375,7 +398,7 @@ export default function AppleDeluxeShell({
     <div className="min-h-[100dvh] bg-[#FAF7F2] text-stone-900 flex flex-col items-center p-0 md:py-3 md:px-3 lg:py-6 lg:px-6 relative overflow-x-hidden pl-[env(safe-area-inset-left)] pr-[env(safe-area-inset-right)]">
 
       {/* 🏝️ System Alert Dynamic Island Top Shield Bar */}
-      <div className="fixed top-0 left-0 right-0 h-[calc(2.8rem+env(safe-area-inset-top))] pt-[env(safe-area-inset-top)] md:h-14 md:pt-0 bg-[#FAF7F2]/92 backdrop-blur-xl border-b border-stone-200/50 z-50 flex items-center justify-center px-3 sm:px-4 pointer-events-none transition-all">
+      <div className="landscape-island-bar fixed top-0 left-0 right-0 h-[calc(2.8rem+env(safe-area-inset-top))] pt-[env(safe-area-inset-top)] md:h-14 md:pt-0 bg-[#FAF7F2]/92 backdrop-blur-xl border-b border-stone-200/50 z-50 flex items-center justify-center px-3 sm:px-4 pointer-events-none transition-all">
         <motion.div
           layout
           initial={{ scale: 0.95, opacity: 0 }}
@@ -467,7 +490,7 @@ export default function AppleDeluxeShell({
       </div>
 
       {historyOpen && (
-        <div className="fixed top-14 left-1/2 -translate-x-1/2 z-50 w-[92vw] max-w-md max-h-[70vh] overflow-y-auto bg-white/95 backdrop-blur-xl border border-stone-200 rounded-2xl shadow-2xl p-3">
+        <div className="fixed top-[calc(3rem+env(safe-area-inset-top))] md:top-14 left-1/2 -translate-x-1/2 z-50 w-[92vw] max-w-md max-h-[75dvh] overflow-y-auto bg-white/95 backdrop-blur-xl border border-stone-200 rounded-2xl shadow-2xl p-3">
           <div className="flex items-center justify-between px-1 pb-2 sticky top-0 bg-white/95">
             <span className="text-xs font-bold text-stone-700 uppercase tracking-wide">Last 7 days</span>
             <button onClick={() => setHistoryOpen(false)} className="text-xs text-stone-400 hover:text-stone-700 font-semibold">Close</button>
@@ -493,35 +516,41 @@ export default function AppleDeluxeShell({
       )}
 
       {/* 💻 macOS Floating Deluxe Window Container */}
-      <div className={`w-full max-w-7xl ${isCompactMode ? 'mt-[calc(2.6rem+env(safe-area-inset-top))] md:mt-14 mb-0 md:mb-4' : 'mt-[calc(2.8rem+env(safe-area-inset-top))] md:mt-18 mb-0 md:mb-6'} bg-white/95 rounded-none md:rounded-[32px] border-0 md:border md:border-stone-200/80 md:shadow-[0_25px_60px_-15px_rgba(0,0,0,0.08)] overflow-x-clip md:overflow-hidden flex flex-col md:flex-row min-h-[calc(100dvh-2.8rem-env(safe-area-inset-top))] md:min-h-[calc(100dvh-6rem)] backdrop-blur-xl transition-all duration-300 ease-[cubic-bezier(0.16,1,0.3,1)]`}>
+      <div className={`landscape-shell-frame w-full max-w-7xl ${isCompactMode ? 'mt-[calc(2.6rem+env(safe-area-inset-top))] md:mt-14 mb-0 md:mb-4' : 'mt-[calc(2.8rem+env(safe-area-inset-top))] md:mt-18 mb-0 md:mb-6'} bg-white/95 rounded-none md:rounded-[32px] border-0 md:border md:border-stone-200/80 md:shadow-[0_25px_60px_-15px_rgba(0,0,0,0.08)] overflow-x-clip md:overflow-hidden flex flex-col md:flex-row min-h-[calc(100dvh-2.8rem-env(safe-area-inset-top))] md:min-h-[calc(100dvh-6rem)] backdrop-blur-xl transition-all duration-300 ease-[cubic-bezier(0.16,1,0.3,1)]`}>
 
         {/* Mobile / Cover Screen Glass Header (< md, plus phone landscape) */}
-        <header className="md:hidden student-landscape-show landscape-slim-bar sticky top-0 z-30 w-full flex items-center justify-between px-3.5 sm:px-4 py-2 bg-[#FAF7F2]/95 border-b border-stone-200/70 backdrop-blur-md">
+        <header className="md:hidden student-landscape-show landscape-slim-bar landscape-header-sticky sticky top-[calc(2.8rem+env(safe-area-inset-top))] z-30 w-full flex items-center justify-between px-3.5 sm:px-4 py-1.5 bg-[#FAF7F2]/95 border-b border-stone-200/70 backdrop-blur-md">
           <div className="flex items-center space-x-2 min-w-0">
-            <div className="flex items-center space-x-1.5 shrink-0">
+            <div className="flex items-center space-x-0.5 shrink-0">
               <button
                 type="button"
                 onClick={() => setShowSignOutConfirm(true)}
                 title="Sign Out / Exit"
                 aria-label="Sign Out"
-                className="h-3 w-3 rounded-full bg-[#FF5F56] border border-[#E0443E] inline-flex items-center justify-center text-[7px] font-bold text-stone-900 active:scale-90 transition cursor-pointer"
-              />
+                className="h-7 w-7 -ml-1.5 rounded-full inline-flex items-center justify-center hover:bg-stone-200/60 active:scale-90 transition cursor-pointer"
+              >
+                <span className="h-3 w-3 rounded-full bg-[#FF5F56] border border-[#E0443E] block" />
+              </button>
               <button
                 type="button"
                 onClick={() => setIsCompactMode(prev => !prev)}
                 title={isCompactMode ? 'Exit Compact Mode' : 'Compact Focus Mode'}
                 aria-label="Toggle Compact Mode"
-                className="h-3 w-3 rounded-full bg-[#FFBD2E] border border-[#DEA123] inline-flex items-center justify-center text-[7px] font-bold text-stone-900 active:scale-90 transition cursor-pointer"
-              />
+                className="h-7 w-7 rounded-full inline-flex items-center justify-center hover:bg-stone-200/60 active:scale-90 transition cursor-pointer"
+              >
+                <span className="h-3 w-3 rounded-full bg-[#FFBD2E] border border-[#DEA123] block" />
+              </button>
               <button
                 type="button"
                 onClick={toggleFullscreen}
                 title="Toggle Fullscreen"
                 aria-label="Toggle Fullscreen"
-                className="h-3 w-3 rounded-full bg-[#27C93F] border border-[#1AAB29] inline-flex items-center justify-center text-[7px] font-bold text-stone-900 active:scale-90 transition cursor-pointer"
-              />
+                className="h-7 w-7 rounded-full inline-flex items-center justify-center hover:bg-stone-200/60 active:scale-90 transition cursor-pointer"
+              >
+                <span className="h-3 w-3 rounded-full bg-[#27C93F] border border-[#1AAB29] block" />
+              </button>
             </div>
-            <span className="text-xs font-extrabold text-stone-800 ml-1.5 tracking-tight truncate">
+            <span className="text-xs font-extrabold text-stone-800 ml-1 tracking-tight truncate">
               {navItems.find(i => i.href === pathname)?.label || 'Console'}
             </span>
           </div>
@@ -661,8 +690,11 @@ export default function AppleDeluxeShell({
               </div>
             </Link>
             <button
+              type="button"
               onClick={() => {
                 if (typeof window !== 'undefined') {
+                  if (!window.confirm('Sign out of your Student Portal session?')) return;
+                  localStorage.removeItem('token');
                   localStorage.removeItem('student_token');
                   localStorage.removeItem('student_name');
                   localStorage.removeItem('student_roll');
@@ -685,7 +717,7 @@ export default function AppleDeluxeShell({
         </aside>
 
         {/* Right Main Content Area */}
-        <main className={`flex-1 min-w-0 ${isCompactMode ? 'p-2.5 sm:p-5 pb-[calc(4.5rem+env(safe-area-inset-bottom))] md:pb-6' : 'p-3.5 sm:p-6 lg:p-8 pb-[calc(5.25rem+env(safe-area-inset-bottom))] md:pb-8'} space-y-4 sm:space-y-6 overflow-x-hidden overflow-y-auto bg-gradient-to-b from-white to-[#FAF7F2]/30 transition-all duration-300 ease-[cubic-bezier(0.16,1,0.3,1)]`}>
+        <main className={`landscape-main-pad flex-1 min-w-0 ${isCompactMode ? 'p-2.5 sm:p-5 pb-[calc(4.5rem+env(safe-area-inset-bottom))] md:pb-6' : 'p-3.5 sm:p-6 lg:p-8 pb-[calc(5.25rem+env(safe-area-inset-bottom))] md:pb-8'} space-y-4 sm:space-y-6 overflow-x-hidden overflow-y-auto bg-gradient-to-b from-white to-[#FAF7F2]/30 transition-all duration-300 ease-[cubic-bezier(0.16,1,0.3,1)]`}>
           {children}
         </main>
 
@@ -767,7 +799,7 @@ export default function AppleDeluxeShell({
 
       {/* Footer Info */}
       {!isCompactMode && (
-        <footer className="mt-4 md:mt-8 pb-16 md:pb-0 text-center text-xs text-stone-400 font-medium transition-all">
+        <footer className="landscape-footer-hide mt-4 md:mt-8 pb-16 md:pb-0 text-center text-xs text-stone-400 font-medium transition-all">
           Student Academic Portal • Smart Attendance Platform
         </footer>
       )}

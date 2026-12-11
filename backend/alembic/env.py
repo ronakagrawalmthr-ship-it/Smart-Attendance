@@ -2,7 +2,6 @@ import sys
 from logging.config import fileConfig
 from pathlib import Path
 
-from sqlalchemy import engine_from_config, pool
 from alembic import context
 
 # 1. Add backend directory to sys.path

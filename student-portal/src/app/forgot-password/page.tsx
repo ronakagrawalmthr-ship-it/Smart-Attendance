@@ -43,8 +43,8 @@ export default function ForgotPasswordPage() {
         setOtp(data.dev_otp); // Prefill for immediate testing convenience
       }
       setStep('verify');
-    } catch (err: any) {
-      setErrorMessage(err.message || 'Failed to dispatch reset code.');
+    } catch (err) {
+      setErrorMessage((err as Error).message || 'Failed to dispatch reset code.');
     } finally {
       setIsLoading(false);
     }
@@ -82,8 +82,8 @@ export default function ForgotPasswordPage() {
       }
 
       setStep('completed');
-    } catch (err: any) {
-      setErrorMessage(err.message || 'Failed to reset password.');
+    } catch (err) {
+      setErrorMessage((err as Error).message || 'Failed to reset password.');
     } finally {
       setIsLoading(false);
     }

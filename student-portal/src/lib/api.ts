@@ -33,7 +33,7 @@ export function warmUpCloudBackend(): void {
   const base = getApiBaseUrl();
   if (!base.includes('onrender.com')) return;
   _warmedUp = true;
-  fetch(`${base}/health`, { method: 'GET', mode: 'cors' }).catch(() => {});
+  fetch(`${base}/health`, { method: 'GET', mode: 'cors' }).catch(() => { });
 }
 
 export function getApiBaseUrl(): string {
@@ -79,7 +79,7 @@ export function getApiBaseUrl(): string {
             return cleaned;
           }
         }
-      } catch {}
+      } catch { }
     }
 
     if (host && host !== 'localhost' && host !== '127.0.0.1') {
@@ -143,8 +143,8 @@ export const getWebMasterUrl = (path: string = '') => getPortalUrl(3000, path);
 
 export class ApiError extends Error {
   status: number;
-  data: any;
-  constructor(status: number, message: string, data?: any) {
+  data: unknown;
+  constructor(status: number, message: string, data?: unknown) {
     super(message);
     this.status = status;
     this.data = data;
@@ -158,6 +158,48 @@ export function getValidStudentToken(): string {
     return token;
   }
   return '';
+}
+
+let _studentRefreshPromise: Promise<string | null> | null = null;
+
+async function refreshStudentSession(): Promise<string | null> {
+  if (typeof window === 'undefined') return null;
+  if (_studentRefreshPromise) return _studentRefreshPromise;
+
+  _studentRefreshPromise = (async () => {
+    const exchange = async (body: Record<string, string>): Promise<string | null> => {
+      const res = await fetch(`${getApiBaseUrl()}/auth/refresh`, {
+        method: 'POST',
+        credentials: 'include',
+        headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'XMLHttpRequest', 'ngrok-skip-browser-warning': 'true' },
+        body: JSON.stringify(body),
+      });
+      if (!res.ok) return null;
+      const data = await res.json();
+      return data?.access_token || null;
+    };
+    try {
+      // Preferred: httpOnly refresh cookie set by the backend at login/rotation.
+      let accessToken = await exchange({});
+      if (!accessToken) {
+        // Legacy migration: exchange a stored refresh token once, then drop it.
+        const rt = localStorage.getItem('student_refresh_token') || localStorage.getItem('refresh_token');
+        if (rt) accessToken = await exchange({ refresh_token: rt });
+      }
+      localStorage.removeItem('student_refresh_token');
+      localStorage.removeItem('refresh_token');
+      if (accessToken) {
+        localStorage.setItem('student_token', accessToken);
+        return accessToken;
+      }
+      return null;
+    } catch {
+      return null;
+    } finally {
+      _studentRefreshPromise = null;
+    }
+  })();
+  return _studentRefreshPromise;
 }
 
 export async function authFetch(url: string, options: RequestInit = {}): Promise<Response> {
@@ -180,10 +222,24 @@ export async function authFetch(url: string, options: RequestInit = {}): Promise
     }
   }
 
-  const response = await fetch(finalUrl, { ...options, headers });
+  let response = await fetch(finalUrl, { ...options, headers });
+  let response = await fetch(finalUrl, { ...options, credentials: options.credentials ?? 'include', headers });
 
-  if (response.status === 401 && typeof window !== 'undefined') {
+  if (response.status === 401 && typeof window !== 'undefined' && !finalUrl.includes('/auth/')) {
+    const refreshed = await refreshStudentSession();
+    if (refreshed) {
+      headers.set('Authorization', `Bearer ${refreshed}`);
+      response = await fetch(finalUrl, { ...options, headers });
+      response = await fetch(finalUrl, { ...options, credentials: options.credentials ?? 'include', headers });
+    }
+  }
+
+  if (response.status === 401 && typeof window !== 'undefined' && !finalUrl.includes('/auth/')) {
     localStorage.removeItem('student_token');
+    localStorage.removeItem('token');
+    localStorage.removeItem('access_token');
+    localStorage.removeItem('student_refresh_token');
+    localStorage.removeItem('refresh_token');
     localStorage.removeItem('student_name');
     localStorage.removeItem('student_roll');
     localStorage.removeItem('student_email');
@@ -229,7 +285,7 @@ export interface RetryOptions {
   backoffMs?: number;
   delayMs?: number;
   retryOnStatus?: number[];
-  onRetry?: (attempt: number, error: any) => void;
+  onRetry?: (attempt: number, error: unknown) => void;
 }
 
 export async function authFetchWithRetry(
@@ -243,11 +299,12 @@ export async function authFetchWithRetry(
   const retryOnStatus = retryOptions.retryOnStatus ?? [502, 503, 504];
   const onRetry = retryOptions.onRetry;
 
-  let lastError: any = null;
+  let lastError: unknown = null;
   for (let attempt = 0; attempt <= retries; attempt++) {
     try {
-      const reqOptions = !options.signal && typeof AbortSignal !== 'undefined' && typeof (AbortSignal as any).timeout === 'function'
-        ? { ...options, signal: (AbortSignal as any).timeout(isCloud ? 25000 : 12000) }
+      const timeoutFn = (AbortSignal as unknown as { timeout?: (ms: number) => AbortSignal }).timeout;
+      const reqOptions = !options.signal && typeof AbortSignal !== 'undefined' && typeof timeoutFn === 'function'
+        ? { ...options, signal: timeoutFn(isCloud ? 25000 : 12000) }
         : options;
       const res = await authFetch(url, reqOptions);
       if (retryOnStatus.includes(res.status) && attempt < retries) {
@@ -257,7 +314,7 @@ export async function authFetchWithRetry(
         continue;
       }
       return res;
-    } catch (err: any) {
+    } catch (err) {
       lastError = err;
       if (attempt < retries) {
         const delay = Math.min(8000, backoffMs * Math.pow(1.6, attempt));
@@ -269,15 +326,15 @@ export async function authFetchWithRetry(
   throw lastError || new Error(`Network request failed after ${retries} retries`);
 }
 
-export function isNetworkError(error: any): boolean {
+export function isNetworkError(error: unknown): boolean {
   if (!error) return false;
-  const msg = String(error.message || error).toLowerCase();
+  const msg = String((error as { message?: unknown }).message || error).toLowerCase();
   return msg.includes('fetch') || msg.includes('network') || msg.includes('failed') || msg.includes('connection');
 }
 
-export function formatApiError(err: any): string {
+export function formatApiError(err: unknown): string {
   if (!err) return 'An unexpected error occurred. Please try again.';
-  const msg = String(err.message || err.detail || err);
+  const msg = String((err as { message?: unknown }).message || (err as { detail?: unknown }).detail || err);
   if (isNetworkError(err) || msg.includes('Failed to fetch') || msg.includes('Network request failed') || msg.includes('Load failed')) {
     return 'Campus Server Unreachable: Please ensure the attendance backend service is running or check network connection.';
   }

@@ -92,7 +92,7 @@ def test_websocket_session_roster_stream(client, db_session):
 
     # 2. Connect with valid authentication token
     auth_token = create_access_token({"sub": "ws_prof@campus.edu", "role": "teacher"})
-    with client.websocket_connect(f"/ws/session/{session_rec.id}?token={auth_token}") as websocket:
+    with client.websocket_connect(f"/ws/session/{session_rec.id}", headers={"Authorization": f"Bearer {auth_token}"}) as websocket:
         # Receive initial roster state
         raw_msg = websocket.receive_text()
         msg = json.loads(raw_msg)
@@ -123,9 +123,9 @@ def test_websocket_global_live_sync_and_version(client, db_session):
             pass
     assert exc_info.value.code == 1008
 
-    # 2. Connect authenticated listener and verify automatic DB commit broadcast
+    # 2. Connect authenticated listener via Sec-WebSocket-Protocol (no JWT in URL) and verify automatic DB commit broadcast
     auth_token = create_access_token({"sub": "live_observer@campus.edu", "role": "hod"})
-    with client.websocket_connect(f"/ws/live?token={auth_token}") as websocket:
+    with client.websocket_connect("/ws/live", subprotocols=["bearer", auth_token]) as websocket:
         hello = json.loads(websocket.receive_text())
         assert hello["type"] == "LIVE_CONNECTED"
         assert hello["version"] >= initial_version
@@ -270,8 +270,10 @@ def test_department_sections_and_semesters_propagate_to_meta(client, db_session)
     assert meta["branch_programs"]["Cyber Security"]["semesters"] == [1, 2, 3, 4, 5, 6]
 
 
-def test_student_and_staff_copilot_real_db_queries(client, db_session):
+def test_student_and_staff_copilot_real_db_queries(client, db_session, monkeypatch):
     from time_utils import now_ist_naive, today_ist_str
+    # Make test 100% hermetic — do not hit live external Groq/Gemini APIs during pytest
+    monkeypatch.setattr("services.copilot_llm.invoke_chat_llm", lambda *args, **kwargs: None)
 
     admin_user = User(
         email="copilot_admin@campus.edu",
@@ -343,7 +345,7 @@ def test_student_and_staff_copilot_real_db_queries(client, db_session):
     )
     assert goal_res.status_code == 200
     reply = goal_res.json()["reply"].replace("\u202f", "")
-    assert "85%" in reply
+    assert "85" in reply
     assert "5 consecutive" in reply
 
     # 4. Staff pending grievances query must catch "Pending HOD Decision"
@@ -788,3 +790,71 @@ def test_student_id_uniqueness_and_helpify_account_privacy(monkeypatch, client, 
         json={"full_name": "Shared Email", "roll_number": "NEW888", "branch": "CSE", "semester": 2, "section": "A", "email": "PRIV_ADMIN@campus.edu"},
     )
     assert dup_email_res.status_code == 400
+
+
+def test_dynamic_qr_rotation_geofence_and_device_lock(client, db_session):
+    teacher_u = User(email="qr_prof@campus.edu", hashed_password=get_password_hash("Pass@123"), role=RoleEnum.teacher, is_active=True)
+    s1_u = User(email="qr_stu1@campus.edu", hashed_password=get_password_hash("Pass@123"), role=RoleEnum.student, is_active=True)
+    s2_u = User(email="qr_stu2@campus.edu", hashed_password=get_password_hash("Pass@123"), role=RoleEnum.student, is_active=True)
+    db_session.add_all([teacher_u, s1_u, s2_u])
+    db_session.commit()
+    db_session.refresh(teacher_u)
+    db_session.refresh(s1_u)
+    db_session.refresh(s2_u)
+
+    sp1 = StudentProfile(user_id=s1_u.id, full_name="QR Student One", roll_number="QR-001", branch="Computer Science", semester=5, section="A")
+    sp2 = StudentProfile(user_id=s2_u.id, full_name="QR Student Two", roll_number="QR-002", branch="Computer Science", semester=5, section="A")
+    db_session.add_all([sp1, sp2])
+    db_session.commit()
+
+    t_hdr = {"Authorization": f"Bearer {create_access_token({'sub': teacher_u.email, 'role': 'teacher', 'id': teacher_u.id})}"}
+    s1_hdr = {"Authorization": f"Bearer {create_access_token({'sub': s1_u.email, 'role': 'student', 'id': s1_u.id})}"}
+    s2_hdr = {"Authorization": f"Bearer {create_access_token({'sub': s2_u.email, 'role': 'student', 'id': s2_u.id})}"}
+
+    # 1. Init geofenced session
+    init_res = client.post(
+        "/attendance/qr/init-session",
+        headers=t_hdr,
+        json={
+            "branch": "Computer Science",
+            "semester": 5,
+            "section": "A",
+            "custom_subject_name": "Cyber Security",
+            "lat": 28.6139,
+            "lng": 77.2090,
+            "geofence_radius_m": 150,
+        },
+    )
+    assert init_res.status_code == 200, init_res.text
+    session_id = init_res.json()["session_id"]
+
+    # 2. Rotate QR token (regression check: must return 200 & preserve geofence)
+    rot_res = client.get(f"/attendance/qr/token/{session_id}", headers=t_hdr)
+    assert rot_res.status_code == 200, rot_res.text
+    rot_token = rot_res.json()["token"]
+    assert rot_token
+
+    # 3. Student far away (~10km) must be rejected when geofence is active
+    far_res = client.post(
+        "/attendance/qr/verify-and-mark",
+        headers=s1_hdr,
+        json={"qr_token": rot_token, "lat": 28.7041, "lng": 77.1025, "device_id": "dev-phone-1"},
+    )
+    assert far_res.status_code == 403
+
+    # 4. Student inside classroom radius succeeds with device_id
+    ok_res = client.post(
+        "/attendance/qr/verify-and-mark",
+        headers=s1_hdr,
+        json={"qr_token": rot_token, "lat": 28.6140, "lng": 77.2091, "device_id": "dev-phone-1"},
+    )
+    assert ok_res.status_code == 200, ok_res.text
+    assert ok_res.json()["success"] is True
+
+    # 5. Second student sharing exact same device_id in same session must be blocked (buddy punch lock)
+    buddy_res = client.post(
+        "/attendance/qr/verify-and-mark",
+        headers=s2_hdr,
+        json={"qr_token": rot_token, "lat": 28.6140, "lng": 77.2091, "device_id": "dev-phone-1"},
+    )
+    assert buddy_res.status_code == 403

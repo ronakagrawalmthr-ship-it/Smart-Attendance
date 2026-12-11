@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useSyncExternalStore } from 'react';
 import { createPortal } from 'react-dom';
 import Link from 'next/link';
 import { 
@@ -46,6 +46,8 @@ export default function AdminSettingsPage() {
   const [helpifyStatus, setHelpifyStatus] = useState<Record<string, any>>({});
   const [geminiApiKey, setGeminiApiKey] = useState('');
   const [groqApiKey, setGroqApiKey] = useState('');
+  const [openrouterApiKey, setOpenrouterApiKey] = useState('');
+  const [openaiApiKey, setOpenaiApiKey] = useState('');
   const [omnirouteUrl, setOmnirouteUrl] = useState('');
   const [omnirouteApiKey, setOmnirouteApiKey] = useState('');
   const [omnirouteModel, setOmnirouteModel] = useState('');
@@ -72,10 +74,7 @@ export default function AdminSettingsPage() {
   const [resetAdminPassword, setResetAdminPassword] = useState('');
   const [isResetting, setIsResetting] = useState(false);
 
-  const [mounted, setMounted] = useState(false);
-  useEffect(() => {
-    setMounted(true);
-  }, []);
+  const mounted = useSyncExternalStore(() => () => {}, () => true, () => false);
 
   useEffect(() => {
     if (showWipeModal || showResetModal) {
@@ -150,13 +149,14 @@ export default function AdminSettingsPage() {
         }
       }
     } catch (err) {
-      console.log('Using local/cached admin settings.');
+      console.warn('Using local/cached admin settings.');
     } finally {
       setLoading(false);
     }
   };
 
   useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- mount data fetch; state updates after await
     fetchSettings();
   }, []);
 
@@ -183,10 +183,11 @@ export default function AdminSettingsPage() {
 
     try {
       setSaving(true);
-      let token = typeof window !== 'undefined' ? localStorage.getItem('admin_token') : null;
+      const token = typeof window !== 'undefined' ? localStorage.getItem('admin_token') : null;
       if (!token) {
-        token = '';
-        if (typeof window !== 'undefined') localStorage.setItem('admin_token', token);
+        setErrorMessage('Administrator session expired. Please sign in again.');
+        setSaving(false);
+        return;
       }
 
       const payload: any = {
@@ -203,15 +204,18 @@ export default function AdminSettingsPage() {
         payload.new_password = newPassword;
       }
 
-      // Guarantee non-secret institutional fields in local cache immediately
+      // Guarantee non-secret institutional fields in local cache immediately (never persist passwords)
       if (typeof window !== 'undefined') {
-        localStorage.setItem('admin_custom_settings', JSON.stringify(payload));
+        const { current_password: _cp, new_password: _np, ...safeLocalSettings } = payload;
+        localStorage.setItem('admin_custom_settings', JSON.stringify(safeLocalSettings));
         localStorage.setItem('admin_name', adminName);
       }
 
       const aiPayload: Record<string, string> = {};
       if (geminiApiKey.trim()) aiPayload.gemini_api_key = geminiApiKey.trim();
       if (groqApiKey.trim()) aiPayload.groq_api_key = groqApiKey.trim();
+      if (openrouterApiKey.trim()) aiPayload.openrouter_api_key = openrouterApiKey.trim();
+      if (openaiApiKey.trim()) aiPayload.openai_api_key = openaiApiKey.trim();
       if (omnirouteUrl.trim()) aiPayload.omniroute_url = omnirouteUrl.trim();
       if (omnirouteApiKey.trim()) aiPayload.omniroute_api_key = omnirouteApiKey.trim();
       if (omnirouteModel.trim()) aiPayload.omniroute_model = omnirouteModel.trim();
@@ -245,6 +249,8 @@ export default function AdminSettingsPage() {
         }
         setGeminiApiKey('');
         setGroqApiKey('');
+        setOpenrouterApiKey('');
+        setOpenaiApiKey('');
         setOmnirouteApiKey('');
         setFreellmApiKey('');
         fetchSettings();
@@ -252,8 +258,8 @@ export default function AdminSettingsPage() {
           window.dispatchEvent(new CustomEvent('campus-profile-updated', { detail: { name: adminName } }));
           window.dispatchEvent(new CustomEvent('campus-live-update', { detail: { domains: ['settings', 'attendance'] } }));
         }
-      } catch (e: any) {
-        setErrorMessage(e?.message || 'Failed to sync settings with backend.');
+      } catch (e) {
+        setErrorMessage((e as Error)?.message || 'Failed to sync settings with backend.');
         setTimeout(() => setErrorMessage(null), 4000);
         return;
       }
@@ -264,8 +270,8 @@ export default function AdminSettingsPage() {
       setConfirmPassword('');
       
       setTimeout(() => setSuccessMessage(null), 4000);
-    } catch (err: any) {
-      setErrorMessage(err?.message || 'Failed to update administrative settings.');
+    } catch (err) {
+      setErrorMessage((err as Error)?.message || 'Failed to update administrative settings.');
       setTimeout(() => setErrorMessage(null), 4000);
     } finally {
       setSaving(false);
@@ -295,8 +301,8 @@ export default function AdminSettingsPage() {
       setWipeConfirmText('');
       setSuccessMessage(data.message || 'Demo data successfully purged. Database is clean!');
       setTimeout(() => setSuccessMessage(null), 5000);
-    } catch (err: any) {
-      setErrorMessage(err.message || 'Error executing demo data purge.');
+    } catch (err) {
+      setErrorMessage((err as Error).message || 'Error executing demo data purge.');
     } finally {
       setIsWiping(false);
     }
@@ -332,8 +338,8 @@ export default function AdminSettingsPage() {
         localStorage.clear();
         window.location.href = '/setup';
       }
-    } catch (err: any) {
-      setErrorMessage(err.message || 'Factory reset failed.');
+    } catch (err) {
+      setErrorMessage((err as Error).message || 'Factory reset failed.');
     } finally {
       setIsResetting(false);
     }
@@ -576,7 +582,7 @@ export default function AdminSettingsPage() {
                 value={newPassword}
                 onChange={(e) => setNewPassword(e.target.value)}
                 className="w-full rounded-2xl border border-stone-200/80 bg-stone-50/80 py-2.5 px-3 text-xs text-stone-900 placeholder-stone-400 focus:bg-white focus:border-stone-400 focus:outline-none focus:ring-1 focus:ring-stone-400 transition"
-                placeholder="New password (min 6 chars)"
+                placeholder="New password (min 8 chars)"
               />
             </div>
 
@@ -611,6 +617,8 @@ export default function AdminSettingsPage() {
               {[
                 { label: 'Gemini', active: helpifyStatus.gemini_configured },
                 { label: 'Groq', active: helpifyStatus.groq_configured },
+                { label: 'OpenRouter', active: helpifyStatus.openrouter_configured },
+                { label: 'OpenAI', active: helpifyStatus.openai_configured },
                 { label: 'OmniRoute', active: helpifyStatus.omniroute_configured },
                 { label: 'FreeLLMAPI', active: helpifyStatus.freellm_configured },
               ].map((p) => (
@@ -652,6 +660,32 @@ export default function AdminSettingsPage() {
                 onChange={(e) => setGroqApiKey(e.target.value)}
                 className="w-full rounded-2xl border border-stone-200/80 bg-stone-50/80 py-2.5 px-3 text-xs text-stone-900 placeholder-stone-400 focus:bg-white focus:border-stone-400 focus:outline-none focus:ring-1 focus:ring-stone-400 transition"
                 placeholder={helpifyStatus.groq_preview ? `Saved: ${helpifyStatus.groq_preview}` : 'gsk_...'}
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold text-stone-600 mb-1.5">
+                OpenRouter API Key
+              </label>
+              <input
+                type="password"
+                value={openrouterApiKey}
+                onChange={(e) => setOpenrouterApiKey(e.target.value)}
+                className="w-full rounded-2xl border border-stone-200/80 bg-stone-50/80 py-2.5 px-3 text-xs text-stone-900 placeholder-stone-400 focus:bg-white focus:border-stone-400 focus:outline-none focus:ring-1 focus:ring-stone-400 transition"
+                placeholder={helpifyStatus.openrouter_preview ? `Saved: ${helpifyStatus.openrouter_preview}` : 'sk-or-v1-...'}
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold text-stone-600 mb-1.5">
+                OpenAI API Key
+              </label>
+              <input
+                type="password"
+                value={openaiApiKey}
+                onChange={(e) => setOpenaiApiKey(e.target.value)}
+                className="w-full rounded-2xl border border-stone-200/80 bg-stone-50/80 py-2.5 px-3 text-xs text-stone-900 placeholder-stone-400 focus:bg-white focus:border-stone-400 focus:outline-none focus:ring-1 focus:ring-stone-400 transition"
+                placeholder={helpifyStatus.openai_preview ? `Saved: ${helpifyStatus.openai_preview}` : 'sk-...'}
               />
             </div>
 

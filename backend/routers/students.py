@@ -6,7 +6,6 @@ from sqlalchemy.orm import Session
 from sqlalchemy import func
 from typing import Optional
 from datetime import datetime
-import secrets
 
 try:
     from .. import models, schemas, database
@@ -21,7 +20,7 @@ except (ImportError, ValueError):
         from slowapi import Limiter
         from slowapi.util import get_remote_address
         limiter = Limiter(key_func=get_remote_address)
-from .auth import get_current_user
+from .auth import get_current_user_optional
 
 router = APIRouter(
     prefix="/students",
@@ -56,7 +55,8 @@ async def register_student(
     otp: Optional[str] = Form(None),
     biometric_consent: Optional[bool] = Form(False),
     selfie: Optional[UploadFile] = File(None),
-    db: Session = Depends(database.get_db)
+    db: Session = Depends(database.get_db),
+    current_user: Optional[models.User] = Depends(get_current_user_optional),
 ):
     """
     Onboards a new student directly into institutional SQLite/PostgreSQL DB.
@@ -94,36 +94,32 @@ async def register_student(
     clean_parent_email = parent_email.strip().lower() if (parent_email and parent_email.strip()) else None
     clean_phone = phone.strip() if (phone and phone.strip()) else None
 
-    # 0. Strict Email OTP Verification: Ensure no fake accounts or emails
-    if email and email.strip():
-        # Check if email OTP was sent and verify it
-        if otp and otp.strip():
-            matched_otp = db.query(models.EmailVerificationOTP).filter(
-                models.EmailVerificationOTP.email == clean_email,
-                models.EmailVerificationOTP.otp_code == otp.strip()
-            ).order_by(models.EmailVerificationOTP.id.desc()).first()
-            if not matched_otp:
-                raise HTTPException(
-                    status_code=status.HTTP_400_BAD_REQUEST,
-                    detail="Invalid verification code (OTP). Please check your email inbox and enter the 6-digit code."
-                )
-            if matched_otp.expires_at < now_ist_naive():
-                raise HTTPException(
-                    status_code=status.HTTP_400_BAD_REQUEST,
-                    detail="Verification code (OTP) has expired. Please request a new OTP."
-                )
-            matched_otp.is_verified = True
-            db.commit()
-        else:
-            already_verified = db.query(models.EmailVerificationOTP).filter(
-                models.EmailVerificationOTP.email == clean_email,
-                models.EmailVerificationOTP.is_verified == True
-            ).first()
-            if not already_verified:
-                raise HTTPException(
-                    status_code=status.HTTP_400_BAD_REQUEST,
-                    detail=f"Email verification required. Please request an OTP for '{clean_email}' to verify your identity."
-                )
+    # 0. Strict Email + OTP Verification: Prevent unverified roll-number squatting.
+    # Staff (Admin/HOD) may onboard directly; public self-registration requires email + unexpired registration OTP.
+    is_privileged_creator = bool(current_user and current_user.role in (models.RoleEnum.admin, models.RoleEnum.hod))
+    matched_otp = None
+    if not is_privileged_creator:
+        if not email or not email.strip() or not otp or not otp.strip():
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Verified institutional email and 6-digit OTP are required for student registration."
+            )
+        matched_otp = db.query(models.EmailVerificationOTP).filter(
+            models.EmailVerificationOTP.email == clean_email,
+            models.EmailVerificationOTP.otp_code == otp.strip(),
+            models.EmailVerificationOTP.purpose.in_(("registration", "email_verification")),
+            models.EmailVerificationOTP.is_verified == False,  # noqa: E712
+        ).order_by(models.EmailVerificationOTP.id.desc()).first()
+        if not matched_otp:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Invalid or already used verification code (OTP). Please request a new OTP."
+            )
+        if matched_otp.expires_at < now_ist_naive():
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Verification code (OTP) has expired. Please request a new OTP."
+            )
 
     # 1. Strict Duplicate Check: Roll number must be unique in institutional database
     existing_student = db.query(models.StudentProfile).filter(
@@ -138,18 +134,26 @@ async def register_student(
     # 2. Extract Biometric Vector, Validate Quality & Apply AES-256 Field Encryption BEFORE creating User row
     photo_thumbnail_b64 = None
     encrypted_face_encoding = None
-    consent_given = bool(biometric_consent or (selfie is not None and selfie.filename))
+    consent_given = bool(biometric_consent)
 
     if selfie is not None and hasattr(selfie, 'filename') and selfie.filename:
+        if not consent_given:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Explicit DPDP biometric consent (biometric_consent=true) is required when enrolling a face photo."
+            )
         try:
             face_encoding_json = await process_student_selfie(selfie)
             if face_encoding_json:
-                # Encrypt vector before persisting to DB (DPDP Act 2023 compliance)
+                # Fail-closed encryption before persisting to DB (DPDP Act 2023 compliance)
                 encrypted_face_encoding = security.encrypt_biometric_vector(face_encoding_json)
         except HTTPException:
             raise
-        except Exception:
-            pass
+        except Exception as bio_err:
+            raise HTTPException(
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                detail=f"Biometric encryption failed; student registration aborted: {bio_err}"
+            ) from bio_err
 
         try:
             await selfie.seek(0)
@@ -158,43 +162,30 @@ async def register_student(
         except Exception:
             pass
 
-    # 3. Strict User Uniqueness Check: Prevent account takeover / overwriting Admin, HOD, Teacher, or existing student passwords
-    user_id = None
+    # 3. Strict User Uniqueness Check: Never hijack or overwrite an existing account
     existing_user = db.query(models.User).filter(
         (func.lower(func.trim(models.User.email)) == clean_email) |
         (func.lower(func.trim(models.User.email)) == f"{clean_roll.lower()}@student.university.edu")
     ).first()
     if existing_user:
-        if existing_user.role != models.RoleEnum.student:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="This email belongs to an existing faculty or administrative account and cannot be registered as a student."
-            )
-        existing_profile = db.query(models.StudentProfile).filter(models.StudentProfile.user_id == existing_user.id).first()
-        if existing_profile:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail=f"This roll number '{clean_roll}' or email '{clean_email}' is already registered in the institutional database."
-            )
-        if not (email and email.strip()):
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail=f"An account for '{clean_roll}' already exists. Please sign in or verify your email via OTP."
-            )
-        existing_user.hashed_password = security.get_password_hash(clean_pwd)
-        existing_user.email = clean_email
-        user_id = existing_user.id
-        db.flush()
-    else:
-        new_user = models.User(
-            email=clean_email,
-            hashed_password=security.get_password_hash(clean_pwd),
-            role=models.RoleEnum.student,
-            is_active=True
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"An account for '{clean_email}' or roll '{clean_roll}' already exists. Please sign in or use Forgot Password."
         )
-        db.add(new_user)
-        db.flush()
-        user_id = new_user.id
+
+    new_user = models.User(
+        email=clean_email,
+        hashed_password=security.get_password_hash(clean_pwd),
+        role=models.RoleEnum.student,
+        is_active=True,
+        is_verified=True
+    )
+    db.add(new_user)
+    db.flush()
+    user_id = new_user.id
+
+    if matched_otp is not None:
+        matched_otp.is_verified = True
 
     # 4. Direct Database creation - auto-categorized by department, semester, section
     new_student = models.StudentProfile(
@@ -220,7 +211,7 @@ async def register_student(
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=f"Could not complete registration for '{clean_roll}'. Account or roll number may already exist."
-        )
+        ) from None
     db.refresh(new_student)
 
     # If a strong random password was auto-generated (no password supplied and no

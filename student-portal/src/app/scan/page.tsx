@@ -2,21 +2,24 @@
 
 import React, { useState, useEffect, useRef } from 'react';
 import Link from 'next/link';
-import { 
-  QrCode, 
-  Camera, 
-  CheckCircle2, 
-  AlertCircle, 
-  ShieldCheck, 
-  ArrowLeft, 
-  RefreshCw, 
-  Sparkles, 
-  Clock, 
-  BookOpen, 
-  UserCheck, 
+import {
+  QrCode,
+  Camera,
+  CheckCircle2,
+  AlertCircle,
+  ShieldCheck,
+  ArrowLeft,
+  RefreshCw,
+  RotateCcw,
+  Image as ImageIcon,
+  Sparkles,
+  Clock,
+  BookOpen,
+  UserCheck,
   XCircle,
   HelpCircle,
-  ShieldAlert
+  ShieldAlert,
+  Sun
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
 import AppleDeluxeShell from '@/components/AppleDeluxeShell';
@@ -26,9 +29,12 @@ export default function StudentQrScannerPage() {
   const [scannerActive, setScannerActive] = useState(false);
   const [cameraError, setCameraError] = useState<string | null>(null);
   const [cameraAttempt, setCameraAttempt] = useState(0);
+  const [scanFacing, setScanFacing] = useState<'environment' | 'user'>('environment');
+  const [hasTorch, setHasTorch] = useState(false);
+  const [torchOn, setTorchOn] = useState(false);
   const [isVerifying, setIsVerifying] = useState(false);
   const [lastSubmittedToken, setLastSubmittedToken] = useState<string>('');
-  
+
   // Verification Result States
   const [verifyResult, setVerifyResult] = useState<{
     success: boolean;
@@ -61,10 +67,13 @@ export default function StudentQrScannerPage() {
 
   const html5QrCodeRef = useRef<any>(null);
   const isScanningRef = useRef(false);
+  const isProcessingRef = useRef(false);
 
   // Process and Submit Scanned Token to Backend
   const handleProcessToken = async (tokenString: string) => {
     if (!tokenString || tokenString.trim().length === 0) return;
+    if (isProcessingRef.current || !tokenString || tokenString.trim().length === 0) return;
+    isProcessingRef.current = true;
     let cleanToken = tokenString.trim();
 
     // If scanned text is a URL, extract token or qr query parameter
@@ -80,13 +89,42 @@ export default function StudentQrScannerPage() {
     }
 
     setLastSubmittedToken(cleanToken);
-    
+
     // Pause scanning while verifying
     isScanningRef.current = false;
     setIsVerifying(true);
     setVerifyResult(null);
 
     try {
+      let deviceId: string | undefined;
+      if (typeof window !== 'undefined') {
+        deviceId = localStorage.getItem('student_qr_device_uuid') || undefined;
+        if (!deviceId) {
+          deviceId = typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+            ? crypto.randomUUID()
+            : `dev_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
+          localStorage.setItem('student_qr_device_uuid', deviceId);
+        }
+      }
+
+      let coords: { lat?: number; lng?: number } = {};
+      if (typeof navigator !== 'undefined' && navigator.geolocation) {
+        coords = await new Promise<{ lat?: number; lng?: number }>((resolve) => {
+          const timer = window.setTimeout(() => resolve({}), 1400);
+          navigator.geolocation.getCurrentPosition(
+            (pos) => {
+              window.clearTimeout(timer);
+              resolve({ lat: pos.coords.latitude, lng: pos.coords.longitude });
+            },
+            () => {
+              window.clearTimeout(timer);
+              resolve({});
+            },
+            { enableHighAccuracy: false, timeout: 1300, maximumAge: 60000 }
+          );
+        });
+      }
+
       const res = await authFetchWithRetry(
         `${API_BASE_URL}/attendance/qr/verify-and-mark`,
         {
@@ -94,9 +132,12 @@ export default function StudentQrScannerPage() {
           headers: {
             'Content-Type': 'application/json'
           },
-          body: JSON.stringify({ 
+          body: JSON.stringify({
             token: cleanToken,
             student_roll: studentInfo.roll || (typeof window !== 'undefined' ? (localStorage.getItem('student_roll') || undefined) : undefined)
+            student_roll: studentInfo.roll || (typeof window !== 'undefined' ? (localStorage.getItem('student_roll') || undefined) : undefined),
+            device_id: deviceId,
+            ...coords,
           })
         },
         { retries: 2, backoffMs: 350 }
@@ -136,6 +177,7 @@ export default function StudentQrScannerPage() {
         detail: 'Network connection failed. Please ensure you are connected to the campus network.'
       });
     } finally {
+      isProcessingRef.current = false;
       setIsVerifying(false);
     }
   };
@@ -221,13 +263,37 @@ export default function StudentQrScannerPage() {
         const container = document.getElementById(scannerId);
         if (!container) return;
 
-        const html5QrCode = new Html5Qrcode(scannerId);
+        const html5QrCode = new Html5Qrcode(scannerId, {
+          experimentalFeatures: { useBarCodeDetectorIfSupported: true },
+          verbose: false,
+        } as any);
         html5QrCodeRef.current = html5QrCode;
 
+        const boxEdge = Math.max(170, Math.min(250, Math.floor((container.clientWidth || 280) * 0.68)));
         const config = {
           fps: 15,
-          qrbox: { width: 260, height: 260 },
+          qrbox: { width: boxEdge, height: boxEdge },
           aspectRatio: 1.0,
+        };
+
+        const applyPostStartCameraEnhancements = () => {
+          setTimeout(() => {
+            if (!isMounted) return;
+            try {
+              const videoEl = document.querySelector(`#${scannerId} video`) as HTMLVideoElement | null;
+              const stream = videoEl?.srcObject as MediaStream | null;
+              const track = stream?.getVideoTracks?.()?.[0];
+              const caps = track?.getCapabilities ? (track.getCapabilities() as any) : null;
+              if (caps) {
+                if (Array.isArray(caps.focusMode) && caps.focusMode.includes('continuous')) {
+                  track.applyConstraints({ advanced: [{ focusMode: 'continuous' }] as any }).catch(() => { });
+                }
+                setHasTorch(Boolean(caps.torch));
+              }
+            } catch {
+              // Hardware capability inspection optional
+            }
+          }, 900);
         };
 
         const onScanSuccess = (decodedText: string) => {
@@ -239,9 +305,10 @@ export default function StudentQrScannerPage() {
           // Frame by frame scanning - silent on no code in view
         };
 
+        const secondaryFacing = scanFacing === 'environment' ? 'user' : 'environment';
         try {
           await html5QrCode.start(
-            { facingMode: "environment" },
+            { facingMode: scanFacing },
             config,
             onScanSuccess,
             onScanFailure
@@ -250,14 +317,14 @@ export default function StudentQrScannerPage() {
             isScanningRef.current = true;
             setScannerActive(true);
             setCameraError(null);
+            applyPostStartCameraEnhancements();
           } else {
-            html5QrCode.stop().then(() => html5QrCode.clear()).catch(() => {});
+            html5QrCode.stop().then(() => html5QrCode.clear()).catch(() => { });
           }
-        } catch (errBack) {
-          // If back camera not found (e.g. laptop webcam), try default camera
+        } catch {
           try {
             await html5QrCode.start(
-              { facingMode: "user" },
+              { facingMode: secondaryFacing },
               config,
               onScanSuccess,
               onScanFailure
@@ -266,8 +333,9 @@ export default function StudentQrScannerPage() {
               isScanningRef.current = true;
               setScannerActive(true);
               setCameraError(null);
+              applyPostStartCameraEnhancements();
             } else {
-              html5QrCode.stop().then(() => html5QrCode.clear()).catch(() => {});
+              html5QrCode.stop().then(() => html5QrCode.clear()).catch(() => { });
             }
           } catch (errFront: any) {
             if (isMounted) {
@@ -287,22 +355,59 @@ export default function StudentQrScannerPage() {
     return () => {
       isMounted = false;
       isScanningRef.current = false;
+      setHasTorch(false);
+      setTorchOn(false);
       if (html5QrCodeRef.current) {
         try {
           html5QrCodeRef.current.stop().then(() => {
             html5QrCodeRef.current?.clear();
-          }).catch(() => {});
+          }).catch(() => { });
         } catch {
           // Ignore unmount error
         }
       }
     };
-  }, [cameraAttempt]);
+  }, [cameraAttempt, scanFacing]);
+
+  const handleQrImageUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    try {
+      setCameraError(null);
+      const { Html5Qrcode } = await import('html5-qrcode');
+      let decoded: string;
+      if (html5QrCodeRef.current) {
+        try {
+          if (scannerActive) {
+            await html5QrCodeRef.current.stop();
+            setScannerActive(false);
+          }
+          decoded = await html5QrCodeRef.current.scanFile(file, false);
+        } catch {
+          const tempScanner = new Html5Qrcode('student-qr-viewport');
+          decoded = await tempScanner.scanFile(file, false);
+          try { tempScanner.clear(); } catch { }
+        }
+      } else {
+        const tempScanner = new Html5Qrcode('student-qr-viewport');
+        decoded = await tempScanner.scanFile(file, false);
+        try { tempScanner.clear(); } catch { }
+      }
+      if (decoded) {
+        await handleProcessToken(decoded);
+      }
+    } catch {
+      setCameraError('No readable QR code found in the selected image. Try pointing the live camera clearly at the projector.');
+    }
+  };
 
   const handleResetScan = () => {
     setVerifyResult(null);
     setManualToken('');
+    isProcessingRef.current = false;
     isScanningRef.current = true;
+    setCameraAttempt(c => c + 1);
   };
 
   return (
@@ -312,7 +417,7 @@ export default function StudentQrScannerPage() {
       semester={studentInfo.branch ? `Sem ${studentInfo.semester} • Sec ${studentInfo.section} • ${studentInfo.branch}` : 'Classroom Attendance Scanner'}
     >
       <div className="w-full max-w-2xl mx-auto space-y-6">
-        
+
         {/* Top Navigation & Status Bar */}
         <div className="flex items-center justify-between">
           <Link
@@ -339,11 +444,10 @@ export default function StudentQrScannerPage() {
               initial={{ opacity: 0, scale: 0.95, y: 10 }}
               animate={{ opacity: 1, scale: 1, y: 0 }}
               exit={{ opacity: 0, scale: 0.95, y: 10 }}
-              className={`rounded-[32px] p-6 sm:p-8 border shadow-xl text-center space-y-5 backdrop-blur-xl ${
-                verifyResult.success
-                  ? 'bg-gradient-to-b from-emerald-50/90 to-white border-emerald-200 text-stone-900'
-                  : 'bg-gradient-to-b from-rose-50/90 to-white border-rose-200 text-stone-900'
-              }`}
+              className={`rounded-[32px] p-6 sm:p-8 border shadow-xl text-center space-y-5 backdrop-blur-xl ${verifyResult.success
+                ? 'bg-gradient-to-b from-emerald-50/90 to-white border-emerald-200 text-stone-900'
+                : 'bg-gradient-to-b from-rose-50/90 to-white border-rose-200 text-stone-900'
+                }`}
             >
               <div className="mx-auto flex items-center justify-center">
                 {verifyResult.success ? (
@@ -359,8 +463,8 @@ export default function StudentQrScannerPage() {
 
               <div>
                 <h2 className="text-2xl font-black tracking-tight">
-                  {verifyResult.success 
-                    ? (verifyResult.already_marked ? 'Already Checked In!' : 'Attendance Verified!') 
+                  {verifyResult.success
+                    ? (verifyResult.already_marked ? 'Already Checked In!' : 'Attendance Verified!')
                     : 'Verification Unsuccessful'}
                 </h2>
                 <p className="text-xs text-stone-600 mt-1.5 font-medium max-w-md mx-auto">
@@ -448,13 +552,54 @@ export default function StudentQrScannerPage() {
               </div>
 
               {/* Viewport Frame with Targeting Laser Line */}
-              <div className="relative mx-auto w-full max-w-sm aspect-square rounded-[28px] overflow-hidden bg-stone-950 border-4 border-stone-900 shadow-2xl flex items-center justify-center">
-                
+              <div className="relative mx-auto w-full max-w-[min(23rem,calc(100dvh-13.5rem))] aspect-square rounded-[28px] overflow-hidden bg-stone-950 border-4 border-stone-900 shadow-2xl flex items-center justify-center">
+
                 {/* Html5Qrcode video container mount */}
-                <div 
-                  id="student-qr-viewport" 
+                <div
+                  id="student-qr-viewport"
                   className="w-full h-full object-cover"
                 />
+
+                {!cameraError && (
+                  <div className="absolute top-3 right-3 z-20 flex items-center space-x-1.5">
+                    {hasTorch && (
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          try {
+                            const videoEl = document.querySelector('#student-qr-viewport video') as HTMLVideoElement | null;
+                            const stream = videoEl?.srcObject as MediaStream | null;
+                            const track = stream?.getVideoTracks?.()?.[0];
+                            if (track) {
+                              const nextTorch = !torchOn;
+                              await track.applyConstraints({ advanced: [{ torch: nextTorch }] as any });
+                              setTorchOn(nextTorch);
+                            }
+                          } catch {
+                            // Ignore unsupported runtime torch toggle
+                          }
+                        }}
+                        title="Toggle Flashlight"
+                        className={`px-2.5 py-1.5 rounded-full text-[11px] font-bold border flex items-center space-x-1 backdrop-blur-md transition cursor-pointer ${torchOn
+                          ? 'bg-amber-400 text-stone-950 border-amber-300'
+                          : 'bg-stone-900/80 hover:bg-stone-900 text-white border-white/20'
+                          }`}
+                      >
+                        <Sun className="h-3.5 w-3.5" />
+                        <span>{torchOn ? 'Flash On' : 'Flash'}</span>
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => setScanFacing(prev => prev === 'environment' ? 'user' : 'environment')}
+                      title="Switch Back / Front Camera"
+                      className="px-2.5 py-1.5 rounded-full bg-stone-900/80 hover:bg-stone-900 text-white text-[11px] font-bold border border-white/20 flex items-center space-x-1 backdrop-blur-md transition cursor-pointer"
+                    >
+                      <RotateCcw className="h-3.5 w-3.5" />
+                      <span>Flip</span>
+                    </button>
+                  </div>
+                )}
 
                 {/* Loading / Verifying Shimmer Overlay */}
                 {isVerifying && (
@@ -489,92 +634,133 @@ export default function StudentQrScannerPage() {
                 {cameraError && (
                   <div className="absolute inset-0 bg-stone-900 p-6 flex flex-col items-center justify-center text-center space-y-3 z-30">
                     <Camera className="h-10 w-10 text-rose-400" />
-                    <span className="text-sm font-bold text-white">Camera Access Required</span>
-                    <p className="text-xs text-stone-400 leading-relaxed max-w-xs">
-                      {cameraError}
-                    </p>
-                    <div className="flex flex-wrap items-center justify-center gap-2 pt-2">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setCameraError(null);
-                          setCameraAttempt(c => c + 1);
-                        }}
-                        className="px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-stone-950 font-bold text-xs transition flex items-center space-x-1.5 shadow-sm cursor-pointer"
-                      >
-                        <RefreshCw className="h-3.5 w-3.5" />
-                        <span>Retry Camera Access</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setShowManualInput(true)}
-                        className="px-4 py-2 rounded-xl bg-white/10 hover:bg-white/20 text-white font-bold text-xs transition cursor-pointer"
-                      >
-                        Use Manual Input
-                      </button>
+                    <div className="absolute inset-0 bg-stone-900 p-5 flex flex-col items-center justify-center text-center space-y-2.5 z-30 overflow-y-auto">
+                      <Camera className="h-9 w-9 text-rose-400 shrink-0" />
+                      <span className="text-sm font-bold text-white">Camera Access Required</span>
+                      <p className="text-xs text-stone-400 leading-relaxed max-w-xs">
+                        <p className="text-xs text-stone-300 leading-relaxed max-w-xs">
+                          {cameraError}
+                        </p>
+                        <p className="text-[10px] text-stone-400 leading-snug max-w-xs">
+                          Tip: Chrome/Edge me URL bar ke lock/tune icon → Site Settings → Camera &quot;Allow&quot; karein (ya Safari Settings → Camera → Allow), ya neeche &quot;Scan QR Image&quot; use karein.
+                        </p>
+                        <div className="flex flex-wrap items-center justify-center gap-2 pt-2">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setCameraError(null);
+                              setCameraAttempt(c => c + 1);
+                            }}
+                            className="px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-stone-950 font-bold text-xs transition flex items-center space-x-1.5 shadow-sm cursor-pointer"
+                          >
+                            <RefreshCw className="h-3.5 w-3.5" />
+                            <span>Retry Camera Access</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setShowManualInput(true)}
+                            className="px-4 py-2 rounded-xl bg-white/10 hover:bg-white/20 text-white font-bold text-xs transition cursor-pointer"
+                          >
+                            Use Manual Input
+                          </button>
+                        </div>
+                        <div className="absolute inset-0 bg-stone-900 p-5 flex flex-col items-center justify-center text-center space-y-2.5 z-30 overflow-y-auto">
+                          <Camera className="h-9 w-9 text-rose-400 shrink-0" />
+                          <span className="text-sm font-bold text-white">Camera Access Required</span>
+                          <p className="text-xs text-stone-300 leading-relaxed max-w-xs">
+                            {cameraError}
+                          </p>
+                          <p className="text-[10px] text-stone-400 leading-snug max-w-xs">
+                            Tip: In Chrome/Edge, tap the URL bar lock/tune icon → Site Settings → Camera &quot;Allow&quot; (or Safari Settings → Camera → Allow), or use &quot;Scan QR Image&quot; below.
+                          </p>
+                          <div className="flex flex-wrap items-center justify-center gap-2 pt-2">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setCameraError(null);
+                                setCameraAttempt(c => c + 1);
+                              }}
+                              className="px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-stone-950 font-bold text-xs transition flex items-center space-x-1.5 shadow-sm cursor-pointer"
+                            >
+                              <RefreshCw className="h-3.5 w-3.5" />
+                              <span>Retry Camera Access</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setShowManualInput(true)}
+                              className="px-4 py-2 rounded-xl bg-white/10 hover:bg-white/20 text-white font-bold text-xs transition cursor-pointer"
+                            >
+                              Use Manual Input
+                            </button>
+                          </div>
+                )}
+                        </div>
+
+                        {/* Systematic Validation Notice */}
+                        <div className="rounded-2xl bg-stone-50 border border-stone-200/80 p-4 space-y-2 text-xs">
+                          <div className="flex items-center space-x-2 text-stone-900 font-bold">
+                            <ShieldCheck className="h-4 w-4 text-emerald-600" />
+                            <span>Classroom Verification:</span>
+                          </div>
+                          <p className="text-stone-500 leading-relaxed text-[11px]">
+                            Attendance is verified against your registered department (<strong className="text-stone-800">{studentInfo.branch || 'Branch'}</strong>), Semester (<strong className="text-stone-800">{studentInfo.semester}</strong>), and Section (<strong className="text-stone-800">{studentInfo.section}</strong>). Scanning lectures outside your section will be rejected.
+                          </p>
+                        </div>
+
+                        {/* Optional Manual Token & Gallery QR Scan Section */}
+                        <div className="pt-2 border-t border-stone-100 flex flex-wrap items-center justify-between gap-2 text-xs">
+                          <div className="flex items-center space-x-3">
+                            <button
+                              type="button"
+                              onClick={() => setShowManualInput(!showManualInput)}
+                              className="text-stone-500 hover:text-stone-900 font-bold transition flex items-center space-x-1 cursor-pointer"
+                            >
+                              <QrCode className="h-3.5 w-3.5" />
+                              <span>{showManualInput ? 'Hide Manual Input' : 'Enter QR Code Manually'}</span>
+                            </button>
+                            <label className="text-stone-600 hover:text-stone-900 font-bold transition flex items-center space-x-1 cursor-pointer">
+                              <ImageIcon className="h-3.5 w-3.5" />
+                              <span>Scan QR Image</span>
+                              <input type="file" accept="image/*" onChange={handleQrImageUpload} className="sr-only" />
+                            </label>
+                          </div>
+                          <span className="text-[11px] text-stone-400">Dynamic Security</span>
+                        </div>
+
+                        {showManualInput && (
+                          <div className="p-4 rounded-2xl bg-stone-50 border border-stone-200 space-y-3">
+                            <label className="block text-xs font-bold text-stone-700">
+                              Paste Scanned Attendance Code:
+                            </label>
+                            <div className="flex space-x-2">
+                              <input
+                                type="text"
+                                value={manualToken}
+                                onChange={(e) => setManualToken(e.target.value)}
+                                placeholder="eyJhbGciOiJIUzI1NiIsInR5cCI6..."
+                                className="flex-1 px-3 py-2 rounded-xl bg-white border border-stone-200 text-xs font-mono text-stone-900 focus:outline-none focus:border-stone-900"
+                              />
+                              <button
+                                type="button"
+                                onClick={() => handleProcessToken(manualToken)}
+                                disabled={!manualToken || isVerifying}
+                                className="px-4 py-2 rounded-xl bg-stone-900 text-white font-bold text-xs disabled:opacity-40"
+                              >
+                                Verify
+                              </button>
+                            </div>
+                          </div>
+                        )}
+                      </motion.div>
+          )}
+                    </AnimatePresence>
+
+                    {/* Security Help Footer */}
+                    <div className="text-center text-[11px] text-stone-400 space-y-1">
+                      <p>🔒 Secure Attendance System • Real-Time Classroom QR Check-in</p>
+                      <p>QR codes refresh dynamically. Static screenshots will fail verification.</p>
                     </div>
                   </div>
-                )}
-              </div>
-
-              {/* Systematic Validation Notice */}
-              <div className="rounded-2xl bg-stone-50 border border-stone-200/80 p-4 space-y-2 text-xs">
-                <div className="flex items-center space-x-2 text-stone-900 font-bold">
-                  <ShieldCheck className="h-4 w-4 text-emerald-600" />
-                  <span>Classroom Verification:</span>
-                </div>
-                <p className="text-stone-500 leading-relaxed text-[11px]">
-                  Attendance is verified against your registered department (<strong className="text-stone-800">{studentInfo.branch || 'Branch'}</strong>), Semester (<strong className="text-stone-800">{studentInfo.semester}</strong>), and Section (<strong className="text-stone-800">{studentInfo.section}</strong>). Scanning lectures outside your section will be rejected.
-                </p>
-              </div>
-
-              {/* Optional Manual Token Section */}
-              <div className="pt-2 border-t border-stone-100 flex items-center justify-between text-xs">
-                <button
-                  type="button"
-                  onClick={() => setShowManualInput(!showManualInput)}
-                  className="text-stone-500 hover:text-stone-900 font-bold transition flex items-center space-x-1"
-                >
-                  <QrCode className="h-3.5 w-3.5" />
-                  <span>{showManualInput ? 'Hide Manual Input' : 'Enter QR Code Manually'}</span>
-                </button>
-                <span className="text-[11px] text-stone-400">Dynamic Security</span>
-              </div>
-
-              {showManualInput && (
-                <div className="p-4 rounded-2xl bg-stone-50 border border-stone-200 space-y-3">
-                  <label className="block text-xs font-bold text-stone-700">
-                    Paste Scanned Attendance Code:
-                  </label>
-                  <div className="flex space-x-2">
-                    <input
-                      type="text"
-                      value={manualToken}
-                      onChange={(e) => setManualToken(e.target.value)}
-                      placeholder="eyJhbGciOiJIUzI1NiIsInR5cCI6..."
-                      className="flex-1 px-3 py-2 rounded-xl bg-white border border-stone-200 text-xs font-mono text-stone-900 focus:outline-none focus:border-stone-900"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => handleProcessToken(manualToken)}
-                      disabled={!manualToken || isVerifying}
-                      className="px-4 py-2 rounded-xl bg-stone-900 text-white font-bold text-xs disabled:opacity-40"
-                    >
-                      Verify
-                    </button>
-                  </div>
-                </div>
-              )}
-            </motion.div>
-          )}
-        </AnimatePresence>
-
-        {/* Security Help Footer */}
-        <div className="text-center text-[11px] text-stone-400 space-y-1">
-          <p>🔒 Secure Attendance System • Real-Time Classroom QR Check-in</p>
-          <p>QR codes refresh dynamically. Static screenshots will fail verification.</p>
-        </div>
-      </div>
     </AppleDeluxeShell>
-  );
+              );
 }

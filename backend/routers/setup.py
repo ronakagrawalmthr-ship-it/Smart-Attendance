@@ -1,13 +1,14 @@
 from fastapi import APIRouter, Depends, HTTPException, status, Request
+from fastapi.responses import JSONResponse
 from sqlalchemy.orm import Session
-from pydantic import BaseModel, EmailStr
+from pydantic import BaseModel
 from datetime import datetime, timedelta, timezone
-from typing import Optional
 import logging
 import secrets
-import time
+import uuid
 import os
-from jose import jwt, JWTError
+import jwt
+from jwt import InvalidTokenError as JWTError
 
 logger = logging.getLogger("smart_attendance.setup")
 
@@ -118,7 +119,6 @@ def send_setup_otp(request: Request, payload: SendOtpRequest, db: Session = Depe
 
     # Generate 6-digit cryptographically secure OTP
     otp_code = str(secrets.randbelow(900000) + 100000)
-    expires_at = time.time() + 600  # 10 minutes
 
     now_dt = now_ist_naive()
     expires_at_dt = now_dt + timedelta(minutes=10)
@@ -127,7 +127,7 @@ def send_setup_otp(request: Request, payload: SendOtpRequest, db: Session = Depe
     db.query(models.EmailVerificationOTP).filter(
         models.EmailVerificationOTP.email == email_clean,
         models.EmailVerificationOTP.purpose == "setup",
-        models.EmailVerificationOTP.is_verified == False
+        models.EmailVerificationOTP.is_verified == False  # noqa: E712
     ).delete()
 
     otp_record = models.EmailVerificationOTP(
@@ -148,6 +148,10 @@ def send_setup_otp(request: Request, payload: SendOtpRequest, db: Session = Depe
             email_clean, otp_code, inst_name,
         )
 
+    import html as _html
+    safe_admin_name = _html.escape(admin_name)
+    safe_inst_name = _html.escape(inst_name)
+
     # Send via Resend Email service if configured
     email_dispatched = False
     dispatch_error = None
@@ -158,8 +162,8 @@ def send_setup_otp(request: Request, payload: SendOtpRequest, db: Session = Depe
         </div>
         <h2 style="color: #0F172A; font-size: 20px; margin-top: 0;">Verify Master Administrator Email</h2>
         <p style="color: #475569; font-size: 14px; line-height: 1.6;">
-            Hello <b>{admin_name}</b>,<br>
-            You are initializing the Smart Attendance & Biometric Governance Platform for <b>{inst_name}</b>.
+            Hello <b>{safe_admin_name}</b>,<br>
+            You are initializing the Smart Attendance & Biometric Governance Platform for <b>{safe_inst_name}</b>.
             Use the one-time security verification code below to authorize your account:
         </p>
         <div style="text-align: center; margin: 28px 0;">
@@ -209,7 +213,7 @@ def verify_setup_otp(request: Request, payload: VerifyOtpRequest, db: Session = 
     otp_record = db.query(models.EmailVerificationOTP).filter(
         models.EmailVerificationOTP.email == email_clean,
         models.EmailVerificationOTP.purpose == "setup",
-        models.EmailVerificationOTP.is_verified == False,
+        models.EmailVerificationOTP.is_verified == False,  # noqa: E712
         models.EmailVerificationOTP.expires_at >= now_dt
     ).order_by(models.EmailVerificationOTP.id.desc()).first()
 
@@ -220,20 +224,36 @@ def verify_setup_otp(request: Request, payload: VerifyOtpRequest, db: Session = 
         )
 
     if payload.otp.strip() != otp_record.otp_code.strip():
+        # Brute-force protection: track failed guesses per pending OTP via sub_batch counter
+        try:
+            fails = int(otp_record.sub_batch) if (otp_record.sub_batch and otp_record.sub_batch.isdigit()) else 0
+        except Exception:
+            fails = 0
+        fails += 1
+        if fails >= 5:
+            otp_record.is_verified = True  # Burn OTP after 5 wrong guesses
+            db.commit()
+            raise HTTPException(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                detail="Too many invalid OTP attempts. Please request a fresh verification code."
+            )
+        otp_record.sub_batch = str(fails)
+        db.commit()
         raise HTTPException(
             status_code=400,
             detail="Invalid verification code. Please check your inbox and try again."
         )
 
-    # Mark OTP as verified
+    # Mark OTP as verified (single-use)
     otp_record.is_verified = True
     db.commit()
 
-    # Issue single-use setup session token (valid 15 mins)
+    # Issue single-use setup session token with JTI (valid 15 mins)
     setup_token = jwt.encode(
         {
             "sub": email_clean,
             "type": "setup_session",
+            "jti": str(uuid.uuid4()),
             "name": email_clean.split("@")[0],
             "exp": datetime.now(timezone.utc) + timedelta(minutes=15)
         },
@@ -248,21 +268,25 @@ def verify_setup_otp(request: Request, payload: VerifyOtpRequest, db: Session = 
     }
 
 @router.post("/complete")
-def complete_institution_setup(payload: CompleteSetupRequest, db: Session = Depends(database.get_db)):
+@limiter.limit("5/minute")
+def complete_institution_setup(request: Request, payload: CompleteSetupRequest, db: Session = Depends(database.get_db)):
     if is_system_already_initialized(db):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="System is already initialized and permanently locked. Setup cannot be re-executed."
         )
-    # 1. Validate setup token
+    # 1. Validate single-use setup token
     try:
         token_payload = jwt.decode(payload.setup_token, security.SECRET_KEY, algorithms=[security.ALGORITHM])
         if token_payload.get("type") != "setup_session":
             raise HTTPException(status_code=401, detail="Invalid setup token authorization.")
         if token_payload.get("sub") != payload.admin_email.strip().lower():
             raise HTTPException(status_code=401, detail="Setup token email mismatch.")
+        tok_jti = token_payload.get("jti")
+        if tok_jti and db.query(models.RevokedToken.id).filter(models.RevokedToken.jti == str(tok_jti)).first():
+            raise HTTPException(status_code=401, detail="Setup token has already been consumed.")
     except JWTError:
-        raise HTTPException(status_code=401, detail="Setup token expired or corrupted. Please re-verify email.")
+        raise HTTPException(status_code=401, detail="Setup token expired or corrupted. Please re-verify email.") from None
 
     # 2. Validate password strength
     pwd = payload.password.strip()
@@ -272,20 +296,41 @@ def complete_institution_setup(payload: CompleteSetupRequest, db: Session = Depe
     email_clean = payload.admin_email.strip().lower()
     inst_name = payload.institution_name.strip()
 
-    # 3. Create or update Super Admin user with bcrypt
-    admin_user = db.query(models.User).filter(models.User.email == email_clean).first()
-    if not admin_user:
-        admin_user = models.User(
-            email=email_clean,
-            hashed_password=security.get_password_hash(pwd),
-            role=models.RoleEnum.admin,
-            is_active=True
+    # 3. Race-safe atomic setup: re-check admin existence and burn setup token JTI in one transaction
+    if tok_jti:
+        db.add(models.RevokedToken(jti=str(tok_jti), user_id=None, expires_at=now_ist_naive() + timedelta(hours=1)))
+    # Atomic claim via primary-key insert: a concurrent completion loses here
+    # even if its admin-existence read raced ahead of the winner's commit.
+    try:
+        db.add(models.SystemSetting(key="setup_claim", value=email_clean))
+        db.flush()
+    except Exception:
+        db.rollback()
+        raise HTTPException(status_code=403, detail="System setup has already been claimed.") from None
+    if db.query(models.User).filter(models.User.role == models.RoleEnum.admin).first():
+        db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="System is already initialized and permanently locked."
         )
-        db.add(admin_user)
-    else:
-        admin_user.hashed_password = security.get_password_hash(pwd)
-        admin_user.role = models.RoleEnum.admin
-        admin_user.is_active = True
+
+    existing_user = db.query(models.User).filter(models.User.email == email_clean).first()
+    if existing_user:
+        db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="An existing user already owns this email."
+        )
+
+    admin_user = models.User(
+        email=email_clean,
+        hashed_password=security.get_password_hash(pwd),
+        role=models.RoleEnum.admin,
+        is_active=True,
+        is_verified=True,
+    )
+    db.add(admin_user)
+    db.flush()
 
     # 4. Save Institution settings in SystemSetting
     def set_system_key(k: str, v: str):
@@ -301,26 +346,44 @@ def complete_institution_setup(payload: CompleteSetupRequest, db: Session = Depe
     set_system_key("admin_email", email_clean)
     set_system_key("setup_timestamp", now_ist_naive().isoformat())
 
-    db.commit()
-    db.refresh(admin_user)
-
-    # Invalidate OTP record
-    # Invalidate setup OTP records in DB
+    # Consume setup OTP records in the same atomic transaction
     db.query(models.EmailVerificationOTP).filter(
         models.EmailVerificationOTP.email == email_clean,
         models.EmailVerificationOTP.purpose == "setup"
     ).delete()
-    db.commit()
 
-    # Generate persistent admin access token
-    access_token = security.create_access_token(
-        data={"sub": admin_user.email, "role": admin_user.role.value}
+    try:
+        db.commit()
+    except Exception:
+        db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Concurrent setup conflict detected. Please verify system status."
+        ) from None
+    db.refresh(admin_user)
+
+    # Generate persistent admin access + refresh tokens with id claim
+    access_token, refresh_token = security.create_token_pair(
+        {"sub": admin_user.email, "role": admin_user.role.value, "id": admin_user.id}
     )
 
-    return {
+    response = JSONResponse({
         "success": True,
         "message": f"Super Admin for {inst_name} successfully configured and secured.",
         "access_token": access_token,
+        "refresh_token": refresh_token,
+        "token_type": "bearer",
         "institution_name": inst_name,
         "admin_email": admin_user.email
-    }
+    })
+    _is_local = os.getenv("ENVIRONMENT", "production").lower() in ("development", "dev", "local", "test")
+    response.set_cookie(
+        key="refresh_token",
+        value=refresh_token,
+        httponly=True,
+        secure=not _is_local,
+        samesite="lax" if _is_local else "none",
+        path="/",
+        max_age=security.REFRESH_TOKEN_EXPIRE_DAYS * 24 * 3600,
+    )
+    return response

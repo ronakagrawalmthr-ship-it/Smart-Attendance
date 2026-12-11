@@ -3,22 +3,22 @@
 import AppleSelect from '@/components/AppleSelect';
 import React, { useState, useRef } from 'react';
 import Link from 'next/link';
-import { Camera, Upload, User, CheckCircle2, AlertCircle, RefreshCw, ScanFace, ArrowRight, ShieldCheck, Building2, BookOpen, LogIn } from 'lucide-react';
+import { Camera, Upload, Image as ImageIcon, RotateCcw, User, CheckCircle2, AlertCircle, RefreshCw, ScanFace, ArrowRight, ShieldCheck, Building2, BookOpen, LogIn } from 'lucide-react';
 import { motion } from 'framer-motion';
 import { API_BASE_URL } from '@/lib/api';
 import AppleDeluxeShell from '@/components/AppleDeluxeShell';
 
 export default function StudentEnrollment() {
-  const [formData, setFormData] = useState({
-    fullName: '',
-    rollNumber: '',
+  const [formData, setFormData] = useState(() => ({
+    fullName: (typeof window !== 'undefined' && localStorage.getItem('student_name')) || '',
+    rollNumber: (typeof window !== 'undefined' && localStorage.getItem('student_roll')) || '',
     email: '',
     password: '',
     confirmPassword: '',
     branch: '',
     semester: '1',
     section: 'A',
-  });
+  }));
 
   const [capturedImage, setCapturedImage] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
@@ -38,18 +38,6 @@ export default function StudentEnrollment() {
   const [isCustomSection, setIsCustomSection] = useState(false);
 
   React.useEffect(() => {
-    if (typeof window !== 'undefined') {
-      const sName = localStorage.getItem('student_name');
-      const sRoll = localStorage.getItem('student_roll');
-      if (sName || sRoll) {
-        setFormData(prev => ({
-          ...prev,
-          fullName: sName || prev.fullName,
-          rollNumber: sRoll || prev.rollNumber
-        }));
-      }
-    }
-
     fetch(`${API_BASE_URL}/attendance/departments-meta`)
       .then(res => res.ok ? res.json() : null)
       .then(data => {
@@ -75,51 +63,91 @@ export default function StudentEnrollment() {
       .catch(() => { });
   }, []);
 
-  // Dynamically adapt valid semesters and sections to the student's chosen department
-  React.useEffect(() => {
-    if (!formData.branch) return;
-    const branchKey = formData.branch.trim().toLowerCase();
-    const bp =
-      branchPrograms[formData.branch] ||
-      Object.entries(branchPrograms).find(([k]) => k.trim().toLowerCase() === branchKey)?.[1];
-    let sems: number[] = [];
-    if (bp && Array.isArray(bp.semesters) && bp.semesters.length > 0) {
-      sems = bp.semesters;
-    } else {
-      const lower = formData.branch.toLowerCase();
-      if (lower.includes('mbbs') || lower.includes('b.arch') || lower.includes('ballb') || lower.includes('5 year')) {
-        sems = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
-      } else if (lower.includes('bba') || lower.includes('bca') || lower.includes('b.sc') || lower.includes('b.com') || lower.includes('diploma')) {
-        sems = [1, 2, 3, 4, 5, 6];
-      } else if (lower.includes('mba') || lower.includes('m.tech') || lower.includes('mca') || lower.includes('m.sc') || lower.includes('m.com')) {
-        sems = [1, 2, 3, 4];
+  // Dynamically adapt valid semesters and sections to the student's chosen department (adjust during render)
+  const [prevEnrollVars, setPrevEnrollVars] = useState({ branch: formData.branch, programs: branchPrograms, custom: isCustomSection });
+  if (formData.branch !== prevEnrollVars.branch || branchPrograms !== prevEnrollVars.programs || isCustomSection !== prevEnrollVars.custom) {
+    setPrevEnrollVars({ branch: formData.branch, programs: branchPrograms, custom: isCustomSection });
+    if (formData.branch) {
+      const branchKey = formData.branch.trim().toLowerCase();
+      const bp =
+        branchPrograms[formData.branch] ||
+        Object.entries(branchPrograms).find(([k]) => k.trim().toLowerCase() === branchKey)?.[1];
+      let sems: number[] = [];
+      if (bp && Array.isArray(bp.semesters) && bp.semesters.length > 0) {
+        sems = bp.semesters;
       } else {
-        sems = [1, 2, 3, 4, 5, 6, 7, 8];
+        const lower = formData.branch.toLowerCase();
+        if (lower.includes('mbbs') || lower.includes('b.arch') || lower.includes('ballb') || lower.includes('5 year')) {
+          sems = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
+        } else if (lower.includes('bba') || lower.includes('bca') || lower.includes('b.sc') || lower.includes('b.com') || lower.includes('diploma')) {
+          sems = [1, 2, 3, 4, 5, 6];
+        } else if (lower.includes('mba') || lower.includes('m.tech') || lower.includes('mca') || lower.includes('m.sc') || lower.includes('m.com')) {
+          sems = [1, 2, 3, 4];
+        } else {
+          sems = [1, 2, 3, 4, 5, 6, 7, 8];
+        }
+      }
+      setAvailableSemesters(sems);
+      if (!sems.includes(Number(formData.semester))) {
+        setFormData(prev => ({ ...prev, semester: String(sems[0] || 1) }));
+      }
+
+      // Dynamically adapt sections from Admin department config first (fallback only if unconfigured)
+      let secs: string[] = [];
+      if (bp && Array.isArray(bp.sections) && bp.sections.length > 0) {
+        secs = bp.sections;
+      } else if (availableSections.length > 0) {
+        secs = availableSections;
+      } else {
+        secs = ['A', 'B', 'C'];
+      }
+      setAvailableSections(secs);
+      if (!isCustomSection && !secs.includes(formData.section)) {
+        setFormData(prev => ({ ...prev, section: secs[0] || 'A' }));
       }
     }
-    setAvailableSemesters(sems);
-    if (!sems.includes(Number(formData.semester))) {
-      setFormData(prev => ({ ...prev, semester: String(sems[0] || 1) }));
-    }
-
-    // Dynamically adapt sections from Admin department config first (fallback only if unconfigured)
-    let secs: string[] = [];
-    if (bp && Array.isArray(bp.sections) && bp.sections.length > 0) {
-      secs = bp.sections;
-    } else if (availableSections.length > 0) {
-      secs = availableSections;
-    } else {
-      secs = ['A', 'B', 'C'];
-    }
-    setAvailableSections(secs);
-    if (!isCustomSection && !secs.includes(formData.section)) {
-      setFormData(prev => ({ ...prev, section: secs[0] || 'A' }));
-    }
-  }, [formData.branch, branchPrograms, isCustomSection]);
+  }
 
   const videoRef = useRef<HTMLVideoElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const [streamActive, setStreamActive] = useState(false);
+  const [cameraFacing, setCameraFacing] = useState<'user' | 'environment'>('user');
+  const [liveQuality, setLiveQuality] = useState<{ label: string; tone: 'emerald' | 'amber' | 'rose' } | null>(null);
+
+  React.useEffect(() => {
+    if (!streamActive || capturedImage) {
+      return;
+    }
+    const probeCanvas = document.createElement('canvas');
+    probeCanvas.width = 64;
+    probeCanvas.height = 48;
+    const probeCtx = probeCanvas.getContext('2d', { willReadFrequently: true });
+    const id = window.setInterval(() => {
+      const vid = videoRef.current;
+      if (!vid || !probeCtx || vid.videoWidth < 60 || vid.videoHeight < 60) return;
+      try {
+        probeCtx.drawImage(vid, 0, 0, 64, 48);
+        const { data } = probeCtx.getImageData(12, 8, 40, 32);
+        let sum = 0;
+        let brightPx = 0;
+        const n = data.length / 4;
+        for (let i = 0; i < data.length; i += 4) {
+          const luma = 0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2];
+          sum += luma;
+          if (luma >= 245) brightPx++;
+        }
+        const meanLuma = sum / n;
+        if (meanLuma < 45) {
+          setLiveQuality({ label: 'Low Light — Move to Brighter Area', tone: 'amber' });
+        } else if (meanLuma > 230 || brightPx / n > 0.35) {
+          setLiveQuality({ label: 'Direct Glare — Soften Backlight', tone: 'rose' });
+        } else {
+          setLiveQuality({ label: 'Lighting Optimal • Align Face', tone: 'emerald' });
+        }
+      } catch { }
+    }, 650);
+    return () => window.clearInterval(id);
+  }, [streamActive, capturedImage]);
 
   const handleInputChange = (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement>) => {
     setFormData({ ...formData, [e.target.name]: e.target.value });
@@ -139,44 +167,115 @@ export default function StudentEnrollment() {
     };
   }, []);
 
-  const startCamera = async () => {
+  const stopCamera = () => {
+    if (videoRef.current && videoRef.current.srcObject) {
+      const stream = videoRef.current.srcObject as MediaStream;
+      stream.getTracks().forEach(track => track.stop());
+      videoRef.current.srcObject = null;
+    }
+    setStreamActive(false);
+  };
+
+  const startCamera = async (facingOverride?: 'user' | 'environment') => {
+    const targetFacing = facingOverride || cameraFacing;
+    stopCamera();
     if (typeof window !== 'undefined' && !window.isSecureContext) {
-      showEnrollError("Browser webcam requires HTTPS or localhost. Use 'Take / Upload Photo' below on HTTP LAN.");
+      showEnrollError("Browser webcam requires HTTPS or localhost. On HTTP LAN, tap 'Upload from Gallery' or 'Phone Camera' below.");
       return;
     }
     if (typeof navigator === 'undefined' || !navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-      showEnrollError("Live camera API unavailable in this browser. Use 'Take / Upload Photo' below.");
+      showEnrollError("Live camera API unavailable in this browser. Use 'Upload from Gallery' below.");
       return;
     }
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({
-        video: { width: { ideal: 640 }, height: { ideal: 480 }, facingMode: 'user' }
-      });
+      let stream: MediaStream;
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({
+          video: {
+            facingMode: { ideal: targetFacing },
+            width: { ideal: 1280, min: 640 },
+            height: { ideal: 720, min: 480 },
+          },
+          audio: false,
+        });
+      } catch {
+        stream = await navigator.mediaDevices.getUserMedia({ video: true, audio: false });
+      }
       if (videoRef.current) {
         videoRef.current.srcObject = stream;
+        await videoRef.current.play().catch(() => { });
         setStatus('idle');
         setErrorMessage(null);
         setStreamActive(true);
       }
     } catch (err) {
       console.error("Camera access error:", err);
-      showEnrollError("Could not access camera. Please grant camera permission or use 'Take / Upload Photo' below.");
+      showEnrollError("Could not access live camera. Grant permission or use 'Upload from Gallery' / 'Phone Camera' below.");
     }
   };
 
-  const handleSelfieUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const toggleCameraFacing = () => {
+    const nextFacing = cameraFacing === 'user' ? 'environment' : 'user';
+    setCameraFacing(nextFacing);
+    if (streamActive) {
+      startCamera(nextFacing);
+    }
+  };
+
+  const normalizePhotoFile = (file: File): Promise<string> => {
+    return new Promise((resolve, reject) => {
+      const objUrl = URL.createObjectURL(file);
+      const img = new window.Image();
+      img.onload = () => {
+        try {
+          const maxEdge = 1280;
+          const natW = img.naturalWidth || img.width || 640;
+          const natH = img.naturalHeight || img.height || 480;
+          const scale = Math.min(1, maxEdge / Math.max(natW, natH));
+          const targetW = Math.max(120, Math.round(natW * scale));
+          const targetH = Math.max(120, Math.round(natH * scale));
+          const cvs = document.createElement('canvas');
+          cvs.width = targetW;
+          cvs.height = targetH;
+          const ctx = cvs.getContext('2d');
+          if (!ctx) throw new Error('Canvas unavailable');
+          ctx.fillStyle = '#ffffff';
+          ctx.fillRect(0, 0, targetW, targetH);
+          ctx.drawImage(img, 0, 0, targetW, targetH);
+          URL.revokeObjectURL(objUrl);
+          resolve(cvs.toDataURL('image/jpeg', 0.92));
+        } catch (err) {
+          URL.revokeObjectURL(objUrl);
+          reject(err);
+        }
+      };
+      img.onerror = () => {
+        URL.revokeObjectURL(objUrl);
+        const reader = new FileReader();
+        reader.onload = () => {
+          if (typeof reader.result === 'string') resolve(reader.result);
+          else reject(new Error('Could not read image file'));
+        };
+        reader.onerror = () => reject(new Error('Failed to read selected photo'));
+        reader.readAsDataURL(file);
+      };
+      img.src = objUrl;
+    });
+  };
+
+  const handleSelfieUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
+    e.target.value = '';
     if (!file) return;
-    const reader = new FileReader();
-    reader.onload = () => {
-      if (typeof reader.result === 'string') {
-        setCapturedImage(reader.result);
-        stopCamera();
-        setStatus('idle');
-        setErrorMessage(null);
-      }
-    };
-    reader.readAsDataURL(file);
+    try {
+      const normalizedDataUrl = await normalizePhotoFile(file);
+      setCapturedImage(normalizedDataUrl);
+      stopCamera();
+      setStatus('idle');
+      setErrorMessage(null);
+    } catch {
+      showEnrollError("Could not decode selected photo. Please choose a clear JPG or PNG image.");
+    }
   };
 
   const capturePhoto = () => {
@@ -190,24 +289,20 @@ export default function StudentEnrollment() {
         canvasRef.current.width = videoRef.current.videoWidth;
         canvasRef.current.height = videoRef.current.videoHeight;
         context.drawImage(videoRef.current, 0, 0);
-        const imageData = canvasRef.current.toDataURL('image/jpeg', 0.9);
+        const imageData = canvasRef.current.toDataURL('image/jpeg', 0.92);
         setCapturedImage(imageData);
         stopCamera();
       }
     }
   };
 
-  const stopCamera = () => {
-    if (videoRef.current && videoRef.current.srcObject) {
-      const stream = videoRef.current.srcObject as MediaStream;
-      stream.getTracks().forEach(track => track.stop());
-      setStreamActive(false);
-    }
-  };
-
   const resetCapture = () => {
     setCapturedImage(null);
-    startCamera();
+    setStatus('idle');
+    setErrorMessage(null);
+    if (typeof window !== 'undefined' && window.isSecureContext && typeof navigator !== 'undefined' && typeof navigator.mediaDevices?.getUserMedia === 'function') {
+      startCamera();
+    }
   };
 
   const handleSendOtp = async () => {
@@ -229,13 +324,13 @@ export default function StudentEnrollment() {
       if (!res.ok || (data.delivery_status && data.delivery_status !== 'sent' && !data.otp)) {
         setOtpSent(false);
         setOtpMessage(null);
-        throw new Error(data.detail || data.error || data.message || "Email OTP could not be delivered. Leave Email blank to enroll with Roll No. & Password, or ask admin to configure SMTP.");
+        throw new Error(data.detail || data.error || data.message || "Email OTP could not be delivered. Please contact admin to verify SMTP/email configuration.");
       }
       setOtpSent(true);
       if (data.otp) setOtp(data.otp);
       setOtpMessage(`${data.message || `Verification code sent to ${formData.email}.`} Check your Inbox or Spam/Promotions folder.`);
-    } catch (err: any) {
-      showEnrollError(err.message || "Failed to send OTP.");
+    } catch (err) {
+      showEnrollError((err as Error).message || "Failed to send OTP.");
     } finally {
       setIsSendingOtp(false);
     }
@@ -253,8 +348,8 @@ export default function StudentEnrollment() {
     setErrorMessage(null);
     setIsDuplicate(false);
 
-    if (formData.email?.trim() && !otp.trim()) {
-      showEnrollError("Please request and enter the 6-digit email verification code (OTP) sent to your inbox.");
+    if (!formData.email?.trim() || !otp.trim()) {
+      showEnrollError("A valid email address and its 6-digit verification code (OTP) are required to complete enrollment.");
       setIsSubmitting(false);
       return;
     }
@@ -324,6 +419,7 @@ export default function StudentEnrollment() {
         if (loginPwd) {
           const loginRes = await fetch(`${API_BASE_URL}/api/auth/login`, {
             method: 'POST',
+            credentials: 'include',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ email: loginIdentifier, password: loginPwd })
           });
@@ -350,9 +446,9 @@ export default function StudentEnrollment() {
           }
         }));
       }
-    } catch (err: any) {
+    } catch (err) {
       setStatus('error');
-      setErrorMessage(err.message || 'Could not process your face photo. Please try again in good light.');
+      setErrorMessage((err as Error).message || 'Could not process your face photo. Please try again in good light.');
     } finally {
       setIsSubmitting(false);
     }
@@ -649,93 +745,133 @@ export default function StudentEnrollment() {
             </div>
 
             {/* Camera Viewfinder Column */}
-            <div className="rounded-3xl bg-white/80 border border-stone-200/80 p-8 backdrop-blur-xl space-y-6 shadow-sm">
-              <h2 className="text-base font-bold text-stone-900 flex items-center space-x-2">
-                <Camera className="h-4 w-4 text-stone-700" />
-                <span>Facial Biometric Viewport</span>
-              </h2>
-
-              <div className="relative aspect-video rounded-3xl bg-stone-900 overflow-hidden border border-stone-800 flex items-center justify-center">
-                {capturedImage ? (
-                  // eslint-disable-next-line @next/next/no-img-element
-                  <img src={capturedImage} alt="Captured" className="w-full h-full object-cover" />
-                ) : (
-                  <>
-                    <video
-                      ref={videoRef}
-                      autoPlay
-                      playsInline
-                      muted
-                      className={`w-full h-full object-cover ${streamActive ? 'block' : 'hidden'}`}
-                    />
-                    {!streamActive && (
-                      <div className="text-center p-6 space-y-3">
-                        <ScanFace className="h-10 w-10 text-stone-500 mx-auto" />
-                        <p className="text-xs text-stone-400">Camera is idle. Click below to start live stream.</p>
-                      </div>
-                    )}
-                    {streamActive && (
-                      <div className="absolute inset-0 pointer-events-none flex items-center justify-center">
-                        <div className="w-40 h-52 border-2 border-dashed border-emerald-400/90 rounded-[45px] animate-pulse" />
-                      </div>
-                    )}
-                  </>
-                )}
-              </div>
-
-              <canvas ref={canvasRef} className="hidden" />
-
-              <div className="flex flex-col sm:flex-row gap-2.5">
-                {!streamActive && !capturedImage && (
-                  <>
-                    <button
-                      type="button"
-                      onClick={startCamera}
-                      className="flex-1 py-2.5 px-4 rounded-2xl font-medium text-xs bg-stone-100 hover:bg-stone-200 text-stone-800 transition flex items-center justify-center space-x-2 border border-stone-200/80 shadow-xs cursor-pointer"
-                    >
-                      <Camera className="h-4 w-4" />
-                      <span>Start Camera</span>
-                    </button>
-                    <label className="flex-1 py-2.5 px-4 rounded-2xl font-medium text-xs bg-stone-900 hover:bg-stone-800 text-white transition flex items-center justify-center space-x-2 shadow-xs cursor-pointer">
-                      <Upload className="h-4 w-4" />
-                      <span>Take / Upload Photo</span>
-                      <input type="file" accept="image/*" capture="user" onChange={handleSelfieUpload} className="sr-only" />
-                    </label>
-                  </>
-                )}
-
+            <div className="rounded-3xl bg-white/80 border border-stone-200/80 p-5 sm:p-8 backdrop-blur-xl space-y-5 shadow-sm">
+              <div className="flex items-center justify-between gap-2">
+                <h2 className="text-base font-bold text-stone-900 flex items-center space-x-2">
+                  <Camera className="h-4 w-4 text-stone-700" />
+                  <span>Facial Biometric Viewport</span>
+                </h2>
                 {streamActive && (
                   <button
                     type="button"
-                    onClick={capturePhoto}
-                    className="w-full py-2.5 px-4 rounded-2xl font-medium text-xs bg-stone-900 hover:bg-stone-800 text-white shadow-sm transition flex items-center justify-center space-x-2"
+                    onClick={toggleCameraFacing}
+                    className="inline-flex items-center space-x-1.5 px-3 py-1.5 rounded-full bg-stone-100 hover:bg-stone-200 text-stone-800 text-[11px] font-bold border border-stone-200 transition cursor-pointer"
                   >
-                    <ScanFace className="h-4 w-4" />
-                    <span>Capture & Analyze Face</span>
-                  </button>
-                )}
-
-                {capturedImage && (
-                  <button
-                    type="button"
-                    onClick={resetCapture}
-                    className="w-full py-2.5 px-4 rounded-2xl font-medium text-xs bg-stone-100 hover:bg-stone-200 text-stone-800 transition flex items-center justify-center space-x-2 border border-stone-200/80 shadow-xs"
-                  >
-                    <RefreshCw className="h-4 w-4" />
-                    <span>Retake Photo</span>
+                    <RotateCcw className="h-3.5 w-3.5" />
+                    <span>Flip Cam</span>
                   </button>
                 )}
               </div>
 
-              <button
-                type="submit"
-                form="enroll-form"
-                disabled={isSubmitting || !capturedImage}
-                className="w-full py-3 px-4 rounded-2xl font-semibold text-xs bg-stone-900 hover:bg-stone-800 text-white shadow-sm transition duration-200 flex items-center justify-center space-x-2 disabled:opacity-50"
-              >
-                <ShieldCheck className="h-4 w-4" />
-                <span>{isSubmitting ? 'Verifying Liveness & Saving to Database...' : 'Register Directly into College Database'}</span>
-              </button>
+              <div className="landscape-cam-split">
+                <div className="landscape-cam-box relative aspect-[4/3] sm:aspect-video rounded-3xl bg-stone-900 overflow-hidden border border-stone-800 flex items-center justify-center">
+                  {capturedImage ? (
+                    // eslint-disable-next-line @next/next/no-img-element
+                    <img src={capturedImage} alt="Captured" className="w-full h-full object-cover" />
+                  ) : (
+                    <>
+                      <video
+                        ref={videoRef}
+                        autoPlay
+                        playsInline
+                        muted
+                        className={`w-full h-full object-cover ${cameraFacing === 'user' ? 'scale-x-[-1]' : ''} ${streamActive ? 'block' : 'hidden'}`}
+                      />
+                      {!streamActive && (
+                        <div className="text-center p-6 space-y-2.5">
+                          <ScanFace className="h-10 w-10 text-stone-500 mx-auto" />
+                          <p className="text-xs text-stone-400">Start live HD camera, or upload a clear well-lit photo from your gallery.</p>
+                        </div>
+                      )}
+                      {streamActive && (
+                        <>
+                          {liveQuality && (
+                            <div className={`absolute top-3 left-3 z-20 px-2.5 py-1 rounded-full text-[10px] font-bold backdrop-blur-md border ${liveQuality.tone === 'emerald'
+                              ? 'bg-emerald-950/75 text-emerald-300 border-emerald-400/40'
+                              : liveQuality.tone === 'amber'
+                                ? 'bg-amber-950/80 text-amber-300 border-amber-400/40'
+                                : 'bg-rose-950/80 text-rose-300 border-rose-400/40'
+                              }`}>
+                              {liveQuality.label}
+                            </div>
+                          )}
+                          <div className="absolute inset-0 pointer-events-none flex items-center justify-center">
+                            <div className="w-40 h-52 border-2 border-dashed border-emerald-400/90 rounded-[45px] animate-pulse" />
+                          </div>
+                        </>
+                      )}
+                    </>
+                  )}
+                </div>
+
+                <div className="space-y-2.5">
+                  <canvas ref={canvasRef} className="hidden" />
+
+                  <div className="flex flex-wrap gap-2">
+                    {!streamActive && !capturedImage && (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => startCamera()}
+                          className="flex-1 min-w-[125px] py-2.5 px-3.5 rounded-2xl font-bold text-xs bg-stone-900 hover:bg-stone-800 text-white transition flex items-center justify-center space-x-1.5 shadow-xs cursor-pointer"
+                        >
+                          <Camera className="h-4 w-4" />
+                          <span>Live Camera</span>
+                        </button>
+                        <label className="flex-1 min-w-[125px] py-2.5 px-3.5 rounded-2xl font-bold text-xs bg-stone-100 hover:bg-stone-200 text-stone-800 transition flex items-center justify-center space-x-1.5 border border-stone-200/80 shadow-xs cursor-pointer">
+                          <ImageIcon className="h-4 w-4" />
+                          <span>From Gallery</span>
+                          <input type="file" accept="image/*" onChange={handleSelfieUpload} className="sr-only" />
+                        </label>
+                        <label className="flex-1 min-w-[125px] py-2.5 px-3.5 rounded-2xl font-bold text-xs bg-stone-100 hover:bg-stone-200 text-stone-800 transition flex items-center justify-center space-x-1.5 border border-stone-200/80 shadow-xs cursor-pointer">
+                          <Upload className="h-4 w-4" />
+                          <span>Phone Camera</span>
+                          <input type="file" accept="image/*" capture="user" onChange={handleSelfieUpload} className="sr-only" />
+                        </label>
+                      </>
+                    )}
+
+                    {streamActive && (
+                      <>
+                        <button
+                          type="button"
+                          onClick={capturePhoto}
+                          className="flex-1 py-2.5 px-4 rounded-2xl font-bold text-xs bg-stone-900 hover:bg-stone-800 text-white shadow-sm transition flex items-center justify-center space-x-2 cursor-pointer"
+                        >
+                          <ScanFace className="h-4 w-4" />
+                          <span>Capture Photo</span>
+                        </button>
+                        <label className="py-2.5 px-3.5 rounded-2xl font-bold text-xs bg-stone-100 hover:bg-stone-200 text-stone-800 border border-stone-200 transition flex items-center justify-center space-x-1.5 cursor-pointer">
+                          <ImageIcon className="h-4 w-4" />
+                          <span>Gallery</span>
+                          <input type="file" accept="image/*" onChange={handleSelfieUpload} className="sr-only" />
+                        </label>
+                      </>
+                    )}
+
+                    {capturedImage && (
+                      <button
+                        type="button"
+                        onClick={resetCapture}
+                        className="w-full py-2.5 px-4 rounded-2xl font-bold text-xs bg-stone-100 hover:bg-stone-200 text-stone-800 transition flex items-center justify-center space-x-2 border border-stone-200/80 shadow-xs cursor-pointer"
+                      >
+                        <RefreshCw className="h-4 w-4" />
+                        <span>Retake / Pick Another Photo</span>
+                      </button>
+                    )}
+                  </div>
+
+                  <button
+                    type="submit"
+                    form="enroll-form"
+                    disabled={isSubmitting || !capturedImage}
+                    className="w-full py-3 px-4 rounded-2xl font-semibold text-xs bg-stone-900 hover:bg-stone-800 text-white shadow-sm transition duration-200 flex items-center justify-center space-x-2 disabled:opacity-50 cursor-pointer"
+                  >
+                    <ShieldCheck className="h-4 w-4" />
+                    <span>{isSubmitting ? 'Verifying Liveness & Saving to Database...' : 'Register Directly into College Database'}</span>
+                  </button>
+                </div>
+              </div>
             </div>
           </div>
         )}

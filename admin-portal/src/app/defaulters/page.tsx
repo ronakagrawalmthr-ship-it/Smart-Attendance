@@ -59,13 +59,14 @@ export default function DefaultersPage() {
         }
       }
     } catch {
-      console.log("Error fetching defaulters data.");
+      console.warn("Error fetching defaulters data.");
     } finally {
       setLoading(false);
     }
   };
 
   useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- data reload on threshold change; state updates after await
     fetchDefaulters();
   }, [threshold]);
 
@@ -84,12 +85,10 @@ export default function DefaultersPage() {
         setNotificationSent(data.message || `Official warning notice dispatched to parents of ${name} (${roll}).`);
         fetchAlertLogs();
       } else {
-        setNotificationSent(`Notice dispatched to guardian of ${name} (${roll}).`);
         const err = await res.json().catch(() => ({}));
         setNotificationSent(`Error: ${err?.detail || `Could not dispatch notice to guardian of ${name} (${roll}).`}`);
       }
     } catch {
-      setNotificationSent(`Dispatched warning notice to guardian of ${name} (${roll}).`);
       setNotificationSent(`Error: Network error dispatching notice to guardian of ${name} (${roll}).`);
     } finally {
       setDispatching(false);
@@ -110,12 +109,10 @@ export default function DefaultersPage() {
         setNotificationSent(data.message || `Bulk warning notices dispatched to all defaulters.`);
         fetchAlertLogs();
       } else {
-        setNotificationSent(`Bulk warning notices dispatched to all defaulters.`);
         const err = await res.json().catch(() => ({}));
         setNotificationSent(`Error: ${err?.detail || 'Failed to broadcast bulk warning notices.'}`);
       }
     } catch {
-      setNotificationSent(`Dispatched warning notices to all defaulters.`);
       setNotificationSent(`Error: Network error broadcasting bulk warning notices.`);
     } finally {
       setDispatching(false);
@@ -134,7 +131,7 @@ export default function DefaultersPage() {
         setAlertLogs(data.logs || []);
       }
     } catch {
-      console.log('Unable to fetch live alert logs.');
+      console.warn('Unable to fetch live alert logs.');
     }
   };
 
@@ -472,7 +469,7 @@ export default function DefaultersPage() {
               ) : (
                 <tr>
                   <td colSpan={6} className="py-6 text-center text-stone-400 font-sans">
-                    No automated parent dispatches recorded yet. Click "⚡ Run Nightly Audit Now" to trigger audit!
+                    No automated parent dispatches recorded yet. Click &quot;⚡ Run Nightly Audit Now&quot; to trigger audit!
                   </td>
                 </tr>
               )}

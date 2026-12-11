@@ -1,30 +1,31 @@
-from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, Form, status, Request
+from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, Form, Request
 from fastapi.responses import Response
 from sqlalchemy.orm import Session
 from sqlalchemy import or_, func, case
-from datetime import datetime, time as dtime, timedelta
+from datetime import datetime, timedelta
 from typing import Optional, List, Dict, Any, Tuple
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 import csv
 import io
 import json
 import math
 import os
 import re
-import urllib.request
-import urllib.error
-from jose import jwt, JWTError
 
 try:
     from .. import models, schemas, database, security
-    from .auth import get_current_user
+    from ..limiter import limiter
+    from .auth import get_current_user, get_current_user_optional
     from ..time_utils import today_ist_day_name, today_ist_str, today_ist_formatted, now_ist_naive, format_time_ist, to_ist
     from ..services.copilot_llm import invoke_chat_llm, get_helpify_provider_status
+    from ..services.recovery_vault import archive_to_vault
     from ..academic_config import branch_filter_clause, holiday_department_filter_clause, departments_match
 except (ImportError, ValueError):
-    import models, schemas, database, security
-    from routers.auth import get_current_user
+    import models, database
+    from limiter import limiter
+    from routers.auth import get_current_user_optional
     from services.copilot_llm import invoke_chat_llm, get_helpify_provider_status
+    from services.recovery_vault import archive_to_vault
     from academic_config import branch_filter_clause, holiday_department_filter_clause, departments_match
     try:
         from time_utils import today_ist_day_name, today_ist_str, today_ist_formatted, now_ist_naive, format_time_ist, to_ist
@@ -37,20 +38,6 @@ except (ImportError, ValueError):
         def now_ist_naive(): return datetime.now(_IST).replace(tzinfo=None)
         def format_time_ist(dt=None, fmt="%I:%M %p"): return (dt or now_ist_naive()).strftime(fmt)
         def to_ist(dt): return dt or now_ist_naive()
-
-def get_current_user_optional(request: Request, db: Session = Depends(database.get_db)) -> Optional[models.User]:
-    auth_header = request.headers.get("Authorization")
-    if not auth_header or not auth_header.startswith("Bearer "):
-        return None
-    token = auth_header.split(" ")[1]
-    try:
-        payload = jwt.decode(token, security.SECRET_KEY, algorithms=[security.ALGORITHM])
-        email = payload.get("sub")
-        if email:
-            return db.query(models.User).filter(models.User.email == email).first()
-    except Exception:
-        pass
-    return None
 
 router = APIRouter(
     prefix="/timetable",
@@ -91,12 +78,12 @@ class TimetableConfigPayload(BaseModel):
 
 class ChatMessage(BaseModel):
     role: str  # 'user' or 'model'
-    content: str
+    content: str = Field(..., max_length=2000)
 
 class AIChatRequest(BaseModel):
-    message: str
+    message: str = Field(..., min_length=1, max_length=2000)
     student_roll: Optional[str] = None
-    history: Optional[List[ChatMessage]] = []
+    history: Optional[List[ChatMessage]] = Field(default=[], max_length=20)
 
 def parse_time_str_to_minutes(t_str: str) -> Optional[int]:
     """Helper to convert '09:00 AM' or '14:30' into minutes from midnight."""
@@ -482,6 +469,76 @@ def get_today_timetable(
         "slots": items
     }
 
+def _validate_slot_conflicts(
+    db: Session,
+    branch: str,
+    semester: int,
+    section: str,
+    day_of_week: str,
+    start_time: str,
+    end_time: str,
+    teacher_id: Optional[int] = None,
+    room_number: Optional[str] = None,
+    sub_batch: Optional[str] = "All",
+    exclude_slot_id: Optional[int] = None,
+) -> None:
+    """Graph-coloring interval overlap check preventing section, faculty, or room double-booking."""
+    new_s = parse_time_str_to_minutes(start_time)
+    new_e = parse_time_str_to_minutes(end_time)
+    if new_s is None or new_e is None or new_e <= new_s:
+        return
+
+    day_slots = db.query(models.TimetableSlot).filter(
+        func.lower(models.TimetableSlot.day_of_week) == (day_of_week or "").strip().lower()
+    ).all()
+
+    new_sec = (section or "A").strip().upper()
+    new_sub = (sub_batch or "All").strip().lower()
+    clean_room = (room_number or "").strip().lower()
+    skip_room = clean_room in ("", "-", "na", "n/a", "tbd", "online", "virtual")
+
+    for existing in day_slots:
+        if exclude_slot_id and existing.id == exclude_slot_id:
+            continue
+        old_s = parse_time_str_to_minutes(existing.start_time)
+        old_e = parse_time_str_to_minutes(existing.end_time)
+        if old_s is None or old_e is None:
+            continue
+        if not (new_s < old_e and new_e > old_s):
+            continue
+
+        subj_lbl = existing.custom_subject_name or (existing.subject.name if existing.subject else "Lecture")
+
+        # 1. Faculty overlap check
+        if teacher_id and existing.teacher_id and int(teacher_id) == int(existing.teacher_id):
+            raise HTTPException(
+                status_code=409,
+                detail=f"Faculty clash: Selected teacher is already assigned to '{subj_lbl}' ({existing.branch} Sem {existing.semester}-{existing.section}) during {existing.start_time}-{existing.end_time}."
+            )
+
+        # 2. Room overlap check
+        old_room = (existing.room_number or "").strip().lower()
+        if not skip_room and old_room and old_room == clean_room:
+            raise HTTPException(
+                status_code=409,
+                detail=f"Room clash: Room '{existing.room_number}' is already booked for '{subj_lbl}' ({existing.branch} Sem {existing.semester}-{existing.section}) during {existing.start_time}-{existing.end_time}."
+            )
+
+        # 3. Same class cohort overlap check
+        old_sec = (existing.section or "A").strip().upper()
+        old_sub = (getattr(existing, "sub_batch", None) or "All").strip().lower()
+        if (
+            departments_match(branch, existing.branch, db=db)
+            and int(existing.semester or 0) == int(semester or 0)
+            and old_sec == new_sec
+            and (new_sub == "all" or old_sub == "all" or new_sub == old_sub)
+        ):
+            raise HTTPException(
+                status_code=409,
+                detail=f"Class schedule clash: {branch} Sem {semester}-{new_sec} already has '{subj_lbl}' during {existing.start_time}-{existing.end_time}."
+            )
+
+
 @router.post("/slot")
 def create_or_update_slot(
     payload: SlotCreateRequest,
@@ -507,6 +564,19 @@ def create_or_update_slot(
         default_lecture_minutes=int(cfg.get("default_lecture_minutes", 60)),
         default_lab_minutes=int(cfg.get("default_lab_minutes", 120)),
         default_tutorial_minutes=int(cfg.get("default_tutorial_minutes", 60)),
+    )
+
+    _validate_slot_conflicts(
+        db=db,
+        branch=payload.branch,
+        semester=payload.semester,
+        section=payload.section,
+        day_of_week=payload.day_of_week,
+        start_time=payload.start_time,
+        end_time=resolved_end,
+        teacher_id=payload.teacher_id,
+        room_number=payload.room_number,
+        sub_batch=payload.sub_batch,
     )
 
     slot = models.TimetableSlot(
@@ -564,6 +634,20 @@ def update_existing_slot(
         default_tutorial_minutes=int(cfg.get("default_tutorial_minutes", 60)),
     )
 
+    _validate_slot_conflicts(
+        db=db,
+        branch=payload.branch,
+        semester=payload.semester,
+        section=payload.section,
+        day_of_week=payload.day_of_week,
+        start_time=payload.start_time,
+        end_time=resolved_end,
+        teacher_id=payload.teacher_id,
+        room_number=payload.room_number,
+        sub_batch=payload.sub_batch,
+        exclude_slot_id=slot.id,
+    )
+
     slot.branch = payload.branch
     slot.semester = payload.semester
     slot.section = payload.section.upper()
@@ -604,9 +688,44 @@ def delete_slot(
         raise HTTPException(status_code=404, detail="Slot not found.")
     _enforce_hod_timetable_scope(current_user, slot.branch, db)
 
+    subj_label = slot.custom_subject_name or (slot.subject.name if slot.subject else "Class Slot")
+    vault_entry = archive_to_vault(
+        db,
+        entity_type="timetable_slot",
+        entity_id=slot.id,
+        title=f"{slot.day_of_week} • {slot.start_time} • {subj_label}",
+        subtitle=f"{slot.branch} • Sem {slot.semester} Sec {slot.section} • Room {slot.room_number or 'LH-101'}",
+        department=slot.branch,
+        payload={
+            "branch": slot.branch,
+            "semester": slot.semester,
+            "section": slot.section,
+            "day_of_week": slot.day_of_week,
+            "slot_index": slot.slot_index,
+            "start_time": slot.start_time,
+            "end_time": slot.end_time,
+            "duration_minutes": slot.duration_minutes,
+            "credit_weight": slot.credit_weight,
+            "subject_id": slot.subject_id,
+            "custom_subject_name": slot.custom_subject_name,
+            "teacher_id": slot.teacher_id,
+            "custom_teacher_name": slot.custom_teacher_name,
+            "room_number": slot.room_number,
+            "session_type": slot.session_type,
+            "sub_batch": slot.sub_batch,
+            "created_at": slot.created_at.isoformat() if slot.created_at else None,
+        },
+        current_user=current_user,
+    )
+
     db.delete(slot)
     db.commit()
-    return {"success": True, "message": "Slot deleted successfully."}
+    return {
+        "success": True,
+        "trash_id": vault_entry.id,
+        "expires_in_days": 7,
+        "message": "Slot moved to 7-day Recovery Bin.",
+    }
 
 # ==============================================================================
 # 1B. LECTURE DURATION & BELL SCHEDULE POLICY
@@ -636,7 +755,9 @@ def update_timetable_config(
         raise HTTPException(status_code=401, detail="Authentication required.")
     if current_user.role not in [models.RoleEnum.hod, models.RoleEnum.admin]:
         raise HTTPException(status_code=403, detail="HOD or Admin permission required.")
-    if payload.branch and payload.branch.strip().lower() not in ("default", "all"):
+    if current_user.role != models.RoleEnum.admin:
+        if not payload.branch or payload.branch.strip().lower() in ("default", "all"):
+            raise HTTPException(status_code=403, detail="Only College Admin can modify global timetable defaults.")
         _enforce_hod_timetable_scope(current_user, payload.branch, db)
 
     if not (10 <= payload.default_lecture_minutes <= 360):
@@ -782,7 +903,7 @@ async def upload_bulk_timetable_csv(
         try:
             decoded = content.decode("latin-1")
         except Exception:
-            raise HTTPException(status_code=400, detail="Could not decode CSV file. Please upload a valid UTF-8 CSV.")
+            raise HTTPException(status_code=400, detail="Could not decode CSV file. Please upload a valid UTF-8 CSV.") from None
     reader = csv.DictReader(io.StringIO(decoded))
 
     cfg = _load_timetable_config(db, branch)
@@ -828,6 +949,19 @@ async def upload_bulk_timetable_csv(
             .first()
         )
 
+        _validate_slot_conflicts(
+            db=db,
+            branch=branch,
+            semester=semester,
+            section=section,
+            day_of_week=day,
+            start_time=start_t,
+            end_time=resolved_end,
+            teacher_id=None,
+            room_number=room,
+            sub_batch=sub_batch,
+        )
+
         slot = models.TimetableSlot(
             branch=branch,
             semester=semester,
@@ -846,6 +980,7 @@ async def upload_bulk_timetable_csv(
             sub_batch=sub_batch
         )
         db.add(slot)
+        db.flush()
         imported_count += 1
 
     db.commit()
@@ -1215,6 +1350,23 @@ def _try_universal_offline_reply(
             formatted = int(val) if val.is_integer() else round(val, 4)
             return (f"**Result:** `{math_match.group(1).strip()}` = **{formatted}**", src)
 
+    # Built-in Study / CS / Formula Quick Knowledge (when external LLM is offline)
+    study_topics = [
+        (("quadratic", "sridharacharya", "roots of equation"),
+         "### Quadratic Equation Formula\n\nFor `ax² + bx + c = 0` (`a ≠ 0`):\n- **Roots:** `x = (-b ± √(b² - 4ac)) / (2a)`\n- **Discriminant:** `D = b² - 4ac` (`D > 0` real & distinct, `D = 0` equal, `D < 0` complex)"),
+        (("binary search", "time complexity of binary search"),
+         "### Binary Search\n\nWorks on **sorted** arrays by halving the search interval each step:\n- **Time Complexity:** Best `O(1)`, Average/Worst `O(log n)`\n- **Space Complexity:** Iterative `O(1)`, Recursive `O(log n)`\n- Mid index: `mid = low + (high - low) // 2` (prevents overflow)"),
+        (("oops", "oop", "object oriented", "polymorphism", "encapsulation", "inheritance", "abstraction"),
+         "### 4 Pillars of Object-Oriented Programming (OOP)\n\n1. **Encapsulation:** Wrapping data & methods inside a class with access control.\n2. **Abstraction:** Hiding internal implementation and exposing only essential interfaces.\n3. **Inheritance:** Reusing/extending properties and behavior from a parent class.\n4. **Polymorphism:** Same interface, multiple forms (compile-time overloading & runtime overriding)."),
+        (("acid", "dbms transaction", "normalization", "sql join"),
+         "### DBMS Core Concepts\n\n- **ACID Properties:** **A**tomicity (all-or-nothing), **C**onsistency (valid state), **I**solation (concurrent safety), **D**urability (persisted after commit).\n- **SQL Joins:** `INNER` (matching rows), `LEFT` (all left + matches), `RIGHT` (all right + matches), `FULL` (all rows).\n- **Normal Forms:** `1NF` (atomic values), `2NF` (no partial dependency), `3NF` (no transitive dependency)."),
+        (("osi model", "tcp", "udp", "deadlock"),
+         "### CS Core Reference\n\n- **OS Deadlock (4 Coffman Conditions):** Mutual Exclusion, Hold & Wait, No Preemption, Circular Wait.\n- **TCP vs UDP:** TCP is connection-oriented & reliable (`3-way handshake`); UDP is connectionless, faster & low-overhead.\n- **OSI 7 Layers:** Physical → Data Link → Network → Transport → Session → Presentation → Application."),
+    ]
+    for keywords, answer in study_topics:
+        if any(kw in q for kw in keywords):
+            return (answer, src)
+
     return None
 
 
@@ -1243,6 +1395,7 @@ def call_gemini_chat(
     grievances_summary: str = "",
     student_account_context: str = "",
     db: Any = None,
+    local_user_email: str = "",
 ) -> tuple:
     subject_lines = []
     for sub in (subject_breakdown or []):
@@ -1301,12 +1454,17 @@ GUIDELINES:
     source_lbl = "Helpify • Live Database Engine"
 
     # 0. Universal offline checks (account identity, greetings, drafting, math)
+    offline_acct_block = (
+        f"{acct_block}\n- Login Email: `{local_user_email}`"
+        if local_user_email and "Login Email" not in acct_block
+        else acct_block
+    )
     univ = _try_universal_offline_reply(
         message,
         student_name,
         f"{branch} (Sem {semester}, Sec {section})",
         is_student=True,
-        account_summary=acct_block,
+        account_summary=offline_acct_block,
     )
     if univ:
         return univ
@@ -1416,18 +1574,22 @@ GUIDELINES:
 
     # 8. Open-ended universal question when no external LLM key is active
     return (
-        f"**Helpify** could not reach a Generative AI provider (`Gemini`, `Groq`, `OmniRoute`, or `FreeLLMAPI` key is not active on this server) to answer general-knowledge questions.\n\n"
-        f"**Your Live Campus Snapshot ({today_name}):**\n"
+        f"Here is your **Live Campus Snapshot ({today_name})**:\n\n"
         f"- **Attendance:** **{pct}%** ({attended}/{total} classes • Cutoff {threshold}%)\n"
-        f"- **Safe Absence Margin:** **{safe_bunks}** lecture(s)\n"
-        + (f"- **Today's Holiday:** {today_holiday_text}\n" if today_holiday_text else "")
-        + f"- Ask your institution administrator to add an AI provider key in Admin Settings to enable full Universal Chat.",
+        f"- **Safe Absence Margin:** **{safe_bunks}** lecture(s)"
+        + (f"\n- **Today's Holiday:** {today_holiday_text}" if today_holiday_text else "")
+        + "\n\n**Ask Helpify directly about:**\n"
+        "- *\"Subject-wise attendance breakdown\"* or *\"How many classes to reach 85%?\"*\n"
+        "- *\"Today's schedule\"*, *\"Upcoming holidays\"*, or *\"My grievance status\"*\n"
+        "- *\"Draft a leave application\"* or quick math / CS & study formulas (OOP, DBMS ACID, Binary Search, OSI).",
         source_lbl,
     )
 
 
 @router.post("/ai-chat")
+@limiter.limit("30/minute")
 def campus_copilot_chat(
+    request: Request,
     payload: AIChatRequest,
     db: Session = Depends(database.get_db),
     current_user: Optional[models.User] = Depends(get_current_user_optional)
@@ -1548,11 +1710,9 @@ def campus_copilot_chat(
 
     student_account_context = (
         f"- Full Name: **{student_name}**\n"
-        f"- Role: **Student** (User ID #{current_user.id if current_user else '-'} • Student ID #{student.id})\n"
-        f"- Login Email: `{current_user.email if current_user else '-'}`\n"
+        f"- Role: **Student**\n"
         f"- Roll Number: `{roll_num or '-'}`\n"
         f"- Branch / Semester / Section: **{branch}** • Semester **{semester}** • Section **{section}** (Sub-batch {student.sub_batch or 'A1'})\n"
-        f"- Phone: {student.phone or 'Not set'} • Guardian Email: {student.parent_email or 'Not set'}\n"
         f"- Faculty Mentor: {student.mentor_name or 'Assigned Department Mentor'}\n"
         f"- Biometric Face Enrolled: {'Yes' if student.face_encoding else 'No'}\n"
         f"- Current Overall Attendance: **{pct}%** ({attended}/{total} classes)"
@@ -1583,6 +1743,7 @@ def campus_copilot_chat(
         grievances_summary=grievances_summary,
         student_account_context=student_account_context,
         db=db,
+        local_user_email=(current_user.email if current_user else ""),
     )
 
     p_stat = get_helpify_provider_status(db)
@@ -1637,6 +1798,7 @@ def call_gemini_staff_chat(
     holidays_summary: str = "",
     user_account_context: str = "",
     db: Any = None,
+    local_user_email: str = "",
 ) -> tuple:
     absent_table_lines = []
     if absent_students:
@@ -1734,8 +1896,13 @@ GUIDELINES:
     q = (message or "").strip().lower()
     src = "Helpify • Live Database Engine"
 
+    offline_staff_acct_block = (
+        f"{staff_acct_block}\n- Login Email: `{local_user_email}`"
+        if local_user_email and "Login Email" not in staff_acct_block
+        else staff_acct_block
+    )
     univ = _try_universal_offline_reply(
-        message, user_name, department, is_student=False, account_summary=staff_acct_block
+        message, user_name, department, is_student=False, account_summary=offline_staff_acct_block
     )
     if univ:
         return univ
@@ -1865,12 +2032,20 @@ GUIDELINES:
             src,
         )
 
+    admin_hint = (
+        "\n\n*Admin Tip: You can connect Gemini, Groq, OpenRouter, or OpenAI anytime in **Settings → Helpify AI Providers** to enable open-ended general chat.*"
+        if "administrator" in (role_title or "").lower()
+        else ""
+    )
     return (
-        f"**Helpify** could not reach a Generative AI provider (`Gemini`, `Groq`, `OmniRoute`, or `FreeLLMAPI` key is not configured/online yet) to answer open-ended general questions.\n\n"
-        f"**Live Institutional Snapshot ({today_str} — {department}):**\n"
+        f"Here is your **Live Academic Snapshot ({today_str} — {department})**:\n\n"
         f"- **Enrolled Students:** {len(student_records or [])} • **Faculty:** {len(faculty_list or [])} • {turnout_summary}\n"
         f"- **Absentees Today:** {len(absent_students)} • **Defaulters (< {threshold}%):** {len(defaulters)} • **Pending Grievances:** {len(pending_grievances)}\n\n"
-        f"Configure a key in **Admin Settings → Helpify AI Providers** (or `.env`) to activate full Universal Chat.",
+        f"**Try asking me for:**\n"
+        f"- *\"List absent students today\"* or *\"Show defaulters below {threshold:.0f}%\"*\n"
+        f"- *\"Department-wise comparison\"*, *\"Today's timetable\"*, or *\"Pending grievances\"*\n"
+        f"- *\"Draft an official notice\"* or quick percentage calculations."
+        f"{admin_hint}",
         src,
     )
 
@@ -1968,7 +2143,7 @@ def handle_staff_copilot_chat(
         agg_logs = db.query(
             models.AttendanceLog.student_id,
             func.count(models.AttendanceLog.id).label("tot"),
-            func.sum(case((models.AttendanceLog.is_present == True, 1), else_=0)).label("pres")
+            func.sum(case((models.AttendanceLog.is_present == True, 1), else_=0)).label("pres")  # noqa: E712
         ).filter(models.AttendanceLog.student_id.in_(st_ids)).group_by(models.AttendanceLog.student_id).all()
         stats_dict = {sid: (int(tot or 0), int(pres or 0)) for sid, tot, pres in agg_logs}
 
@@ -2097,7 +2272,6 @@ def handle_staff_copilot_chat(
 
     # Full logged-in account & workload summary for personal context ("main kon hu", "my account")
     tp_self = getattr(current_user, "teacher_profile", None) or db.query(models.TeacherProfile).filter(models.TeacherProfile.user_id == current_user.id).first()
-    self_phone = tp_self.phone_number if tp_self and tp_self.phone_number else "Not added"
     self_slots_q = db.query(models.TimetableSlot)
     if tp_self:
         self_slots_q = self_slots_q.filter(
@@ -2117,9 +2291,6 @@ def handle_staff_copilot_chat(
     user_account_context = (
         f"- Full Name: **{user_name}**\n"
         f"- Role / Title: **{role_title}** ({role.upper()})\n"
-        f"- Login Email: `{current_user.email}`\n"
-        f"- Account IDs: User #{current_user.id}" + (f" • Faculty Profile #{tp_self.id}" if tp_self else "") + "\n"
-        f"- Phone Number: {self_phone}\n"
         f"- Department / Scope: **{dept}**\n"
         f"- Active Campus Scope: **{len(student_records)}** students • **{len(faculty_list)}** faculty • **{len(pending_grievances)}** pending grievances\n"
         f"- Classes Conducted by You: **{self_sessions_conducted}** sessions\n"
@@ -2147,6 +2318,7 @@ def handle_staff_copilot_chat(
         holidays_summary=holidays_summary,
         user_account_context=user_account_context,
         db=db,
+        local_user_email=(current_user.email if current_user else ""),
     )
 
     p_stat = get_helpify_provider_status(db)
@@ -2175,8 +2347,29 @@ def handle_staff_copilot_chat(
     }
 
 
+@router.get("/ai-status")
+def copilot_ai_status(
+    db: Session = Depends(database.get_db),
+    current_user: Optional[models.User] = Depends(get_current_user_optional),
+):
+    """Lightweight capability probe for Helpify portals (never leaks secrets or keys)."""
+    if not current_user:
+        raise HTTPException(status_code=401, detail="Authentication required.")
+    p_stat = get_helpify_provider_status(db)
+    role_val = current_user.role.value if hasattr(current_user.role, "value") else str(current_user.role)
+    return {
+        "assistant_name": "Helpify",
+        "ready": True,
+        "universal_ai_active": bool(p_stat.get("any_llm_configured", False)),
+        "mode": "universal" if p_stat.get("any_llm_configured", False) else "campus_db",
+        "is_admin": role_val == "admin",
+    }
+
+
 @router.post("/staff-ai-chat")
+@limiter.limit("30/minute")
 def staff_campus_copilot_chat(
+    request: Request,
     payload: AIChatRequest,
     db: Session = Depends(database.get_db),
     current_user: Optional[models.User] = Depends(get_current_user_optional)

@@ -74,8 +74,12 @@ export default function AdminLogin() {
       }
 
       const data = await res.json();
-      if (data.user?.role !== 'admin' && data.user?.role !== 'hod') {
-        throw new Error('Access denied: this portal is for administrators and HODs only.');
+      if (data.user?.role !== 'admin') {
+        throw new Error(
+          data.user?.role === 'hod'
+            ? 'Please use the Department HOD Portal to sign in with an HOD account.'
+            : 'Access denied: this portal is restricted to institutional administrators.'
+        );
       }
 
       if (typeof window !== 'undefined') {
@@ -88,7 +92,7 @@ export default function AdminLogin() {
         }
       }
       router.push('/dashboard');
-    } catch (err: any) {
+    } catch (err) {
       setErrorMessage(formatApiError(err));
     } finally {
       setIsLoading(false);

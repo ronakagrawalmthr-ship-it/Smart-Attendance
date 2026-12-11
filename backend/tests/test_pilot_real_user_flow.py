@@ -235,7 +235,8 @@ def test_full_real_user_pilot_simulation(db_session: Session, client: TestClient
     }
     res_enroll = client.post(
         "/students/register",
-        data=enroll_form_data
+        data=enroll_form_data,
+        headers={"Authorization": f"Bearer {hod_token}"}
     )
     assert res_enroll.status_code == 200, f"Enrollment failed: {res_enroll.text}"
     enrolled_st = db_session.query(models.StudentProfile).filter(models.StudentProfile.roll_number == "21CS099").first()

@@ -21,11 +21,16 @@ import {
   Sparkles,
   X,
   ArrowLeft,
+  RotateCcw,
+  LayoutGrid,
+  List,
 } from 'lucide-react';
 import { API_BASE_URL, authFetchWithRetry } from '@/lib/api';
 import { useLiveSyncRefresh } from '@/lib/liveSync';
 import AppleDeluxeShell from '@/components/AppleDeluxeShell';
 import AppleSelect from '@/components/AppleSelect';
+import TimetableVisualGrid from '@/components/TimetableVisualGrid';
+import UndoToast, { UndoToastItem } from '@/components/UndoToast';
 
 const DAYS_ORDER = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
 const DURATION_PRESETS = [30, 40, 45, 50, 60, 75, 90, 120, 180];
@@ -69,6 +74,18 @@ function addMinutesToTimeStr(startTime: string, durationMins: number): string | 
   const start = parseTimeStrToMinutes(startTime);
   if (start === null || !Number.isFinite(durationMins) || durationMins <= 0) return null;
   return formatMinutesToTimeStr(start + durationMins);
+}
+
+function toHtmlTime24(tStr: string): string {
+  const m = parseTimeStrToMinutes(tStr);
+  if (m === null) return '';
+  const norm = ((Math.round(m) % 1440) + 1440) % 1440;
+  return `${String(Math.floor(norm / 60)).padStart(2, '0')}:${String(norm % 60).padStart(2, '0')}`;
+}
+
+function fromHtmlTime24(v: string): string {
+  const m = parseTimeStrToMinutes(v);
+  return m !== null ? formatMinutesToTimeStr(m) : v;
 }
 
 export default function HODTimetablePage() {
@@ -119,6 +136,8 @@ export default function HODTimetablePage() {
   const [isCsvModalOpen, setIsCsvModalOpen] = useState<boolean>(false);
   const [csvFile, setCsvFile] = useState<File | null>(null);
   const [uploadingCsv, setUploadingCsv] = useState<boolean>(false);
+  const [viewMode, setViewMode] = useState<'matrix' | 'day'>('matrix');
+  const [undoItem, setUndoItem] = useState<UndoToastItem | null>(null);
 
   const [mounted, setMounted] = useState<boolean>(false);
   useEffect(() => {
@@ -217,6 +236,8 @@ export default function HODTimetablePage() {
         if (m.branch_programs) setBranchPrograms(m.branch_programs);
         if (Array.isArray(m.sections) && m.sections.length > 0) setSections(m.sections);
         if (Array.isArray(m.subjects) && m.subjects.length > 0) setSubjects(m.subjects);
+      } else {
+        showNotice('error', `Failed to load department metadata (HTTP ${metaRes.status}).`);
       }
       if (subjRes.ok) {
         const sj = await subjRes.json();
@@ -236,7 +257,10 @@ export default function HODTimetablePage() {
   }, []);
 
   const fetchConfigAndTimetable = async (branchVal = selectedBranch, semVal = selectedSemester, secVal = selectedSection) => {
-    if (!branchVal) return;
+    if (!branchVal) {
+      setLoadingTt(false);
+      return;
+    }
     setLoadingTt(true);
     try {
       const [cfgRes, ttRes] = await Promise.all([
@@ -421,16 +445,23 @@ export default function HODTimetablePage() {
   };
 
   const handleDeleteSlot = async (slotId: number) => {
-    if (!confirm('Remove this class slot from the weekly timetable?')) return;
     try {
       const res = await authFetchWithRetry(`${API_BASE_URL}/timetable/slot/${slotId}`, {
         method: 'DELETE',
       });
+      const data = await res.json().catch(() => ({}));
       if (res.ok) {
-        showNotice('success', 'Timetable slot removed.');
+        showNotice('success', 'Slot moved to 7-day Recovery Bin.');
+        if (data.trash_id) {
+          setUndoItem({
+            trashId: data.trash_id,
+            label: 'Timetable slot removed',
+            sublabel: 'Undo within 7 days to restore cleanly',
+          });
+        }
         fetchConfigAndTimetable();
       } else {
-        showNotice('error', 'Failed to delete timetable slot.');
+        showNotice('error', data.detail || 'Failed to delete timetable slot.');
       }
     } catch {
       showNotice('error', 'Network error removing slot.');
@@ -478,14 +509,23 @@ export default function HODTimetablePage() {
             <ArrowLeft className="h-4 w-4" />
             <span>Back to Department Dashboard</span>
           </Link>
-          <button
-            onClick={() => fetchConfigAndTimetable()}
-            disabled={loadingTt}
-            className="inline-flex items-center space-x-1.5 px-3.5 py-1.5 rounded-full border border-stone-200 bg-white text-xs font-bold text-stone-700 shadow-sm hover:bg-stone-50 transition"
-          >
-            <RefreshCw className={`h-3.5 w-3.5 ${loadingTt ? 'animate-spin text-teal-600' : ''}`} />
-            <span>Refresh Timetable</span>
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            <Link
+              href="/recovery?category=timetable_slot"
+              className="inline-flex items-center space-x-1.5 px-3.5 py-1.5 rounded-full border border-stone-200 bg-white text-xs font-bold text-stone-700 shadow-sm hover:bg-stone-50 transition"
+            >
+              <RotateCcw className="h-3.5 w-3.5 text-amber-600" />
+              <span>7-Day Recovery Bin</span>
+            </Link>
+            <button
+              onClick={() => fetchConfigAndTimetable()}
+              disabled={loadingTt}
+              className="inline-flex items-center space-x-1.5 px-3.5 py-1.5 rounded-full border border-stone-200 bg-white text-xs font-bold text-stone-700 shadow-sm hover:bg-stone-50 transition"
+            >
+              <RefreshCw className={`h-3.5 w-3.5 ${loadingTt ? 'animate-spin text-teal-600' : ''}`} />
+              <span>Refresh Timetable</span>
+            </button>
+          </div>
         </div>
 
         {notice && (
@@ -709,34 +749,38 @@ export default function HODTimetablePage() {
             />
           </div>
 
-          {/* Day Tabs */}
-          <div className="flex items-center gap-2 overflow-x-auto pb-1">
-            {DAYS_ORDER.map((day) => {
-              const count = schedule[day]?.length || 0;
-              const active = selectedDayTab === day;
-              return (
-                <button
-                  key={day}
-                  type="button"
-                  onClick={() => setSelectedDayTab(day)}
-                  className={`flex items-center gap-2 px-4 py-2 rounded-2xl text-xs font-bold transition shrink-0 ${active
-                    ? 'bg-stone-900 text-white shadow-sm'
-                    : 'bg-stone-50 border border-stone-200 text-stone-600 hover:bg-stone-100'
-                    }`}
-                >
-                  <span>{day}</span>
-                  <span
-                    className={`text-[10px] px-1.5 py-0.5 rounded-full font-mono ${active ? 'bg-stone-700 text-stone-200' : 'bg-white text-stone-500 border border-stone-200'
-                      }`}
-                  >
-                    {count}
-                  </span>
-                </button>
-              );
-            })}
+          {/* Presentation Switcher */}
+          <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+            <div className="inline-flex items-center p-1 rounded-2xl bg-stone-100 border border-stone-200/80">
+              <button
+                type="button"
+                onClick={() => setViewMode('matrix')}
+                className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl text-xs font-bold transition ${viewMode === 'matrix'
+                  ? 'bg-white text-stone-900 shadow-xs'
+                  : 'text-stone-500 hover:text-stone-800'
+                  }`}
+              >
+                <LayoutGrid className="h-3.5 w-3.5" />
+                <span>Weekly Matrix</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setViewMode('day')}
+                className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl text-xs font-bold transition ${viewMode === 'day'
+                  ? 'bg-white text-stone-900 shadow-xs'
+                  : 'text-stone-500 hover:text-stone-800'
+                  }`}
+              >
+                <List className="h-3.5 w-3.5" />
+                <span>Day Cards</span>
+              </button>
+            </div>
+            <span className="text-[11px] font-medium text-stone-500">
+              {selectedBranch} • Sem {selectedSemester} • Sec {selectedSection}
+            </span>
           </div>
 
-          {/* Slot Grid */}
+          {/* Slot Display */}
           {loadingTt ? (
             <div className="p-10 text-center rounded-2xl bg-stone-50 border border-stone-200/70">
               <RefreshCw className="h-6 w-6 text-stone-400 animate-spin mx-auto mb-2" />
@@ -744,84 +788,123 @@ export default function HODTimetablePage() {
                 Loading {selectedBranch} Sem {selectedSemester}-{selectedSection} schedule...
               </p>
             </div>
-          ) : !schedule[selectedDayTab] || schedule[selectedDayTab].length === 0 ? (
-            <div className="p-10 text-center rounded-2xl border border-dashed border-stone-300 bg-stone-50/70">
-              <Clock className="h-8 w-8 text-stone-300 mx-auto mb-2" />
-              <h3 className="text-sm font-bold text-stone-700">No slots configured for {selectedDayTab}</h3>
-              <button
-                type="button"
-                onClick={() => openAddModal(selectedDayTab)}
-                className="mt-4 inline-flex items-center space-x-1.5 px-4 py-2 rounded-2xl bg-stone-900 text-white text-xs font-bold hover:bg-stone-800 transition"
-              >
-                <Plus className="h-3.5 w-3.5" />
-                <span>Add {selectedDayTab} Slot</span>
-              </button>
-            </div>
+          ) : viewMode === 'matrix' ? (
+            <TimetableVisualGrid
+              schedule={schedule}
+              onEditSlot={openEditModal}
+              onDeleteSlot={handleDeleteSlot}
+              onAddForDay={openAddModal}
+            />
           ) : (
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-              {schedule[selectedDayTab].map((slot: any) => (
-                <div
-                  key={slot.id}
-                  className="rounded-2xl border border-stone-200 bg-stone-50/60 hover:bg-white p-5 transition shadow-xs flex flex-col justify-between"
-                >
-                  <div>
-                    <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
-                      <div className="flex items-center gap-2">
-                        <span className="inline-flex items-center gap-1.5 font-mono text-[11px] font-bold bg-white border border-stone-200 text-stone-800 px-2.5 py-1 rounded-xl">
-                          <Clock className="h-3 w-3 text-teal-600" />
-                          {slot.start_time} – {slot.end_time}
-                        </span>
-                        <span className="text-[11px] font-bold px-2.5 py-1 rounded-xl bg-teal-50 border border-teal-200 text-teal-800">
-                          {slot.duration_minutes || 60} min
-                        </span>
-                      </div>
-                      <span className="text-[10px] uppercase font-bold tracking-wider px-2.5 py-0.5 rounded-full bg-white border border-stone-200 text-stone-600">
-                        {slot.session_type}
-                        {slot.sub_batch && slot.sub_batch !== 'All' ? ` • ${slot.sub_batch}` : ''}
+            <>
+              {/* Day Tabs */}
+              <div className="flex items-center gap-2 overflow-x-auto pb-1">
+                {DAYS_ORDER.map((day) => {
+                  const count = schedule[day]?.length || 0;
+                  const active = selectedDayTab === day;
+                  return (
+                    <button
+                      key={day}
+                      type="button"
+                      onClick={() => setSelectedDayTab(day)}
+                      className={`flex items-center gap-2 px-4 py-2 rounded-2xl text-xs font-bold transition shrink-0 ${active
+                        ? 'bg-stone-900 text-white shadow-sm'
+                        : 'bg-stone-50 border border-stone-200 text-stone-600 hover:bg-stone-100'
+                        }`}
+                    >
+                      <span>{day}</span>
+                      <span
+                        className={`text-[10px] px-1.5 py-0.5 rounded-full font-mono ${active ? 'bg-stone-700 text-stone-200' : 'bg-white text-stone-500 border border-stone-200'
+                          }`}
+                      >
+                        {count}
                       </span>
-                    </div>
+                    </button>
+                  );
+                })}
+              </div>
 
-                    <h4 className="text-sm font-extrabold text-stone-900 flex items-center gap-1.5 mb-2">
-                      <BookOpen className="h-4 w-4 text-stone-400 shrink-0" />
-                      <span>{slot.subject_name}</span>
-                    </h4>
-
-                    <div className="space-y-1 text-xs text-stone-600">
-                      <div className="flex items-center gap-1.5">
-                        <UserCheck className="h-3.5 w-3.5 text-stone-400" />
-                        <span className="font-semibold text-stone-700">{slot.teacher_name}</span>
-                      </div>
-                      <div className="flex items-center gap-1.5">
-                        <MapPin className="h-3.5 w-3.5 text-stone-400" />
-                        <span className="font-mono text-[11px]">Room: {slot.room_number || 'LH-101'}</span>
-                      </div>
-                    </div>
-                  </div>
-
-                  <div className="mt-4 pt-3 border-t border-stone-200/80 flex items-center justify-between">
-                    <span className="text-[10px] font-mono text-stone-400">Period #{slot.slot_index || 1}</span>
-                    <div className="flex items-center gap-1.5">
-                      <button
-                        type="button"
-                        onClick={() => openEditModal(slot)}
-                        className="inline-flex items-center space-x-1 px-2.5 py-1 rounded-xl text-[11px] font-bold text-stone-600 hover:text-stone-900 hover:bg-stone-100 transition"
-                      >
-                        <Edit3 className="h-3.5 w-3.5" />
-                        <span>Edit</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => handleDeleteSlot(slot.id)}
-                        className="inline-flex items-center space-x-1 px-2.5 py-1 rounded-xl text-[11px] font-bold text-rose-600 hover:bg-rose-50 transition"
-                      >
-                        <Trash2 className="h-3.5 w-3.5" />
-                        <span>Delete</span>
-                      </button>
-                    </div>
-                  </div>
+              {/* Slot Grid */}
+              {!schedule[selectedDayTab] || schedule[selectedDayTab].length === 0 ? (
+                <div className="p-10 text-center rounded-2xl border border-dashed border-stone-300 bg-stone-50/70">
+                  <Clock className="h-8 w-8 text-stone-300 mx-auto mb-2" />
+                  <h3 className="text-sm font-bold text-stone-700">No slots configured for {selectedDayTab}</h3>
+                  <button
+                    type="button"
+                    onClick={() => openAddModal(selectedDayTab)}
+                    className="mt-4 inline-flex items-center space-x-1.5 px-4 py-2 rounded-2xl bg-stone-900 text-white text-xs font-bold hover:bg-stone-800 transition"
+                  >
+                    <Plus className="h-3.5 w-3.5" />
+                    <span>Add {selectedDayTab} Slot</span>
+                  </button>
                 </div>
-              ))}
-            </div>
+              ) : (
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                  {schedule[selectedDayTab].map((slot: any) => (
+                    <div
+                      key={slot.id}
+                      className="rounded-2xl border border-stone-200 bg-stone-50/60 hover:bg-white p-5 transition shadow-xs flex flex-col justify-between"
+                    >
+                      <div>
+                        <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+                          <div className="flex items-center gap-2">
+                            <span className="inline-flex items-center gap-1.5 font-mono text-[11px] font-bold bg-white border border-stone-200 text-stone-800 px-2.5 py-1 rounded-xl">
+                              <Clock className="h-3 w-3 text-teal-600" />
+                              {slot.start_time} – {slot.end_time}
+                            </span>
+                            <span className="text-[11px] font-bold px-2.5 py-1 rounded-xl bg-teal-50 border border-teal-200 text-teal-800">
+                              {slot.duration_minutes || 60} min
+                            </span>
+                          </div>
+                          <span className="text-[10px] uppercase font-bold tracking-wider px-2.5 py-0.5 rounded-full bg-white border border-stone-200 text-stone-600">
+                            {slot.session_type}
+                            {slot.sub_batch && slot.sub_batch !== 'All' ? ` • ${slot.sub_batch}` : ''}
+                          </span>
+                        </div>
+
+                        <h4 className="text-sm font-extrabold text-stone-900 flex items-center gap-1.5 mb-2">
+                          <BookOpen className="h-4 w-4 text-stone-400 shrink-0" />
+                          <span>{slot.subject_name}</span>
+                        </h4>
+
+                        <div className="space-y-1 text-xs text-stone-600">
+                          <div className="flex items-center gap-1.5">
+                            <UserCheck className="h-3.5 w-3.5 text-stone-400" />
+                            <span className="font-semibold text-stone-700">{slot.teacher_name}</span>
+                          </div>
+                          <div className="flex items-center gap-1.5">
+                            <MapPin className="h-3.5 w-3.5 text-stone-400" />
+                            <span className="font-mono text-[11px]">Room: {slot.room_number || 'LH-101'}</span>
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="mt-4 pt-3 border-t border-stone-200/80 flex items-center justify-between">
+                        <span className="text-[10px] font-mono text-stone-400">Period #{slot.slot_index || 1}</span>
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => openEditModal(slot)}
+                            className="inline-flex items-center space-x-1 px-2.5 py-1 rounded-xl text-[11px] font-bold text-stone-600 hover:text-stone-900 hover:bg-stone-100 transition"
+                          >
+                            <Edit3 className="h-3.5 w-3.5" />
+                            <span>Edit</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleDeleteSlot(slot.id)}
+                            className="inline-flex items-center space-x-1 px-2.5 py-1 rounded-xl text-[11px] font-bold text-rose-600 hover:bg-rose-50 transition"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                            <span>Delete</span>
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </>
           )}
         </div>
       </div>
@@ -920,8 +1003,20 @@ export default function HODTimetablePage() {
                         type="number"
                         min={10}
                         max={480}
-                        value={slotDurationMins}
-                        onChange={(e) => updateModalDuration(parseInt(e.target.value, 10) || 50)}
+                        value={slotDurationMins || ''}
+                        onChange={(e) => {
+                          const v = parseInt(e.target.value, 10);
+                          if (!Number.isNaN(v)) {
+                            setSlotDurationMins(v);
+                            if (v >= 10 && v <= 480) {
+                              const nextEnd = addMinutesToTimeStr(slotStartTime, v);
+                              if (nextEnd) setSlotEndTime(nextEnd);
+                            }
+                          } else {
+                            setSlotDurationMins(0);
+                          }
+                        }}
+                        onBlur={() => updateModalDuration(slotDurationMins || 50)}
                         className="w-12 bg-white border border-stone-200 rounded px-1 py-0.5 text-[11px] font-bold text-center text-stone-900"
                       />
                       <span className="text-[10px] font-bold text-stone-500">min</span>
@@ -929,28 +1024,50 @@ export default function HODTimetablePage() {
                   </div>
                 </div>
 
-                <div className="grid grid-cols-2 gap-3">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div>
                     <label className="block text-[10px] font-bold uppercase tracking-wider text-stone-400 mb-1">Start Time</label>
-                    <input
-                      type="text"
-                      required
-                      value={slotStartTime}
-                      onChange={(e) => updateModalStartTime(e.target.value)}
-                      placeholder="09:00 AM"
-                      className="w-full bg-stone-50 border border-stone-200 rounded-xl px-3 py-2 text-xs font-semibold text-stone-800"
-                    />
+                    <div className="flex items-center gap-1.5">
+                      <input
+                        type="time"
+                        value={toHtmlTime24(slotStartTime)}
+                        onChange={(e) => {
+                          if (e.target.value) updateModalStartTime(fromHtmlTime24(e.target.value));
+                        }}
+                        aria-label="Pick start time"
+                        className="w-[110px] bg-stone-50 border border-stone-200 rounded-xl px-2 py-2 text-xs font-semibold text-stone-800 shrink-0"
+                      />
+                      <input
+                        type="text"
+                        required
+                        value={slotStartTime}
+                        onChange={(e) => updateModalStartTime(e.target.value)}
+                        placeholder="09:00 AM"
+                        className="flex-1 min-w-0 bg-stone-50 border border-stone-200 rounded-xl px-2.5 py-2 text-xs font-semibold text-stone-800"
+                      />
+                    </div>
                   </div>
                   <div>
                     <label className="block text-[10px] font-bold uppercase tracking-wider text-stone-400 mb-1">End Time</label>
-                    <input
-                      type="text"
-                      required
-                      value={slotEndTime}
-                      onChange={(e) => updateModalEndTime(e.target.value)}
-                      placeholder="09:50 AM"
-                      className="w-full bg-stone-50 border border-stone-200 rounded-xl px-3 py-2 text-xs font-semibold text-stone-800"
-                    />
+                    <div className="flex items-center gap-1.5">
+                      <input
+                        type="time"
+                        value={toHtmlTime24(slotEndTime)}
+                        onChange={(e) => {
+                          if (e.target.value) updateModalEndTime(fromHtmlTime24(e.target.value));
+                        }}
+                        aria-label="Pick end time"
+                        className="w-[110px] bg-stone-50 border border-stone-200 rounded-xl px-2 py-2 text-xs font-semibold text-stone-800 shrink-0"
+                      />
+                      <input
+                        type="text"
+                        required
+                        value={slotEndTime}
+                        onChange={(e) => updateModalEndTime(e.target.value)}
+                        placeholder="09:50 AM"
+                        className="flex-1 min-w-0 bg-stone-50 border border-stone-200 rounded-xl px-2.5 py-2 text-xs font-semibold text-stone-800"
+                      />
+                    </div>
                   </div>
                 </div>
 
@@ -1137,6 +1254,16 @@ export default function HODTimetablePage() {
         ) : null,
         document.body
       )}
+      <UndoToast
+        item={undoItem}
+        onDismiss={() => setUndoItem(null)}
+        onRestored={(msg) => {
+          showNotice('success', msg);
+          fetchConfigAndTimetable();
+        }}
+        onError={(msg) => showNotice('error', msg)}
+        recoveryHref="/recovery?category=timetable_slot"
+      />
     </AppleDeluxeShell>
   );
 }

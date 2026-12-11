@@ -192,8 +192,8 @@ export default function SetupWizardPage() {
       } else {
         setSuccessMessage(`Setup initialized for ${emailClean}.`);
       }
-    } catch (err: any) {
-      setErrorMessage(err.message || 'Network error dispatching OTP.');
+    } catch (err) {
+      setErrorMessage((err as Error).message || 'Network error dispatching OTP.');
     } finally {
       setIsLoading(false);
     }
@@ -230,8 +230,8 @@ export default function SetupWizardPage() {
       setSetupToken(data.setup_token);
       setSuccessMessage('Email domain ownership verified! Now create your Master Password.');
       setStep(3);
-    } catch (err: any) {
-      setErrorMessage(err.message || 'OTP verification failed.');
+    } catch (err) {
+      setErrorMessage((err as Error).message || 'OTP verification failed.');
     } finally {
       setIsLoading(false);
     }
@@ -279,6 +279,7 @@ export default function SetupWizardPage() {
       }
 
       if (typeof window !== 'undefined') {
+        localStorage.setItem('token', data.access_token);
         localStorage.setItem('admin_token', data.access_token);
         localStorage.setItem('admin_name', adminName.trim());
         localStorage.setItem('institution_name', institutionName.trim());
@@ -288,8 +289,8 @@ export default function SetupWizardPage() {
       setTimeout(() => {
         router.push('/dashboard');
       }, 3000);
-    } catch (err: any) {
-      setErrorMessage(err.message || 'Setup finalization failed.');
+    } catch (err) {
+      setErrorMessage((err as Error).message || 'Setup finalization failed.');
     } finally {
       setIsLoading(false);
     }
@@ -314,7 +315,7 @@ export default function SetupWizardPage() {
       
       {/* Top Brand Bar */}
       <header className="border-b border-stone-200/80 bg-white/70 backdrop-blur-md sticky top-0 z-30">
-        <div className="max-w-6xl mx-auto px-6 py-4 flex items-center justify-between">
+        <div className="max-w-6xl mx-auto px-4 sm:px-6 py-4 flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center space-x-3">
             <div className="h-9 w-9 rounded-2xl bg-stone-900 flex items-center justify-center text-white shadow-sm">
               <Building2 className="h-5 w-5" />
@@ -572,37 +573,34 @@ export default function SetupWizardPage() {
                       </p>
                     </div>
                   </div>
-                ) : (
+                ) : devOtp ? (
                   <div className="p-3.5 rounded-2xl bg-amber-50/90 border border-amber-200/80 space-y-2 text-amber-950 text-xs shadow-2xs">
                     <div className="flex items-start space-x-2">
                       <AlertCircle className="h-4 w-4 text-amber-600 shrink-0 mt-0.5" />
                       <div>
-                        <p className="font-bold text-amber-900 text-xs">Email Sandbox Mode Active</p>
+                        <p className="font-bold text-amber-900 text-xs">Local Setup Verification Active</p>
                         <p className="text-[11px] text-amber-800 leading-relaxed mt-0.5">
-                          Development email mode is active. Verification codes are delivered directly to verified inboxes.
-                          For instant activation in local setup mode, use the auto-fill verification code below.
+                          Development verification mode is active. Use the instant verification code below to continue setup.
                         </p>
                       </div>
                     </div>
-                    {devOtp && (
-                      <div className="pt-2 flex items-center justify-between border-t border-amber-200/60">
-                        <span className="font-semibold text-[11px] text-amber-900">
-                          Sandbox Code: <b className="font-mono text-sm tracking-widest text-amber-950">{devOtp}</b>
-                        </span>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            const digits = devOtp.split('');
-                            setOtp(digits);
-                          }}
-                          className="px-2.5 py-1 bg-amber-600 hover:bg-amber-700 text-white rounded-xl font-bold text-[11px] shadow-2xs transition"
-                        >
-                          Auto-Fill Code
-                        </button>
-                      </div>
-                    )}
+                    <div className="pt-2 flex items-center justify-between border-t border-amber-200/60">
+                      <span className="font-semibold text-[11px] text-amber-900">
+                        Verification Code: <b className="font-mono text-sm tracking-widest text-amber-950">{devOtp}</b>
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const digits = devOtp.split('');
+                          setOtp(digits);
+                        }}
+                        className="px-2.5 py-1 bg-amber-600 hover:bg-amber-700 text-white rounded-xl font-bold text-[11px] shadow-2xs transition"
+                      >
+                        Auto-Fill Code
+                      </button>
+                    </div>
                   </div>
-                )}
+                ) : null}
 
                 {/* 6 Digit Split Input */}
                 <div className="space-y-2">
@@ -752,7 +750,7 @@ export default function SetupWizardPage() {
 
                 <button
                   type="submit"
-                  disabled={isLoading || !hasMinLength || !passwordsMatch}
+                  disabled={isLoading || !hasMinLength || !hasUpperCase || !hasLowerCase || !hasNumber || !passwordsMatch}
                   className="w-full py-3.5 px-6 rounded-2xl bg-stone-900 text-white hover:bg-black font-semibold text-sm transition shadow-sm hover:shadow flex items-center justify-center space-x-2 disabled:opacity-50"
                 >
                   {isLoading ? (

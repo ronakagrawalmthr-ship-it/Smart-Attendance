@@ -18,11 +18,13 @@ import AppleDeluxeShell from '@/components/AppleDeluxeShell';
 
 export default function FacultyLecturesPage() {
   const [loading, setLoading] = useState(true);
+  const [fetchError, setFetchError] = useState<string | null>(null);
   const [sessions, setSessions] = useState<any[]>([]);
 
   const fetchLectures = async () => {
     try {
       setLoading(true);
+      setFetchError(null);
       const branch = (typeof window !== 'undefined' && localStorage.getItem('hod_department')) || '';
       const url = branch 
         ? `${API_BASE_URL}/management/department/faculty-lectures?branch=${encodeURIComponent(branch)}`
@@ -33,15 +35,19 @@ export default function FacultyLecturesPage() {
         if (data.sessions && Array.isArray(data.sessions)) {
           setSessions(data.sessions);
         }
+      } else {
+        const err = await res.json().catch(() => ({}));
+        setFetchError(err?.detail || `Failed to load faculty sessions (HTTP ${res.status}).`);
       }
     } catch {
-      console.log('Error fetching faculty sessions.');
+      setFetchError('Network error while fetching faculty lecture feed.');
     } finally {
       setLoading(false);
     }
   };
 
   useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- mount data fetch; state updates after await
     fetchLectures();
   }, []);
 
@@ -90,6 +96,18 @@ export default function FacultyLecturesPage() {
       </header>
 
       {/* Classroom Session Cards */}
+      {fetchError && (
+        <div className="p-4 rounded-2xl bg-rose-50 border border-rose-200 text-rose-800 text-xs font-semibold flex items-center justify-between gap-3">
+          <span>{fetchError}</span>
+          <button
+            type="button"
+            onClick={fetchLectures}
+            className="px-3 py-1 rounded-xl bg-rose-600 text-white font-bold hover:bg-rose-700 transition cursor-pointer shrink-0"
+          >
+            Retry
+          </button>
+        </div>
+      )}
       {sessions.length === 0 ? (
         <div className="rounded-3xl bg-white/85 border border-stone-200/80 p-12 text-center backdrop-blur-xl shadow-sm text-stone-400 text-sm">
           No faculty lectures are currently active or logged for this department.

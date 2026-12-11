@@ -10,7 +10,7 @@ import { useLiveSyncRefresh } from '@/lib/liveSync';
 import AppleDeluxeShell from '@/components/AppleDeluxeShell';
 
 export default function GrievanceDesk() {
-  const [sessionId, setSessionId] = useState('1');
+  const [sessionId, setSessionId] = useState('');
   const [subjectName, setSubjectName] = useState('');
   const [date, setDate] = useState('');
   const [reason, setReason] = useState('');
@@ -64,7 +64,7 @@ export default function GrievanceDesk() {
           setRecentSessions(data.recent_logs);
           const firstMissed = data.recent_logs.find((l: any) => !l.is_present);
           if (firstMissed) {
-            setSessionId(String(firstMissed.session_id || 1));
+            setSessionId(firstMissed.session_id ? String(firstMissed.session_id) : '');
             setSubjectName(firstMissed.subject_name || firstMissed.subject || subNames[0] || 'Core Subject');
             setDate(firstMissed.date || getTodayISTString());
           }
@@ -131,7 +131,7 @@ export default function GrievanceDesk() {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          session_id: Number(sessionId) || 1,
+          session_id: Number(sessionId) > 0 ? Number(sessionId) : null,
           reason: reason.trim(),
           subject_name: subjectName,
           document_url: documentUrl || null,
@@ -386,15 +386,27 @@ export default function GrievanceDesk() {
                     {/* Attached Proof link */}
                     {item.document_url && (
                       <div className="pt-1">
-                        <a
-                          href={item.document_url}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="inline-flex items-center space-x-1.5 text-[11px] font-semibold text-blue-700 hover:text-blue-900 bg-blue-50/80 hover:bg-blue-100 border border-blue-200/80 px-2.5 py-1 rounded-lg transition"
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            try {
+                              if (item.document_url.startsWith('data:')) {
+                                const blob = await (await fetch(item.document_url)).blob();
+                                const objUrl = URL.createObjectURL(blob);
+                                window.open(objUrl, '_blank', 'noopener,noreferrer');
+                                setTimeout(() => URL.revokeObjectURL(objUrl), 60000);
+                              } else {
+                                window.open(item.document_url, '_blank', 'noopener,noreferrer');
+                              }
+                            } catch {
+                              window.open(item.document_url, '_blank', 'noopener,noreferrer');
+                            }
+                          }}
+                          className="inline-flex items-center space-x-1.5 text-[11px] font-semibold text-blue-700 hover:text-blue-900 bg-blue-50/80 hover:bg-blue-100 border border-blue-200/80 px-2.5 py-1 rounded-lg transition cursor-pointer"
                         >
                           <Paperclip className="h-3 w-3" />
                           <span className="truncate max-w-[180px]">{item.document_name || 'View Attached Proof'}</span>
-                        </a>
+                        </button>
                       </div>
                     )}
                   </div>

@@ -79,6 +79,10 @@ export default function FacultyLogin() {
       if (typeof window !== 'undefined') {
         localStorage.setItem('teacher_token', data.access_token);
         localStorage.setItem('token', data.access_token);
+        if (data.refresh_token) {
+          localStorage.setItem('teacher_refresh_token', data.refresh_token);
+          localStorage.setItem('refresh_token', data.refresh_token);
+        }
         if (data.user?.full_name) localStorage.setItem('teacher_name', data.user.full_name);
         if (data.user?.email) localStorage.setItem('teacher_email', data.user.email);
         if (data.user?.department) localStorage.setItem('teacher_department', data.user.department);
@@ -110,7 +114,7 @@ export default function FacultyLogin() {
         </div>
 
         {/* Login Card */}
-        <motion.div 
+        <motion.div
           initial={{ opacity: 0, y: 12 }}
           animate={{ opacity: 1, y: 0 }}
           className="rounded-[28px] bg-white border border-stone-200/90 p-7 sm:p-8 shadow-sm space-y-5"
@@ -155,14 +159,15 @@ export default function FacultyLogin() {
               <div className="relative">
                 <Mail className="absolute left-3.5 top-3.5 h-4 w-4 text-stone-400" />
                 <input
-                  type="email"
+                  type="text"
+                  inputMode="email"
                   id="email"
                   name="email"
-                  autoComplete="email"
+                  autoComplete="username"
                   required
                   value={identifier}
                   onChange={(e) => setIdentifier(e.target.value)}
-                  placeholder="e.g. teacher@college.edu"
+                  placeholder="e.g. teacher@college.edu or FAC-101"
                   className="w-full pl-10 pr-4 py-2.5 rounded-xl bg-stone-50 border border-stone-200 text-stone-900 text-xs font-medium placeholder-stone-400 focus:outline-none focus:bg-white focus:border-stone-400 focus:ring-1 focus:ring-stone-400 transition"
                 />
               </div>
@@ -204,7 +209,7 @@ export default function FacultyLogin() {
             <Link href="/" className="hover:text-stone-900 transition flex items-center space-x-1">
               <span>← Back to Campus Hub</span>
             </Link>
-            <span className="text-stone-400">Authorized Personnel Only</span>
+            <span className="text-stone-400">Password reset? Contact HOD / Admin</span>
           </div>
         </motion.div>
       </div>

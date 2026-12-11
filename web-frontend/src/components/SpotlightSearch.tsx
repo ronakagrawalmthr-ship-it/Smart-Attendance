@@ -106,6 +106,14 @@ export default function SpotlightSearch({ isOpen: propIsOpen, onClose: propOnClo
   const [results, setResults] = useState<SpotlightResult[]>([]);
   const [loading, setLoading] = useState(false);
   const [selectedIndex, setSelectedIndex] = useState(0);
+  const [prevIsOpen, setPrevIsOpen] = useState(isOpen);
+  if (isOpen !== prevIsOpen) {
+    setPrevIsOpen(isOpen);
+    if (isOpen) {
+      setQuery('');
+      setSelectedIndex(0);
+    }
+  }
 
   // Live search debounced
   const fetchResults = async (q: string) => {
@@ -144,8 +152,7 @@ export default function SpotlightSearch({ isOpen: propIsOpen, onClose: propOnClo
       setTimeout(() => {
         inputRef.current?.focus();
       }, 50);
-      setQuery('');
-      setSelectedIndex(0);
+      // eslint-disable-next-line react-hooks/set-state-in-effect -- initial search fetch on open; state updates after await
       fetchResults('');
     }
   }, [isOpen]);
@@ -252,13 +259,13 @@ export default function SpotlightSearch({ isOpen: propIsOpen, onClose: propOnClo
 
   return (
     <AnimatePresence>
-      <div className="fixed inset-0 z-50 flex items-start justify-center pt-16 sm:pt-24 px-4 bg-stone-900/60 backdrop-blur-md">
+      <div className="fixed inset-0 z-50 flex items-start justify-center pt-[max(2.75rem,env(safe-area-inset-top))] sm:pt-20 px-3 sm:px-4 bg-stone-900/60 backdrop-blur-md">
         <motion.div
           initial={{ opacity: 0, scale: 0.96, y: -10 }}
           animate={{ opacity: 1, scale: 1, y: 0 }}
           exit={{ opacity: 0, scale: 0.96, y: -10 }}
           transition={{ duration: 0.2, ease: 'easeOut' }}
-          className="relative w-full max-w-2xl bg-white rounded-3xl shadow-2xl border border-stone-200 overflow-hidden flex flex-col max-h-[82vh]"
+          className="relative w-full max-w-2xl bg-white rounded-3xl shadow-2xl border border-stone-200 overflow-hidden flex flex-col max-h-[calc(100dvh-3.75rem)]"
           onClick={(e) => e.stopPropagation()}
         >
           {/* Top Search Input Box */}
